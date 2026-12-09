@@ -17,6 +17,18 @@ from hideout_warrior.models import FlipAnalysis, OrderBook
 from hideout_warrior.ui.theme import PALETTE
 
 
+def _short_quote(name: str, fallback: str) -> str:
+    raw = (name or fallback or "").strip()
+    low = raw.lower()
+    if "divine" in low:
+        return "Div"
+    if "exalt" in low:
+        return "Ex"
+    if low in ("chaos", "chaos orb"):
+        return "Chaos"
+    return raw[:10] if len(raw) > 10 else (raw or "Quote")
+
+
 class GildedOverlay(QWidget):
     """Draggable, always-on-top PoE-styled profit HUD."""
 
@@ -30,7 +42,7 @@ class GildedOverlay(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedWidth(360)
+        self.setFixedWidth(380)
         self._drag_offset: QPoint | None = None
 
         outer = QVBoxLayout(self)
@@ -46,9 +58,9 @@ class GildedOverlay(QWidget):
 
         # Header row
         header = QHBoxLayout()
-        title = QLabel("HIDEOUT WARRIOR")
-        title.setStyleSheet(
-            f"color: {PALETTE['gold_bright']}; font-weight: 700; letter-spacing: 1px;"
+        self.pair_lbl = QLabel("HIDEOUT WARRIOR")
+        self.pair_lbl.setStyleSheet(
+            f"color: {PALETTE['gold_bright']}; font-weight: 700; letter-spacing: 0.8px;"
         )
         self.status_badge = QLabel("HOLD ALT")
         self.status_badge.setStyleSheet(
@@ -58,8 +70,7 @@ class GildedOverlay(QWidget):
         self.quote_badge.setStyleSheet(
             f"color: {PALETTE['text_muted']}; font-size: 11px; border: 1px solid {PALETTE['gold_border']}; padding: 1px 5px; border-radius: 2px;"
         )
-        header.addWidget(title)
-        header.addStretch()
+        header.addWidget(self.pair_lbl, 1)
         header.addWidget(self.quote_badge)
         header.addWidget(self.status_badge)
         layout.addLayout(header)
@@ -134,8 +145,15 @@ class GildedOverlay(QWidget):
             return
 
         self.set_status("LIVE", PALETTE["profit"])
-        q_short = "Div" if analysis.quote_currency == "divine" else "Ex"
-        self.quote_badge.setText(analysis.quote_currency.upper())
+        if analysis.want_name and analysis.have_name:
+            self.pair_lbl.setText(f"{analysis.want_name} / {analysis.have_name}")
+        elif analysis.have_name:
+            self.pair_lbl.setText(f"Quote: {analysis.have_name}")
+        else:
+            self.pair_lbl.setText("HIDEOUT WARRIOR")
+
+        q_short = _short_quote(analysis.have_name, analysis.quote_currency)
+        self.quote_badge.setText(q_short.upper())
 
         self.bid_lbl[1].setText(f"{analysis.buy_price_quote:.2f} {q_short}")
         self.ask_lbl[1].setText(f"{analysis.sell_price_quote:.2f} {q_short}")
@@ -147,14 +165,20 @@ class GildedOverlay(QWidget):
             f"color: {roi_color}; font-size: 13px; font-weight: 700;"
         )
 
+        extra_unit = ""
+        extra_budget = ""
+        if q_short not in ("Ex", "Div"):
+            extra_unit = f"{sign}{analysis.spread_quote:.2f} {q_short}  |  "
+            extra_budget = f"{sign}{analysis.budget_profit_quote:.2f} {q_short}  |  "
+
         self.unit_profit_lbl.setText(
-            f"Per 1 Unit: {sign}{analysis.profit_per_unit_exalt:.2f} Ex  |  "
+            f"Per 1 Unit: {extra_unit}{sign}{analysis.profit_per_unit_exalt:.2f} Ex  |  "
             f"{sign}{analysis.profit_per_unit_divine:.4f} Div"
         )
-        b_short = "Div" if budget_currency == "divine" else "Ex"
+        b_short = _short_quote("", budget_currency)
         self.budget_profit_lbl.setText(
             f"Budget ({budget:g} {b_short} -> {analysis.budget_units:.1f}u): "
-            f"{sign}{analysis.budget_profit_exalt:.2f} Ex  |  "
+            f"{extra_budget}{sign}{analysis.budget_profit_exalt:.2f} Ex  |  "
             f"{sign}{analysis.budget_profit_divine:.3f} Div"
         )
         self.budget_profit_lbl.setStyleSheet(

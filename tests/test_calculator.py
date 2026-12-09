@@ -51,3 +51,31 @@ def test_analyze_order_book_divine_quote_with_divine_budget():
     assert res.budget_units == pytest.approx(5.0)
     assert res.budget_profit_divine == pytest.approx(2.5)
     assert res.budget_profit_exalt == pytest.approx(300.0)
+
+
+def test_analyze_order_book_chaos_quote_custom_value():
+    book = OrderBook(
+        available=[TradeTier(1, 10.0, 15)],
+        competing=[TradeTier(1, 8.5, 40)],
+    )
+    res = analyze_order_book(
+        book=book,
+        quote_currency="chaos",
+        divine_to_exalt=120.0,
+        budget=85.0,
+        budget_currency="chaos",
+        quote_value_exalt=4.0,
+        chaos_to_exalt=4.0,
+        want_name="Item X",
+        have_name="Chaos Orb",
+    )
+    assert res is not None
+    assert res.spread_quote == pytest.approx(1.5)
+    assert res.profit_per_unit_exalt == pytest.approx(6.0)
+    assert res.profit_per_unit_divine == pytest.approx(0.05)
+    assert res.budget_units == pytest.approx(10.0)
+    assert res.budget_profit_quote == pytest.approx(15.0)
+    assert res.budget_profit_exalt == pytest.approx(60.0)
+    assert res.budget_profit_divine == pytest.approx(0.5)
+    assert res.want_name == "Item X"
+    assert res.have_name == "Chaos Orb"

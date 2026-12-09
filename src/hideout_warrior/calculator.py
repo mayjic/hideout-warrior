@@ -11,6 +11,10 @@ def analyze_order_book(
     divine_to_exalt: float,
     budget: float,
     budget_currency: str,
+    quote_value_exalt: float | None = None,
+    chaos_to_exalt: float | None = None,
+    want_name: str = "",
+    have_name: str = "",
 ) -> FlipAnalysis | None:
     """Compute spread, ROI %, and projected Exalt/Divine profit from an OrderBook."""
     best_ask = book.best_ask
@@ -24,28 +28,35 @@ def analyze_order_book(
         return None
 
     rate = divine_to_exalt if divine_to_exalt > 0 else 100.0
+    chaos_rate = chaos_to_exalt if (chaos_to_exalt and chaos_to_exalt > 0) else 4.0
     quote = quote_currency.lower()
     b_cur = budget_currency.lower()
 
     spread_quote = sell_price - buy_price
     roi_pct = (spread_quote / buy_price) * 100.0
 
-    if quote == "divine":
-        profit_per_unit_divine = spread_quote
-        profit_per_unit_exalt = spread_quote * rate
+    if quote_value_exalt is not None and quote_value_exalt > 0:
+        q_exalt = float(quote_value_exalt)
+    elif quote == "divine":
+        q_exalt = rate
+    elif quote == "chaos":
+        q_exalt = chaos_rate
     else:
-        profit_per_unit_exalt = spread_quote
-        profit_per_unit_divine = spread_quote / rate
+        q_exalt = 1.0
 
-    # Convert investment budget into the active quote currency
-    if b_cur == quote:
-        budget_in_quote = budget
-    elif b_cur == "divine" and quote == "exalt":
-        budget_in_quote = budget * rate
-    else:  # b_cur == "exalt" and quote == "divine"
-        budget_in_quote = budget / rate
+    profit_per_unit_exalt = spread_quote * q_exalt
+    profit_per_unit_divine = profit_per_unit_exalt / rate
 
+    if b_cur == "divine":
+        budget_unit_exalt = rate
+    elif b_cur == "chaos":
+        budget_unit_exalt = chaos_rate
+    else:
+        budget_unit_exalt = 1.0
+
+    budget_in_quote = (budget * budget_unit_exalt) / q_exalt
     budget_units = budget_in_quote / buy_price
+    budget_profit_quote = budget_units * spread_quote
     budget_profit_exalt = budget_units * profit_per_unit_exalt
     budget_profit_divine = budget_units * profit_per_unit_divine
 
@@ -71,4 +82,8 @@ def analyze_order_book(
         demand_supply_ratio=demand_supply_ratio,
         divine_to_exalt_rate=rate,
         quote_currency=quote,
+        want_name=want_name,
+        have_name=have_name,
+        quote_value_exalt=q_exalt,
+        budget_profit_quote=budget_profit_quote,
     )

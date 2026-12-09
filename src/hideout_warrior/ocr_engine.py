@@ -42,3 +42,23 @@ class OCREngine:
         upscaled = self.preprocess(bgr_image)
         result, _ = engine(upscaled)
         return parse_ocr_boxes(result)
+
+    def scan_label(self, bgr_image: np.ndarray) -> str:
+        """Run OCR on a cropped I WANT / I HAVE label box and return joined text."""
+        if bgr_image is None or bgr_image.size == 0:
+            return ""
+
+        engine = self._ensure_engine()
+        upscaled = self.preprocess(bgr_image)
+        result, _ = engine(upscaled)
+        if not result:
+            return ""
+
+        def _x_center(entry) -> float:
+            bbox = entry[0]
+            xs = [float(p[0]) for p in bbox]
+            return (min(xs) + max(xs)) / 2.0
+
+        ordered = sorted(result, key=_x_center)
+        parts = [str(entry[1]).strip() for entry in ordered if len(entry) >= 2 and str(entry[1]).strip()]
+        return " ".join(parts).strip()

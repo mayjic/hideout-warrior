@@ -91,3 +91,7 @@ class FlipAnalysis:
     demand_supply_ratio: float
     divine_to_exalt_rate: float
     quote_currency: str
+    want_name: str = ""
+    have_name: str = ""
+    quote_value_exalt: float = 1.0
+    budget_profit_quote: float = 0.0

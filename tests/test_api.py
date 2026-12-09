@@ -34,3 +34,36 @@ def test_manual_override_skips_network():
         assert rate == 150.0
         assert src == "Manual"
         mock_get.assert_not_called()
+
+
+def test_chaos_rate_and_currency_resolution():
+    leagues_payload = [
+        {"value": "Standard", "divinePrice": 120.0, "chaosDivinePrice": 30.0},
+    ]
+    currencies_payload = {
+        "items": [
+            {"text": "Greater Chaos Orb", "currentPrice": 7.5},
+        ]
+    }
+
+    def _fake_get(url, **kwargs):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        if "leagues" in url:
+            resp.json.return_value = leagues_payload
+        else:
+            resp.json.return_value = currencies_payload
+        return resp
+
+    client = Poe2ScoutClient(cache_ttl_seconds=300.0)
+    with patch("hideout_warrior.api.requests.get", side_effect=_fake_get):
+        chaos_ex, _ = client.get_chaos_rate("Standard")
+        assert chaos_ex == 4.0
+
+        val_ex, div_ex, name = client.resolve_currency_exalt_value("Chaos Orb", "Standard")
+        assert val_ex == 4.0
+        assert div_ex == 120.0
+        assert name == "Chaos Orb"
+
+        g_val, _, _ = client.resolve_currency_exalt_value("Greater Chaos Orb", "Standard")
+        assert g_val == 7.5

@@ -41,3 +41,20 @@ def test_real_poe2_tooltip_ocr():
     assert analysis is not None
     assert analysis.spread_quote == pytest.approx(0.30, abs=0.05)
     assert analysis.roi_pct > 0
+
+
+def test_real_poe2_want_and_have_labels():
+    assert FIXTURE_PATH.exists(), f"Missing fixture: {FIXTURE_PATH}"
+    img = cv2.imread(str(FIXTURE_PATH))
+    assert img is not None
+
+    h, w, _ = img.shape
+    want_crop = img[int(h * 0.18) : int(h * 0.29), int(w * 0.03) : int(w * 0.33)]
+    have_crop = img[int(h * 0.18) : int(h * 0.29), int(w * 0.68) : int(w * 0.96)]
+
+    engine = OCREngine()
+    want_text = engine.scan_label(want_crop)
+    have_text = engine.scan_label(have_crop)
+
+    assert "divine" in want_text.lower(), f"Unexpected I WANT OCR: {want_text!r}"
+    assert "exalted" in have_text.lower(), f"Unexpected I HAVE OCR: {have_text!r}"

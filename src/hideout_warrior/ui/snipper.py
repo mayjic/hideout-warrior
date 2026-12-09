@@ -15,8 +15,12 @@ class RegionSnipper(QWidget):
     region_selected = pyqtSignal(dict)
     cancelled = pyqtSignal()
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        prompt_text: str = "HIDEOUT WARRIOR CALIBRATION — Drag a box around the target region (ESC to cancel)",
+    ) -> None:
         super().__init__()
+        self._prompt_text = prompt_text
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -49,7 +53,7 @@ class RegionSnipper(QWidget):
         painter.drawText(
             24,
             36,
-            "HIDEOUT WARRIOR CALIBRATION — Drag a box around the Alt Market Ratio tooltip (ESC to cancel)",
+            self._prompt_text,
         )
 
         if self._origin and self._current:
