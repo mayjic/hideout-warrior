@@ -1,0 +1,55 @@
+name: Test and Build HideoutWarrior.exe
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run automated tests (including real tooltip OCR)
+        run: |
+          pytest -v
+
+      - name: Build HideoutWarrior.exe
+        run: |
+          pyinstaller --clean hideout_warrior.spec
+
+      - name: Smoke test compiled executable
+        run: |
+          .\dist\HideoutWarrior.exe --self-test
+
+      - name: Upload HideoutWarrior.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HideoutWarrior-windows-exe
+          path: dist/HideoutWarrior.exe
+
+      - name: Attach to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/HideoutWarrior.exe
