@@ -53,3 +53,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/HideoutWarrior.exe
+          generate_release_notes: true
+
+      - name: Update rolling latest Release on main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Hideout Warrior (Latest)
+          body: "Automated build from main branch."
+          prerelease: true
+          files: dist/HideoutWarrior.exe
