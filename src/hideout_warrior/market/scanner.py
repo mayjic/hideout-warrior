@@ -1,7 +1,8 @@
-"""Promising flips engine: spread flips, bounded DFS arbitrage, persistence, & Trend Winrate."""
+"""Promising flips engine: POE2SCANNER-grade GGG math, bounded DFS arb, & Trend Winrate."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from statistics import pstdev
 
@@ -73,6 +74,17 @@ def compute_trend_winrate(
 
 
 @dataclass(frozen=True)
+class _DirectedEdgeMetrics:
+    raw_vwap: float
+    conservative_vwap: float
+    limit_ratio: float
+    min_ratio: float
+    max_ratio: float
+    spread_factor: float
+    two_sided_to: bool
+
+
+@dataclass(frozen=True)
 class _DirectedEdge:
     src: str
     dst: str
@@ -81,16 +93,87 @@ class _DirectedEdge:
     rate: float
     vol_div: float
     drift_pct: float | None
+    two_sided: bool
     pair_key: tuple[str, str]
 
 
 class MarketScanner:
     """Finds and ranks promising spread flips and multi-hop arbitrage cycles."""
 
-    SPREAD_DISCOUNT = 0.60
-    MAX_HIGH_LOW_RATIO = 2.5
     MIN_PAIR_TRADES = 10.0
     DEFAULT_RANKING_ANCHOR_DIV = 20.0
+
+    @staticmethod
+    def _has_stock_data(pair: MarketPair) -> bool:
+        return (
+            pair.source != "poe2scout"
+            and (pair.highest_stock_base > 0 or pair.highest_stock_quote > 0)
+        )
+
+    @classmethod
+    def _is_two_sided_pair(cls, pair: MarketPair) -> bool:
+        if not cls._has_stock_data(pair):
+            return True
+        return pair.lowest_stock_base > 0 and pair.lowest_stock_quote > 0
+
+    @classmethod
+    def _directed_metrics(
+        cls, pair: MarketPair, direction: str
+    ) -> _DirectedEdgeMetrics | None:
+        if pair.vwap_rate <= 0 or pair.low_rate <= 0 or pair.high_rate <= 0:
+            return None
+
+        has_stock = cls._has_stock_data(pair)
+        if direction == "base_to_quote":
+            raw_vwap = pair.vwap_rate
+            min_ratio = min(pair.low_rate, raw_vwap)
+            max_ratio = max(pair.high_rate, raw_vwap)
+            low_stock_to = pair.lowest_stock_quote
+        else:
+            raw_vwap = 1.0 / pair.vwap_rate
+            inv_high = 1.0 / pair.high_rate
+            inv_low = 1.0 / pair.low_rate
+            min_ratio = min(inv_high, raw_vwap)
+            max_ratio = max(inv_low, raw_vwap)
+            low_stock_to = pair.lowest_stock_base
+
+        if min_ratio <= 0:
+            return None
+
+        spread_factor = max_ratio / min_ratio
+        two_sided_to = (low_stock_to > 0) if has_stock else True
+
+        # Conservative VWAP (anti-ask-skew & one-sided book protection)
+        conservative_vwap = raw_vwap
+        if spread_factor > 1.6:
+            geom_mid = math.sqrt(min_ratio * max_ratio)
+            if (not two_sided_to) or spread_factor > 2.5:
+                conservative_vwap = min(raw_vwap, min_ratio * 1.1)
+            else:
+                conservative_vwap = min(raw_vwap, geom_mid)
+        elif (not two_sided_to) and spread_factor > 1.2:
+            conservative_vwap = min(raw_vwap, min_ratio * 1.1)
+
+        # Passive Limit ratio (35% gap on tight/normal spreads; geom-mid cap on wide spreads)
+        if spread_factor <= 2.0:
+            capped_max = min(max_ratio, conservative_vwap * 1.25)
+            if capped_max > conservative_vwap:
+                limit_ratio = conservative_vwap + 0.35 * (capped_max - conservative_vwap)
+            else:
+                limit_ratio = conservative_vwap
+        else:
+            geom_mid = math.sqrt(min_ratio * max_ratio)
+            limit_ratio = min(raw_vwap, geom_mid, conservative_vwap * 1.35)
+
+        return _DirectedEdgeMetrics(
+            raw_vwap=raw_vwap,
+            conservative_vwap=conservative_vwap,
+            limit_ratio=limit_ratio,
+            min_ratio=min_ratio,
+            max_ratio=max_ratio,
+            spread_factor=spread_factor,
+            two_sided_to=two_sided_to,
+        )
 
     @staticmethod
     def _pair_volume_div(pair: MarketPair, snap: MarketSnapshot) -> float:
@@ -143,32 +226,27 @@ class MarketScanner:
                 return node_id
         return None
 
-    def _clamped_bounds(self, pair: MarketPair) -> tuple[float, float] | None:
-        """Return outlier-clamped (eff_low, eff_high) around VWAP, or None if invalid."""
+    def _raw_spread_roi(self, pair: MarketPair) -> float:
         if (
             pair.low_rate <= 0
             or pair.vwap_rate <= 0
             or pair.high_rate <= pair.low_rate
             or pair.volume_base < self.MIN_PAIR_TRADES
         ):
-            return None
-        if (pair.high_rate / pair.low_rate) > self.MAX_HIGH_LOW_RATIO:
-            return None
-
-        eff_low = max(pair.low_rate, pair.vwap_rate * 0.85)
-        eff_high = min(pair.high_rate, pair.vwap_rate * 1.15)
-        if eff_high <= eff_low:
-            return None
-        return eff_low, eff_high
-
-    def _raw_spread_roi(self, pair: MarketPair) -> float:
-        bounds = self._clamped_bounds(pair)
-        if bounds is None:
             return 0.0
-        eff_low, eff_high = bounds
-        eff_spread = (eff_high - eff_low) * self.SPREAD_DISCOUNT
-        roi = (eff_spread / eff_low) * 100.0
-        return roi if roi <= 35.0 else 0.0
+        if not self._is_two_sided_pair(pair):
+            return 0.0
+
+        m_sell = self._directed_metrics(pair, "base_to_quote")
+        m_buy = self._directed_metrics(pair, "quote_to_base")
+        if m_sell is None or m_buy is None:
+            return 0.0
+        if m_sell.spread_factor > 2.5:
+            return 0.0
+
+        round_trip = m_buy.limit_ratio * m_sell.limit_ratio
+        roi = (round_trip - 1.0) * 100.0
+        return roi if 0.1 < roi <= 35.0 else 0.0
 
     def _build_edges(
         self,
@@ -184,17 +262,19 @@ class MarketScanner:
             if vol_div < min_vol_div:
                 continue
 
+            m_fwd = self._directed_metrics(p, "base_to_quote")
+            m_rev = self._directed_metrics(p, "quote_to_base")
+            if m_fwd is None or m_rev is None:
+                continue
+
             if pricing_mode == "passive_limit":
-                bounds = self._clamped_bounds(p)
-                if bounds is None:
+                if not self._is_two_sided_pair(p) or m_fwd.spread_factor > 2.5:
                     continue
-                eff_low, eff_high = bounds
-                fwd_rate = p.vwap_rate + self.SPREAD_DISCOUNT * max(0.0, eff_high - p.vwap_rate)
-                buy_rate = max(1e-9, p.vwap_rate - self.SPREAD_DISCOUNT * max(0.0, p.vwap_rate - eff_low))
-                rev_rate = 1.0 / buy_rate
+                fwd_rate = m_fwd.limit_ratio
+                rev_rate = m_rev.limit_ratio
             else:
-                fwd_rate = p.vwap_rate
-                rev_rate = 1.0 / p.vwap_rate
+                fwd_rate = m_fwd.conservative_vwap
+                rev_rate = m_rev.conservative_vwap
 
             e_fwd = _DirectedEdge(
                 src=p.base_id,
@@ -204,6 +284,7 @@ class MarketScanner:
                 rate=fwd_rate,
                 vol_div=vol_div,
                 drift_pct=p.drift_pct,
+                two_sided=m_fwd.two_sided_to,
                 pair_key=(p.base_id, p.quote_id),
             )
             e_rev = _DirectedEdge(
@@ -214,11 +295,56 @@ class MarketScanner:
                 rate=rev_rate,
                 vol_div=vol_div,
                 drift_pct=p.drift_pct,
+                two_sided=m_rev.two_sided_to,
                 pair_key=(p.base_id, p.quote_id),
             )
             adj.setdefault(p.base_id, []).append(e_fwd)
             adj.setdefault(p.quote_id, []).append(e_rev)
         return adj
+
+    @staticmethod
+    def _item_div_price(snap: MarketSnapshot, item_id: str) -> float | None:
+        div_ex = snap.divine_to_exalt if snap.divine_to_exalt > 0 else 100.0
+        if _is_anchor(item_id, "divine"):
+            return 1.0
+        if _is_anchor(item_id, "exalt"):
+            return 1.0 / div_ex
+        if _is_anchor(item_id, "chaos"):
+            return snap.chaos_to_exalt / div_ex
+
+        ex_val = snap.item_prices_exalt.get(item_id)
+        if ex_val and ex_val > 0:
+            return ex_val / div_ex
+        for p in snap.pairs:
+            if p.base_id == item_id and p.vwap_rate > 0:
+                if _is_anchor(p.quote_id, "divine"):
+                    return p.vwap_rate
+                if _is_anchor(p.quote_id, "exalt"):
+                    return p.vwap_rate / div_ex
+                if _is_anchor(p.quote_id, "chaos"):
+                    return (p.vwap_rate * snap.chaos_to_exalt) / div_ex
+        return None
+
+    def _div_price_series(
+        self,
+        item_id: str,
+        current_snap: MarketSnapshot,
+        history_snapshots: list[MarketSnapshot],
+    ) -> list[float]:
+        """Build pure Divine-denominated price history (avoids Ex/Div anchor skew)."""
+        series: list[float] = []
+        for h_snap in history_snapshots:
+            p_div = self._item_div_price(h_snap, item_id)
+            if p_div and p_div > 0:
+                series.append(p_div)
+        cur_div = self._item_div_price(current_snap, item_id)
+        if cur_div and cur_div > 0:
+            series.append(cur_div)
+
+        if len(series) < 2 and item_id in current_snap.item_history_exalt:
+            div_ex = current_snap.divine_to_exalt if current_snap.divine_to_exalt > 0 else 100.0
+            return [v / div_ex for v in current_snap.item_history_exalt[item_id] if v > 0]
+        return series
 
     def _pair_history_series(
         self,
@@ -226,7 +352,7 @@ class MarketScanner:
         current_snap: MarketSnapshot,
         history_snapshots: list[MarketSnapshot],
     ) -> tuple[list[float], list[float]]:
-        """Return (historical_rois, historical_prices_exalt) for `pair`."""
+        """Return (historical_rois, historical_div_prices) for `pair`."""
         rois: list[float] = []
         for h_snap in history_snapshots:
             found_roi = 0.0
@@ -238,15 +364,7 @@ class MarketScanner:
                     break
             rois.append(found_roi)
 
-        prices = list(current_snap.item_history_exalt.get(pair.base_id, []))
-        if not prices:
-            for h_snap in history_snapshots:
-                val = h_snap.item_prices_exalt.get(pair.base_id)
-                if val and val > 0:
-                    prices.append(val)
-        cur_val = current_snap.item_prices_exalt.get(pair.base_id)
-        if cur_val and cur_val > 0:
-            prices.append(cur_val)
+        prices = self._div_price_series(pair.base_id, current_snap, history_snapshots)
         return rois, prices
 
     def _persistence_stats(
@@ -291,11 +409,13 @@ class MarketScanner:
             vol_div = self._pair_volume_div(p, snapshot)
             if vol_div < cfg.min_hourly_vol_div:
                 continue
-            bounds = self._clamped_bounds(p)
-            if bounds is None:
-                continue
             roi_pct = self._raw_spread_roi(p)
             if roi_pct <= 0.1:
+                continue
+
+            m_sell = self._directed_metrics(p, "base_to_quote")
+            m_buy = self._directed_metrics(p, "quote_to_base")
+            if m_sell is None or m_buy is None:
                 continue
 
             max_safe_cap = cfg.volume_alpha * vol_div
@@ -335,15 +455,15 @@ class MarketScanner:
             if p.drift_pct is not None and abs(p.drift_pct) >= 3.0:
                 drift_warn = f"Mid-hour drift {p.drift_pct:+.1f}% on poe2scout"
 
-            eff_low, eff_high = bounds
-            eff_sell = eff_low + (eff_high - eff_low) * self.SPREAD_DISCOUNT
+            eff_buy_quote = 1.0 / m_buy.limit_ratio
+            eff_sell_quote = m_sell.limit_ratio
             results.append(
                 Opportunity(
                     kind="spread",
                     pricing_mode="passive_limit",
                     path=[p.quote_name, p.base_name, p.quote_name],
                     leg_summaries=[
-                        f"Buy {p.base_name} ~{eff_low:.3g} -> Sell ~{eff_sell:.3g} {p.quote_name} ({vol_div:.0f} Div/hr)"
+                        f"Buy {p.base_name} ~{eff_buy_quote:.3g} -> Sell ~{eff_sell_quote:.3g} {p.quote_name} ({vol_div:.0f} Div/hr)"
                     ],
                     roi_pct=round(roi_pct, 2),
                     deployable_cap_div=round(cap_div, 2),
@@ -363,6 +483,8 @@ class MarketScanner:
                     signals=signals,
                     primary_icon_url=self._lookup_icon(snapshot, p.base_id, p.base_name),
                     quote_icon_url=self._lookup_icon(snapshot, p.quote_id, p.quote_name),
+                    sparkline=price_series[-24:],
+                    two_sided=self._is_two_sided_pair(p),
                 )
             )
         return results
@@ -477,12 +599,7 @@ class MarketScanner:
             )
 
             primary_id = edges[0].dst
-            series = list(snapshot.item_history_exalt.get(primary_id, []))
-            if not series:
-                for h_snap in history_snapshots:
-                    v = h_snap.item_prices_exalt.get(primary_id)
-                    if v and v > 0:
-                        series.append(v)
+            series = self._div_price_series(primary_id, snapshot, history_snapshots)
             winrate, slope_24h = compute_trend_winrate(series, roi_pct, bottleneck_vol)
             worst_drift = min(
                 (e.drift_pct for e in edges if e.drift_pct is not None),
@@ -536,6 +653,8 @@ class MarketScanner:
                     signals=signals,
                     primary_icon_url=self._lookup_icon(snapshot, primary_id, edges[0].dst_name),
                     quote_icon_url=self._lookup_icon(snapshot, edges[0].src, edges[0].src_name),
+                    sparkline=series[-24:],
+                    two_sided=all(e.two_sided for e in edges),
                 )
             )
         return results
@@ -605,9 +724,17 @@ class MarketScanner:
                     continue
                 if opp.spread_trend == "Closing":
                     continue
+                if "Dump" in opp.signals:
+                    continue
             filtered.append(opp)
 
-        filtered.sort(key=lambda o: (o.est_profit_div, o.roi_pct), reverse=True)
+        filtered.sort(
+            key=lambda o: (
+                o.est_profit_div * max(0.25, o.trend_winrate_pct / 100.0),
+                o.roi_pct,
+            ),
+            reverse=True,
+        )
         seen: set[tuple[tuple[str, ...], str]] = set()
         unique: list[Opportunity] = []
         for opp in filtered:
@@ -662,16 +789,7 @@ class MarketScanner:
                 if b_ex > 0 and p.vwap_rate > 0:
                     quote_prices_exalt[p.base_name] = b_ex / p.vwap_rate
 
-        series = list(snapshot.item_history_exalt.get(node_id, []))
-        if not series:
-            for h_snap in history_snapshots:
-                val = h_snap.item_prices_exalt.get(node_id)
-                if val and val > 0:
-                    series.append(val)
-        cur_ex = snapshot.item_prices_exalt.get(node_id)
-        if cur_ex and cur_ex > 0:
-            series.append(cur_ex)
-
+        series = self._div_price_series(node_id, snapshot, history_snapshots)
         winrate, slope_24h = compute_trend_winrate(series, best_roi, total_vol_div)
 
         cheapest_quote = None
@@ -686,6 +804,7 @@ class MarketScanner:
                     (richest_quote[1] - cheapest_quote[1]) / cheapest_quote[1]
                 ) * 100.0
 
+        cur_ex = snapshot.item_prices_exalt.get(node_id)
         return {
             "item_id": node_id,
             "name": display_name or node_id.title(),
@@ -708,6 +827,7 @@ class MarketScanner:
             "slope_24h_pct": slope_24h,
             "trend_winrate_pct": winrate,
             "drift_pct": drift_pct,
+            "sparkline": series[-24:],
         }
 
     @staticmethod
@@ -763,12 +883,19 @@ class MarketScanner:
         if prior_vols:
             avg_vol = sum(prior_vols) / len(prior_vols)
             if avg_vol > 0:
-                if current_vol_div >= avg_vol * 2.0:
+                if current_vol_div >= avg_vol * 1.5:
                     signals.append("Surge")
                 elif current_vol_div <= avg_vol * 0.5:
                     signals.append("Drying")
 
-        if len(price_series) >= 2 and price_series[-2] > 0:
+        # 72h Z-score spike check (falls back to single-step jump when <6 points)
+        if len(price_series) >= 7:
+            prior = price_series[:-1]
+            mean = sum(prior) / len(prior)
+            std = pstdev(prior)
+            if std > 1e-12 and abs((price_series[-1] - mean) / std) >= 2.2:
+                signals.append("Spike")
+        elif len(price_series) >= 2 and price_series[-2] > 0:
             last_change_pct = ((price_series[-1] - price_series[-2]) / price_series[-2]) * 100.0
             if last_change_pct >= 8.0:
                 signals.append("Spike")
@@ -785,7 +912,7 @@ class MarketScanner:
         snapshot: MarketSnapshot,
         history_snapshots: list[MarketSnapshot],
     ) -> dict:
-        """Compute Market Pulse, Hottest Liquidity, and Dumping Watch summaries."""
+        """Compute Market Pulse, Div/Ex series, Hottest Liquidity, & true GGG Dumping Watch."""
         vol_by_pair: list[tuple[str, float]] = []
         dumping: list[tuple[str, float]] = []
         seen_names: set[str] = set()
@@ -799,27 +926,29 @@ class MarketScanner:
 
             if p.base_name not in seen_names and vol_div >= 10.0:
                 seen_names.add(p.base_name)
-                series = [
-                    h.item_prices_exalt[p.base_id]
-                    for h in history_snapshots[-24:]
-                    if p.base_id in h.item_prices_exalt and h.item_prices_exalt[p.base_id] > 0
-                ]
-                cur = snapshot.item_prices_exalt.get(p.base_id)
-                if cur and cur > 0:
-                    series.append(cur)
-                drop = 0.0
+                series = self._div_price_series(
+                    p.base_id, snapshot, history_snapshots[-24:]
+                )
                 if len(series) >= 2 and series[0] > 0:
                     drop = ((series[-1] - series[0]) / series[0]) * 100.0
-                elif p.drift_pct is not None:
-                    drop = p.drift_pct
-                if drop <= -5.0:
-                    dumping.append((p.base_name, round(drop, 1)))
+                    if -95.0 < drop <= -5.0:
+                        dumping.append((p.base_name, round(drop, 1)))
 
         vol_by_pair.sort(key=lambda kv: kv[1], reverse=True)
         dumping.sort(key=lambda kv: kv[1])
+
+        div_ex_series = [
+            round(h.divine_to_exalt, 2)
+            for h in history_snapshots[-48:]
+            if h.divine_to_exalt > 0
+        ]
+        if snapshot.divine_to_exalt > 0:
+            div_ex_series.append(round(snapshot.divine_to_exalt, 2))
+
         return {
             "divine_to_exalt": round(snapshot.divine_to_exalt, 1),
             "chaos_to_exalt": round(snapshot.chaos_to_exalt, 1),
+            "div_ex_series": div_ex_series,
             "hottest_liquidity": vol_by_pair[:3],
             "dumping_watch": dumping[:3],
         }

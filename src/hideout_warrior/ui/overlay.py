@@ -111,6 +111,13 @@ class GildedOverlay(QWidget):
         layout.addWidget(self.depth_lbl)
         layout.addWidget(self.depth_bar)
 
+        # Desktop Trend Guard
+        self.trend_lbl = QLabel("Trend Guard: --")
+        self.trend_lbl.setStyleSheet(
+            f"color: {PALETTE['text_muted']}; font-size: 11px; font-weight: 600;"
+        )
+        layout.addWidget(self.trend_lbl)
+
         # Compact top-3 order book preview
         self.book_lbl = QLabel("Waiting for Alt tooltip scan...")
         self.book_lbl.setStyleSheet(
@@ -137,7 +144,12 @@ class GildedOverlay(QWidget):
         )
 
     def update_analysis(
-        self, book: OrderBook, analysis: FlipAnalysis | None, budget: float, budget_currency: str
+        self,
+        book: OrderBook,
+        analysis: FlipAnalysis | None,
+        budget: float,
+        budget_currency: str,
+        trend_info: dict | None = None,
     ) -> None:
         if analysis is None:
             self.set_status("NO READ", PALETTE["warn"])
@@ -192,6 +204,36 @@ class GildedOverlay(QWidget):
             f"Top Tier: Demand {analysis.demand_stock:,} vs Supply {analysis.supply_stock:,} "
             f"({analysis.demand_supply_ratio:.2f}x)"
         )
+
+        if trend_info:
+            slope = float(trend_info.get("slope_24h_pct", 0.0))
+            win = float(trend_info.get("trend_winrate_pct", 50.0))
+            vol = float(trend_info.get("hourly_vol_div", 0.0))
+            if slope <= -8.0:
+                self.trend_lbl.setText(
+                    f"⚠ FALLING KNIFE {slope:+.1f}% (24h)  |  Win: {win:.0f}%  |  Vol: {vol:.0f} Div/h"
+                )
+                self.trend_lbl.setStyleSheet(
+                    f"color: {PALETTE['loss']}; font-size: 11px; font-weight: 700;"
+                )
+            else:
+                t_col = PALETTE["profit"] if win >= 70.0 else PALETTE["gold_bright"]
+                self.trend_lbl.setText(
+                    f"Trend (24h): {slope:+.1f}%  |  Winrate: {win:.0f}%  |  Vol: {vol:.0f} Div/h"
+                )
+                self.trend_lbl.setStyleSheet(
+                    f"color: {t_col}; font-size: 11px; font-weight: 600;"
+                )
+        elif analysis.want_name:
+            self.trend_lbl.setText("Trend Guard: No market history match")
+            self.trend_lbl.setStyleSheet(
+                f"color: {PALETTE['text_muted']}; font-size: 11px;"
+            )
+        else:
+            self.trend_lbl.setText("Trend Guard: Calibrate I WANT box for live trend")
+            self.trend_lbl.setStyleSheet(
+                f"color: {PALETTE['text_muted']}; font-size: 11px;"
+            )
 
         avail_lines = [f"A: {t.ratio_str} ({t.stock:,})" for t in book.available[:3]]
         comp_lines = [f"C: {t.ratio_str} ({t.stock:,})" for t in book.competing[:3]]

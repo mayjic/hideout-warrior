@@ -21,6 +21,10 @@ class MarketPair:
     high_rate: float
     source: str
     drift_pct: float | None = None
+    lowest_stock_base: float = 0.0
+    lowest_stock_quote: float = 0.0
+    highest_stock_base: float = 0.0
+    highest_stock_quote: float = 0.0
 
 
 @dataclass
@@ -64,6 +68,8 @@ class Opportunity:
     signals: list[str] = field(default_factory=list)
     primary_icon_url: str | None = None
     quote_icon_url: str | None = None
+    sparkline: list[float] = field(default_factory=list)
+    two_sided: bool = True
 
 
 @dataclass
@@ -84,6 +90,8 @@ class BotConfig:
     last_alerted_hour_ts: int = 0
     dashboard_message_id: int | None = None
     web_dashboard_url: str | None = None
+    scout_board_message_id: int | None = None
+    board_rows: int = 8
 
 
 @dataclass(frozen=True)

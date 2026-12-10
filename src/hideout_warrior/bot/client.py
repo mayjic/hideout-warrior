@@ -12,7 +12,10 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from hideout_warrior.bot.board_renderer import render_market_board_png
+from hideout_warrior.bot.board_renderer import (
+    render_market_board_png,
+    render_scout_board_png,
+)
 from hideout_warrior.bot.embeds import (
     build_config_embed,
     build_item_embed,
@@ -117,33 +120,68 @@ class HideoutWarriorBot(discord.Client):
             self.store.save_snapshot(snap)
         return len(snaps)
 
-    async def update_live_board(
+    async def _edit_or_send_board(
         self,
         channel: discord.abc.Messageable,
-        snap: MarketSnapshot,
+        config_field: str,
+        existing_msg_id: int | None,
+        embed: discord.Embed,
+        png_bytes: bytes,
+        filename: str,
+        view: discord.ui.View | None,
+        allow_post: bool,
+    ) -> discord.Message | None:
+        file = discord.File(io.BytesIO(png_bytes), filename=filename)
+        if existing_msg_id and hasattr(channel, "fetch_message"):
+            try:
+                existing_msg = await channel.fetch_message(existing_msg_id)
+                if view is not None:
+                    await existing_msg.edit(embed=embed, attachments=[file], view=view)
+                else:
+                    await existing_msg.edit(embed=embed, attachments=[file], view=None)
+                return existing_msg
+            except (discord.NotFound, discord.HTTPException):
+                file = discord.File(io.BytesIO(png_bytes), filename=filename)
+
+        if not allow_post:
+            return None
+
+        sent = (
+            await channel.send(embed=embed, file=file, view=view)
+            if view is not None
+            else await channel.send(embed=embed, file=file)
+        )
+        self.store.update_config(**{config_field: int(sent.id)})
+        return sent
+
+    async def update_live_boards(
+        self,
+        channel: discord.abc.Messageable,
+        ggg_snap: MarketSnapshot,
+        scout_snap: MarketSnapshot | None,
         prior: list[MarketSnapshot],
         cfg: BotConfig,
         strict_gates: bool = True,
-    ) -> discord.Message | None:
-        """Render the gilded PNG board and edit the single dashboard message in place."""
-        opps = self.scanner.find_top_opportunities(
-            snapshot=snap,
+    ) -> tuple[discord.Message | None, discord.Message | None]:
+        """Update Board 1 (GGG Official Safe Flips) & Board 2 (poe2scout Pulse & Cycles)."""
+        ggg_opps = self.scanner.find_top_opportunities(
+            snapshot=ggg_snap,
             history_snapshots=prior,
             cfg=cfg,
-            mode="both",
+            mode="spread",
             strict_alert_gates=strict_gates,
-            limit=8,
+            limit=cfg.board_rows,
         )
-        highlights = self.scanner.compute_market_highlights(snap, prior)
+        highlights = self.scanner.compute_market_highlights(ggg_snap, prior)
 
-        # Evaluate guild watchlist items
+        # Evaluate guild watchlist items against GGG snapshot
         guild_id = getattr(getattr(channel, "guild", None), "id", 0)
         watched_hits: list[tuple[str, object]] = []
         if guild_id:
             watchlist = self.store.list_watchlist(guild_id)
             if watchlist:
                 all_opps = self.scanner.find_top_opportunities(
-                    snapshot=snap,
+                    snapshot=ggg_snap,
                     history_snapshots=prior,
                     cfg=cfg,
                     mode="both",
@@ -159,46 +197,93 @@ class HideoutWarriorBot(discord.Client):
                             watched_hits.append((w.display_name, opp))
                             break
 
-        png_bytes = await asyncio.to_thread(
+        # Board 1: GGG Official Safe Limit Flips
+        ggg_png = await asyncio.to_thread(
             render_market_board_png,
-            opps,
+            ggg_opps,
             highlights,
             cfg.league,
-            snap.source,
+            ggg_snap.source,
             cfg.budget_div,
             self.icon_manager,
-            snap.timestamp,
+            ggg_snap.timestamp,
+            cfg.board_rows,
         )
-        embed = build_live_board_embed(
+        ggg_embed = build_live_board_embed(
             highlights=highlights,
             league=cfg.league,
-            source=snap.source,
+            source=ggg_snap.source,
             budget_div=cfg.budget_div,
-            hour_ts=snap.timestamp,
-            opp_count=len(opps),
+            hour_ts=ggg_snap.timestamp,
+            opp_count=len(ggg_opps),
             watched_hits=watched_hits,  # type: ignore[arg-type]
+            title_prefix="Board 1 — GGG Official Safe Flips",
+            image_filename="ggg_board.png",
+            footer_text="Hourly GGG digest (two-sided books only). Verify live Alt depth before posting.",
+        )
+        allow_ggg = (not strict_gates) or bool(ggg_opps or watched_hits)
+        msg1 = await self._edit_or_send_board(
+            channel=channel,
+            config_field="dashboard_message_id",
+            existing_msg_id=cfg.dashboard_message_id,
+            embed=ggg_embed,
+            png_bytes=ggg_png,
+            filename="ggg_board.png",
+            view=None,
+            allow_post=allow_ggg,
+        )
+
+        # Board 2: poe2scout Intra-Hour VWAP Cycles & Market Pulse + persistent buttons
+        scout_opps = []
+        scout_ts = ggg_snap.timestamp
+        if scout_snap is not None and scout_snap.pairs:
+            scout_ts = scout_snap.timestamp
+            scout_opps = self.scanner.find_top_opportunities(
+                snapshot=scout_snap,
+                history_snapshots=prior,
+                cfg=cfg,
+                mode="vwap",
+                strict_alert_gates=False,
+                limit=min(6, cfg.board_rows),
+            )
+            scout_hl = dict(highlights)
+            scout_hl["divine_to_exalt"] = round(scout_snap.divine_to_exalt, 1)
+            scout_hl["chaos_to_exalt"] = round(scout_snap.chaos_to_exalt, 1)
+        else:
+            scout_hl = highlights
+
+        scout_png = await asyncio.to_thread(
+            render_scout_board_png,
+            scout_opps,
+            scout_hl,
+            cfg.league,
+            cfg.budget_div,
+            self.icon_manager,
+            scout_ts,
+            min(6, cfg.board_rows),
+        )
+        scout_embed = build_live_board_embed(
+            highlights=scout_hl,
+            league=cfg.league,
+            source="poe2scout",
+            budget_div=cfg.budget_div,
+            hour_ts=scout_ts,
+            opp_count=len(scout_opps),
+            title_prefix="Board 2 — poe2scout Pulse & VWAP Cycles",
+            image_filename="scout_board.png",
         )
         view = LiveBoardView(self, web_url=self._effective_web_url(cfg))
-        file = discord.File(io.BytesIO(png_bytes), filename="market_board.png")
-
-        # Try editing existing dashboard message ID first
-        if cfg.dashboard_message_id and hasattr(channel, "fetch_message"):
-            try:
-                existing_msg = await channel.fetch_message(cfg.dashboard_message_id)
-                await existing_msg.edit(
-                    embed=embed, attachments=[file], view=view
-                )
-                return existing_msg
-            except (discord.NotFound, discord.HTTPException):
-                file = discord.File(io.BytesIO(png_bytes), filename="market_board.png")
-
-        # Quiet hour on first run (no message posted yet): stay silent
-        if strict_gates and not opps and not watched_hits:
-            return None
-
-        sent = await channel.send(embed=embed, file=file, view=view)
-        self.store.update_config(dashboard_message_id=int(sent.id))
-        return sent
+        msg2 = await self._edit_or_send_board(
+            channel=channel,
+            config_field="scout_board_message_id",
+            existing_msg_id=cfg.scout_board_message_id,
+            embed=scout_embed,
+            png_bytes=scout_png,
+            filename="scout_board.png",
+            view=view,
+            allow_post=True,
+        )
+        return msg1, msg2
 
     def _register_commands(self) -> None:
         @self.tree.command(name="top", description="Show top promising Currency Exchange flips")
@@ -234,7 +319,7 @@ class HideoutWarriorBot(discord.Client):
                 max_steps=steps,
                 budget_div=eff_budget,
                 strict_alert_gates=False,
-                limit=8,
+                limit=cfg.board_rows,
             )
             highlights = self.scanner.compute_market_highlights(snap, prior)
             png = await asyncio.to_thread(
@@ -246,6 +331,7 @@ class HideoutWarriorBot(discord.Client):
                 eff_budget,
                 self.icon_manager,
                 snap.timestamp,
+                cfg.board_rows,
             )
             embed = build_live_board_embed(
                 highlights=highlights,
@@ -259,7 +345,7 @@ class HideoutWarriorBot(discord.Client):
             file = discord.File(io.BytesIO(png), filename="market_board.png")
             await interaction.followup.send(embed=embed, file=file)
 
-        @self.tree.command(name="board", description="Post or refresh the live-edited board in the alert channel")
+        @self.tree.command(name="board", description="Post or refresh both live-edited boards (GGG & poe2scout) in the alert channel")
         async def cmd_board(interaction: discord.Interaction) -> None:
             await interaction.response.defer(ephemeral=True, thinking=True)
             cfg = self.store.get_config()
@@ -274,23 +360,26 @@ class HideoutWarriorBot(discord.Client):
             if channel is None:
                 channel = await self.fetch_channel(cfg.alert_channel_id)
 
-            snap = await asyncio.to_thread(
-                self.provider.get_snapshot, cfg.source, cfg.league
+            ggg_snap = await asyncio.to_thread(
+                self.provider.get_snapshot, "ggg", cfg.league
             )
-            if cfg.source in ("hybrid", "ggg"):
-                self.store.save_snapshot(snap)
+            if ggg_snap.pairs:
+                self.store.save_snapshot(ggg_snap)
+            scout_snap = await asyncio.to_thread(
+                self.provider._safe_scout_snapshot, cfg.league
+            )
             history = self.store.get_recent_snapshots(cfg.league, limit_hours=72)
-            prior = [h for h in history if h.timestamp < snap.timestamp]
-            msg = await self.update_live_board(
-                channel, snap, prior, cfg, strict_gates=False
+            prior = [h for h in history if h.timestamp < ggg_snap.timestamp]
+            msg1, msg2 = await self.update_live_boards(
+                channel, ggg_snap, scout_snap, prior, cfg, strict_gates=False
             )
-            if msg:
+            if msg1 or msg2:
                 await interaction.followup.send(
-                    f"Live board updated in <#{cfg.alert_channel_id}>.", ephemeral=True
+                    f"Live boards updated in <#{cfg.alert_channel_id}>.", ephemeral=True
                 )
             else:
                 await interaction.followup.send(
-                    "Could not post live board.", ephemeral=True
+                    "Could not post live boards.", ephemeral=True
                 )
 
         @self.tree.command(name="sync_emojis", description="Download PoE 2 icons and sync Discord Application Emojis")
@@ -447,7 +536,8 @@ class HideoutWarriorBot(discord.Client):
             min_roi="Minimum ROI % for alerts",
             min_persistence="Minimum profitable hours required (out of 4)",
             max_steps="Default max arbitrage hops (2 to 5)",
-            channel="Channel for the live-edited market board",
+            rows="Rows shown on the live PNG board (5 to 15)",
+            channel="Channel for the live-edited market boards",
             web_url="Optional Tailscale Web GUI URL (e.g. http://100.x.y.z:8080)",
         )
         async def cmd_config(
@@ -458,6 +548,7 @@ class HideoutWarriorBot(discord.Client):
             min_roi: app_commands.Range[float, 0.1, 200.0] | None = None,
             min_persistence: app_commands.Range[int, 1, 4] | None = None,
             max_steps: app_commands.Range[int, 2, 5] | None = None,
+            rows: app_commands.Range[int, 5, 15] | None = None,
             channel: discord.TextChannel | None = None,
             web_url: str | None = None,
         ) -> None:
@@ -474,9 +565,12 @@ class HideoutWarriorBot(discord.Client):
                 updates["min_persistence_hits"] = int(min_persistence)
             if max_steps is not None:
                 updates["max_steps"] = int(max_steps)
+            if rows is not None:
+                updates["board_rows"] = int(rows)
             if channel is not None:
                 updates["alert_channel_id"] = int(channel.id)
                 updates["dashboard_message_id"] = None
+                updates["scout_board_message_id"] = None
             if web_url is not None:
                 cleaned_url = web_url.strip()
                 updates["web_dashboard_url"] = cleaned_url if cleaned_url else None
@@ -511,17 +605,17 @@ class HideoutWarriorBot(discord.Client):
             return
 
         try:
-            snap = await asyncio.to_thread(
-                self.provider.get_snapshot, cfg.source, cfg.league, target_hour
+            ggg_snap = await asyncio.to_thread(
+                self.provider.get_snapshot, "ggg", cfg.league, target_hour
             )
         except Exception as exc:
             log.warning("Hourly poll failed for %s: %s", target_hour, exc)
             return
 
-        if not snap.pairs:
+        if not ggg_snap.pairs:
             return
 
-        self.store.save_snapshot(snap)
+        self.store.save_snapshot(ggg_snap)
         self.store.prune_old_hours(keep_days=14)
         self.store.update_config(last_alerted_hour_ts=target_hour)
 
@@ -535,10 +629,13 @@ class HideoutWarriorBot(discord.Client):
             except Exception:
                 return
 
+        scout_snap = await asyncio.to_thread(
+            self.provider._safe_scout_snapshot, cfg.league
+        )
         history = self.store.get_recent_snapshots(cfg.league, limit_hours=72)
-        prior = [h for h in history if h.timestamp < snap.timestamp]
-        await self.update_live_board(
-            channel, snap, prior, cfg, strict_gates=True
+        prior = [h for h in history if h.timestamp < ggg_snap.timestamp]
+        await self.update_live_boards(
+            channel, ggg_snap, scout_snap, prior, cfg, strict_gates=True
         )
 
     @hourly_poller.before_loop

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
+import time
 
 import cv2
+import requests
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -28,6 +30,9 @@ from hideout_warrior.api import Poe2ScoutClient
 from hideout_warrior.calculator import analyze_order_book
 from hideout_warrior.capture import capture_region, is_alt_pressed
 from hideout_warrior.config import AppConfig, load_config, save_config
+from hideout_warrior.market.hybrid_provider import HybridProvider
+from hideout_warrior.market.models import BotConfig
+from hideout_warrior.market.scanner import MarketScanner
 from hideout_warrior.ocr_engine import OCREngine
 from hideout_warrior.ui.overlay import GildedOverlay
 from hideout_warrior.ui.snipper import RegionSnipper
@@ -44,7 +49,11 @@ class MainWindow(QMainWindow):
 
         self.config: AppConfig = load_config()
         self.api_client = Poe2ScoutClient()
+        self.market_provider = HybridProvider()
+        self.market_scanner = MarketScanner()
         self.ocr_engine = OCREngine()
+        self._trend_cache: dict[str, tuple[float, dict | None]] = {}
+        self._snap_cache: tuple[float, str, object] | None = None
         self.overlay = GildedOverlay()
         self.overlay.move(
             self.config.overlay_position.get("x", 40),
@@ -150,6 +159,11 @@ class MainWindow(QMainWindow):
         overrides_row.addWidget(self.manual_rate_input)
         overrides_row.addWidget(self.manual_chaos_input)
         api_form.addRow("Manual Overrides:", overrides_row)
+
+        self.trend_server_input = QLineEdit()
+        self.trend_server_input.setPlaceholderText("Optional Bot Web GUI URL (e.g. http://100.x.y.z:8080)")
+        self.trend_server_input.editingFinished.connect(self._save_from_ui)
+        api_form.addRow("Trend Server URL:", self.trend_server_input)
         root.addWidget(api_group)
 
         # 3. Flip settings group
@@ -216,6 +230,7 @@ class MainWindow(QMainWindow):
         self.manual_chaos_input.setText(
             str(self.config.manual_chaos_rate) if self.config.manual_chaos_rate else ""
         )
+        self.trend_server_input.setText(self.config.trend_server_url or "")
         quote_idx = {"exalt": 0, "divine": 1, "chaos": 2}.get(self.config.quote_currency, 0)
         self.quote_combo.setCurrentIndex(quote_idx)
         self.budget_spin.setValue(self.config.investment_budget)
@@ -226,6 +241,7 @@ class MainWindow(QMainWindow):
         self.config.league = self.league_combo.currentText().strip() or "Standard"
         self.config.manual_divine_rate = self._parse_opt_float(self.manual_rate_input.text())
         self.config.manual_chaos_rate = self._parse_opt_float(self.manual_chaos_input.text())
+        self.config.trend_server_url = self.trend_server_input.text().strip() or None
 
         idx = self.quote_combo.currentIndex()
         self.config.quote_currency = {0: "exalt", 1: "divine", 2: "chaos"}.get(idx, "exalt")
@@ -360,6 +376,53 @@ class MainWindow(QMainWindow):
             lambda fut: QTimer.singleShot(0, lambda: self._apply_scan_result(fut))
         )
 
+    def _lookup_item_trend(self, want_name: str) -> dict | None:
+        key = want_name.strip().lower()
+        if not key:
+            return None
+        now = time.monotonic()
+        cached = self._trend_cache.get(key)
+        if cached and (now - cached[0]) < 300.0:
+            return cached[1]
+
+        info: dict | None = None
+        server_url = (self.config.trend_server_url or "").strip().rstrip("/")
+        if server_url:
+            try:
+                resp = requests.get(
+                    f"{server_url}/api/item",
+                    params={"item": want_name.strip()},
+                    timeout=2.5,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        info = data
+            except Exception:
+                info = None
+
+        if info is None:
+            try:
+                snap = None
+                if (
+                    self._snap_cache
+                    and self._snap_cache[1] == self.config.league
+                    and (now - self._snap_cache[0]) < 300.0
+                ):
+                    snap = self._snap_cache[2]
+                else:
+                    snap = self.market_provider.get_snapshot("hybrid", self.config.league)
+                    self._snap_cache = (now, self.config.league, snap)
+                if snap is not None:
+                    info = self.market_scanner.inspect_item(
+                        snap, [], want_name.strip(), BotConfig(league=self.config.league)
+                    )
+            except Exception:
+                info = None
+
+        self._trend_cache[key] = (now, info)
+        return info
+
     def _scan_worker(
         self,
         alt_reg: dict[str, int],
@@ -374,11 +437,12 @@ class MainWindow(QMainWindow):
         have_name = (
             self.ocr_engine.scan_label(capture_region(have_reg)) if have_reg else ""
         )
-        return book, want_name, have_name
+        trend_info = self._lookup_item_trend(want_name) if want_name else None
+        return book, want_name, have_name, trend_info
 
     def _apply_scan_result(self, fut: Future) -> None:
         try:
-            book, want_name, have_name = fut.result()
+            book, want_name, have_name, trend_info = fut.result()
         except Exception as exc:
             self.overlay.set_status("ERR", PALETTE["loss"])
             self.footer_lbl.setText(f"Scan error: {exc}")
@@ -416,6 +480,7 @@ class MainWindow(QMainWindow):
             analysis,
             self.config.investment_budget,
             self.config.budget_currency,
+            trend_info=trend_info,
         )
 
     def _test_on_image(self) -> None:
@@ -447,6 +512,7 @@ class MainWindow(QMainWindow):
             analysis,
             self.config.investment_budget,
             self.config.budget_currency,
+            trend_info=trend_info,
         )
         self.footer_lbl.setText(f"Tested image: {path}")
 

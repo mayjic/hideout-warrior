@@ -41,7 +41,7 @@ def test_bottleneck_clamping_sinks_illiquid_high_pct_trap():
         divine_to_exalt=100.0,
         chaos_to_exalt=4.0,
         pairs=[
-            _make_pair("thin-omen", "divine", 12.0, 1.0, 0.6, 1.35),
+            _make_pair("thin-omen", "divine", 12.0, 1.0, 0.75, 1.35),
             _make_pair("liquid-orb", "divine", 1000.0, 1.0, 0.90, 1.10),
         ],
     )
@@ -83,7 +83,7 @@ def test_bounded_dfs_finds_3_step_arb_and_enforces_hurdle():
 def test_persistence_gate_filters_one_hour_fluke_and_closing_spread():
     pair_stable = _make_pair("stable-orb", "divine", 500.0, 1.0, 0.9, 1.1)
     pair_fluke = _make_pair("fluke-orb", "divine", 500.0, 1.0, 0.8, 1.3)
-    pair_closing = _make_pair("closing-orb", "divine", 500.0, 1.0, 0.96, 1.04)
+    pair_closing = _make_pair("closing-orb", "divine", 500.0, 1.0, 0.94, 1.06)
 
     hist = [
         MarketSnapshot(
@@ -186,3 +186,74 @@ def test_signals_surge_drying_and_highlights():
     hl = scanner.compute_market_highlights(current, hist)
     assert hl["hottest_liquidity"][0][0].startswith("Surge Orb")
     assert hl["dumping_watch"][0][0] == "Dry Orb"
+    assert len(by_name["Surge Orb"].sparkline) == 4
+
+
+def test_lowest_stock_rejects_one_sided_books_and_differentiates_rois():
+    one_sided = MarketPair(
+        base_id="troll-gem",
+        quote_id="divine",
+        base_name="Troll Gem",
+        quote_name="Divine Orb",
+        category="gems",
+        volume_base=25.0,
+        volume_quote=25.0,
+        vwap_rate=1.0,
+        low_rate=0.9,
+        high_rate=1.2,
+        source="ggg",
+        lowest_stock_base=10.0,
+        lowest_stock_quote=0.0,  # zero Divine bids during hour -> troll/one-sided
+        highest_stock_base=20.0,
+        highest_stock_quote=5.0,
+    )
+    pair_a = MarketPair(
+        base_id="orb-a",
+        quote_id="divine",
+        base_name="Orb A",
+        quote_name="Divine Orb",
+        category="currency",
+        volume_base=200.0,
+        volume_quote=200.0,
+        vwap_rate=1.0,
+        low_rate=0.92,
+        high_rate=1.08,
+        source="ggg",
+        lowest_stock_base=50.0,
+        lowest_stock_quote=50.0,
+        highest_stock_base=100.0,
+        highest_stock_quote=100.0,
+    )
+    pair_b = MarketPair(
+        base_id="orb-b",
+        quote_id="divine",
+        base_name="Orb B",
+        quote_name="Divine Orb",
+        category="currency",
+        volume_base=200.0,
+        volume_quote=200.0,
+        vwap_rate=1.0,
+        low_rate=0.84,
+        high_rate=1.16,
+        source="ggg",
+        lowest_stock_base=50.0,
+        lowest_stock_quote=50.0,
+        highest_stock_base=100.0,
+        highest_stock_quote=100.0,
+    )
+    snap = MarketSnapshot(
+        timestamp=1700010800,
+        league="Standard",
+        source="ggg",
+        divine_to_exalt=1000.0,
+        chaos_to_exalt=100.0,
+        pairs=[one_sided, pair_a, pair_b],
+    )
+    opps = MarketScanner().find_top_opportunities(
+        snap, [], BotConfig(min_roi_pct=3.0), mode="spread"
+    )
+    names = [o.path[1] for o in opps]
+    assert "Troll Gem" not in names
+    assert "Orb A" in names and "Orb B" in names
+    rois = {o.path[1]: o.roi_pct for o in opps}
+    assert rois["Orb B"] > rois["Orb A"]

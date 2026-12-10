@@ -65,6 +65,8 @@ def build_live_board_embed(
     opp_count: int,
     watched_hits: list[tuple[str, Opportunity]] | None = None,
     title_prefix: str = "Hideout Warrior — Live Market Board",
+    image_filename: str = "market_board.png",
+    footer_text: str = "Use the buttons below for private queries, or verify top picks in Alva with live Alt OCR.",
 ) -> discord.Embed:
     """Compact gilded wrapper embed pairing with attached market_board.png."""
     ts_str = (
@@ -86,7 +88,7 @@ def build_live_board_embed(
         color=GOLD_COLOR if opp_count > 0 else MUTED_COLOR,
         timestamp=datetime.now(timezone.utc),
     )
-    embed.set_image(url="attachment://market_board.png")
+    embed.set_image(url=f"attachment://{image_filename}")
 
     if watched_hits:
         watch_lines = [
@@ -99,9 +101,7 @@ def build_live_board_embed(
             inline=False,
         )
 
-    embed.set_footer(
-        text="Use the buttons below for private queries, or verify top picks in Alva with live Alt OCR."
-    )
+    embed.set_footer(text=footer_text)
     return embed
 
 
@@ -280,6 +280,7 @@ def build_config_embed(cfg: BotConfig) -> discord.Embed:
         inline=True,
     )
     embed.add_field(name="Max Arb Hops", value=f"`{cfg.max_steps}`", inline=True)
+    embed.add_field(name="Board Rows", value=f"`{cfg.board_rows}`", inline=True)
     embed.add_field(name="Alert Channel", value=ch, inline=True)
     embed.add_field(
         name="Web GUI URL",

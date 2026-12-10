@@ -96,6 +96,9 @@ class HybridProvider:
         scout_prices = scout_snap.item_prices_exalt
         merged_pairs: list[MarketPair] = []
 
+        ggg_div_ex = ggg_snap.divine_to_exalt if ggg_snap.divine_to_exalt > 0 else 100.0
+        scout_div_ex = scout_snap.divine_to_exalt if scout_snap.divine_to_exalt > 0 else ggg_div_ex
+
         for pair in ggg_snap.pairs:
             ggg_ex = ggg_snap.item_prices_exalt.get(pair.base_id)
             scout_ex = (
@@ -105,7 +108,10 @@ class HybridProvider:
             )
             drift_pct: float | None = None
             if ggg_ex and ggg_ex > 0 and scout_ex and scout_ex > 0:
-                drift_pct = ((scout_ex - ggg_ex) / ggg_ex) * 100.0
+                ggg_div = ggg_ex / ggg_div_ex
+                scout_div = scout_ex / scout_div_ex
+                if ggg_div > 0:
+                    drift_pct = ((scout_div - ggg_div) / ggg_div) * 100.0
 
             merged_pairs.append(
                 replace(pair, source="hybrid", drift_pct=drift_pct)

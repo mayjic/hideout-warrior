@@ -58,6 +58,7 @@ class AppConfig:
     scan_interval_ms: int = 400
     overlay_position: dict[str, int] = field(default_factory=lambda: {"x": 40, "y": 40})
     overlay_opacity: float = 0.92
+    trend_server_url: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AppConfig":
@@ -102,6 +103,11 @@ class AppConfig:
             overlay_opacity=min(
                 1.0,
                 max(0.3, float(data.get("overlay_opacity", defaults.overlay_opacity))),
+            ),
+            trend_server_url=(
+                str(data["trend_server_url"]).strip() or None
+                if data.get("trend_server_url")
+                else None
             ),
         )
 

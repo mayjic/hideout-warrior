@@ -65,6 +65,10 @@ class MarketStore:
                     low_rate REAL NOT NULL,
                     high_rate REAL NOT NULL,
                     drift_pct REAL,
+                    lowest_stock_base REAL NOT NULL DEFAULT 0.0,
+                    lowest_stock_quote REAL NOT NULL DEFAULT 0.0,
+                    highest_stock_base REAL NOT NULL DEFAULT 0.0,
+                    highest_stock_quote REAL NOT NULL DEFAULT 0.0,
                     PRIMARY KEY (hour_ts, league, source, base_id, quote_id)
                 );
 
@@ -91,6 +95,20 @@ class MarketStore:
                 );
                 """
             )
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(hourly_pairs)").fetchall()
+            }
+            for col in (
+                "lowest_stock_base",
+                "lowest_stock_quote",
+                "highest_stock_base",
+                "highest_stock_quote",
+            ):
+                if col not in existing_cols:
+                    conn.execute(
+                        f"ALTER TABLE hourly_pairs ADD COLUMN {col} REAL NOT NULL DEFAULT 0.0"
+                    )
 
     def save_snapshot(self, snapshot: MarketSnapshot) -> None:
         """Persist a MarketSnapshot (idempotent per hour_ts, league, source)."""
@@ -115,8 +133,9 @@ class MarketStore:
                 """
                 INSERT OR REPLACE INTO hourly_pairs
                 (hour_ts, league, source, base_id, quote_id, base_name, quote_name,
-                 category, volume_base, volume_quote, vwap_rate, low_rate, high_rate, drift_pct)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 category, volume_base, volume_quote, vwap_rate, low_rate, high_rate, drift_pct,
+                 lowest_stock_base, lowest_stock_quote, highest_stock_base, highest_stock_quote)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -134,6 +153,10 @@ class MarketStore:
                         float(p.low_rate),
                         float(p.high_rate),
                         p.drift_pct,
+                        float(p.lowest_stock_base),
+                        float(p.lowest_stock_quote),
+                        float(p.highest_stock_base),
+                        float(p.highest_stock_quote),
                     )
                     for p in snapshot.pairs
                 ],
@@ -194,6 +217,10 @@ class MarketStore:
                         high_rate=r["high_rate"],
                         source=r["source"],
                         drift_pct=r["drift_pct"],
+                        lowest_stock_base=float(r["lowest_stock_base"] or 0.0),
+                        lowest_stock_quote=float(r["lowest_stock_quote"] or 0.0),
+                        highest_stock_base=float(r["highest_stock_base"] or 0.0),
+                        highest_stock_quote=float(r["highest_stock_quote"] or 0.0),
                     )
                     for r in pair_rows
                 ]

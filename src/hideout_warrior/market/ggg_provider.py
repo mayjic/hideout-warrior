@@ -185,6 +185,16 @@ class GGGCdnProvider:
             base_name, category = cls._resolve_display(base_id, lookup)
             quote_name, _ = cls._resolve_display(quote_id, lookup)
 
+            low_stock = entry.get("lowest_stock") if isinstance(entry.get("lowest_stock"), dict) else {}
+            high_stock = entry.get("highest_stock") if isinstance(entry.get("highest_stock"), dict) else {}
+            try:
+                ls_base = float(low_stock.get(base_id, 0) or 0)
+                ls_quote = float(low_stock.get(quote_id, 0) or 0)
+                hs_base = float(high_stock.get(base_id, 0) or 0)
+                hs_quote = float(high_stock.get(quote_id, 0) or 0)
+            except (TypeError, ValueError):
+                ls_base = ls_quote = hs_base = hs_quote = 0.0
+
             pairs.append(
                 MarketPair(
                     base_id=base_id.lower(),
@@ -198,6 +208,10 @@ class GGGCdnProvider:
                     low_rate=low_rate,
                     high_rate=high_rate,
                     source="ggg",
+                    lowest_stock_base=ls_base,
+                    lowest_stock_quote=ls_quote,
+                    highest_stock_base=hs_base,
+                    highest_stock_quote=hs_quote,
                 )
             )
 

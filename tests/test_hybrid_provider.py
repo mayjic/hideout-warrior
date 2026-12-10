@@ -104,3 +104,41 @@ def test_hybrid_falls_back_to_scout_when_ggg_fails():
     snap = provider.get_snapshot("hybrid", "Standard")
     assert snap.source == "poe2scout"
     assert len(snap.pairs) == 1
+
+
+def test_hybrid_drift_is_divine_normalized_across_different_div_ex_rates():
+    # Both GGG and poe2scout value Omen at exactly 0.1 Div despite different Div/Ex anchors
+    ggg_snap = MarketSnapshot(
+        timestamp=1734001200,
+        league="Standard",
+        source="ggg",
+        divine_to_exalt=2000.0,
+        chaos_to_exalt=200.0,
+        pairs=[
+            MarketPair(
+                base_id="omen",
+                quote_id="divine",
+                base_name="Omen",
+                quote_name="Divine Orb",
+                category="omens",
+                volume_base=100.0,
+                volume_quote=10.0,
+                vwap_rate=0.1,
+                low_rate=0.1,
+                high_rate=0.1,
+                source="ggg",
+            )
+        ],
+        item_prices_exalt={"omen": 200.0},
+    )
+    scout_snap = MarketSnapshot(
+        timestamp=1734002000,
+        league="Standard",
+        source="poe2scout",
+        divine_to_exalt=1200.0,
+        chaos_to_exalt=120.0,
+        pairs=[],
+        item_prices_exalt={"omen": 120.0},
+    )
+    merged = HybridProvider.merge_snapshots(ggg_snap, scout_snap)
+    assert merged.pairs[0].drift_pct == pytest.approx(0.0, abs=0.01)
