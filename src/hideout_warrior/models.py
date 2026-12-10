@@ -13,6 +13,7 @@ class TradeTier:
     right: float
     stock: int
     is_tail: bool = False
+    bbox: tuple[int, int, int, int] | None = None
 
     @property
     def unit_price(self) -> float:
@@ -95,3 +96,39 @@ class FlipAnalysis:
     have_name: str = ""
     quote_value_exalt: float = 1.0
     budget_profit_quote: float = 0.0
+
+
+@dataclass(frozen=True)
+class TradePlan:
+    """Strategy-driven buy/sell execution plan for the live tooltip overlay."""
+
+    strategy: str
+    strategy_label: str
+    item_name: str
+    quote_name: str
+    reversed_orientation: bool
+    buy_section: str
+    sell_section: str
+    buy_tier: TradeTier
+    sell_tier: TradeTier
+    skipped_thin_sell_tier: TradeTier | None = None
+    skipped_thin_buy_tier: TradeTier | None = None
+    recommended_buy_price: float = 0.0
+    recommended_sell_price: float = 0.0
+    spread_quote: float = 0.0
+    roi_pct: float = 0.0
+    profit_per_unit_exalt: float = 0.0
+    profit_per_unit_divine: float = 0.0
+    whole_units: int = 0
+    deployed_quote: float = 0.0
+    reserve_quote: float = 0.0
+    gross_return_quote: float = 0.0
+    budget_profit_quote: float = 0.0
+    budget_profit_exalt: float = 0.0
+    budget_profit_divine: float = 0.0
+    step1_text: str = ""
+    step2_text: str = ""
+    verdict: str = "FLIP"
+    verdict_reason: str = ""
+    alt_hop_text: str | None = None
+    alt_hop_roi_pct: float = 0.0

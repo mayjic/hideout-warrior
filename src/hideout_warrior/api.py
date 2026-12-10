@@ -10,6 +10,7 @@ from urllib.parse import quote_plus
 import requests
 
 from hideout_warrior import __version__
+from hideout_warrior.parser import clean_currency_label
 
 
 @dataclass(frozen=True)
@@ -261,7 +262,7 @@ class Poe2ScoutClient:
     ) -> tuple[float, float, str]:
         """Resolve (unit_value_in_exalts, divine_to_exalt_rate, display_name)."""
         div_rate, _ = self.get_divine_rate(league, manual_override=manual_divine_rate)
-        cleaned = " ".join(currency_name.strip().split())
+        cleaned = clean_currency_label(currency_name)
         norm = cleaned.lower()
 
         if norm in ("exalt", "exalted", "exalted orb"):

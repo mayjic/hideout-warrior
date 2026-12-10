@@ -42,7 +42,7 @@ class GildedOverlay(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedWidth(380)
+        self.setFixedWidth(430)
         self._drag_offset: QPoint | None = None
 
         outer = QVBoxLayout(self)
@@ -91,10 +91,12 @@ class GildedOverlay(QWidget):
 
         # Profit per unit & budget
         self.unit_profit_lbl = QLabel("Unit Profit: --")
+        self.unit_profit_lbl.setWordWrap(True)
         self.unit_profit_lbl.setStyleSheet(
             f"color: {PALETTE['text_primary']}; font-size: 12px;"
         )
         self.budget_profit_lbl = QLabel("Budget Profit: --")
+        self.budget_profit_lbl.setWordWrap(True)
         self.budget_profit_lbl.setStyleSheet(
             f"color: {PALETTE['gold_bright']}; font-size: 13px; font-weight: 700;"
         )

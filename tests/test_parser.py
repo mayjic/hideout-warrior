@@ -48,3 +48,24 @@ def test_parse_ocr_boxes_handles_empty():
     assert book.competing == []
     assert book.best_ask is None
     assert book.best_bid is None
+
+
+def test_parse_ocr_boxes_normalizes_split_headers_and_scales_bboxes():
+    detections = [
+        (_box(100, 10, 160, 20), "AVAIL ABLE TRADES", 0.95),
+        (_box(100, 60, 100, 20), "5.10 : 1", 0.98),
+        (_box(220, 60, 60, 20), "2,091", 0.99),
+        (_box(100, 130, 160, 20), "COM PETING TRADES", 0.92),
+        (_box(100, 180, 100, 20), "6 : 1", 0.99),
+        (_box(220, 180, 60, 20), "4,399", 0.99),
+    ]
+
+    book = parse_ocr_boxes(detections, scale=2.0)
+    assert len(book.available) == 1
+    assert len(book.competing) == 1
+    assert book.available[0].left == 5.10
+    assert book.available[0].stock == 2091
+    assert book.available[0].bbox == (50, 30, 140, 40)
+    assert book.competing[0].left == 6.0
+    assert book.competing[0].stock == 4399
+    assert book.competing[0].bbox == (50, 90, 140, 100)

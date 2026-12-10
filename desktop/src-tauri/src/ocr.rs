@@ -1,0 +1,665 @@
+use crate::client::TierPayload;
+use image::{imageops::FilterType, RgbImage};
+use ndarray::Array4;
+use ort::session::Session;
+use ort::value::Tensor;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const DET_MODEL_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
+const REC_MODEL_NAME: &str = "ch_PP-OCRv4_rec_infer.onnx";
+const REC_BATCH_SIZE: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedBox {
+    pub bbox: [i32; 4], // [x1, y1, x2, y2] in original image pixels
+    pub text: String,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedOrderBook {
+    pub available: Vec<TierPayload>,
+    pub competing: Vec<TierPayload>,
+}
+
+pub fn resolve_models_dir(configured: &str) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if !configured.trim().is_empty() {
+        candidates.push(PathBuf::from(configured.trim()));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("models"));
+            candidates.push(dir.join("resources").join("models"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("models"));
+        candidates.push(cwd.join("src-tauri").join("models"));
+        candidates.push(
+            cwd.join(".venv-ocr")
+                .join("Lib")
+                .join("site-packages")
+                .join("rapidocr_onnxruntime")
+                .join("models"),
+        );
+        candidates.push(
+            cwd.join("..")
+                .join(".venv-ocr")
+                .join("Lib")
+                .join("site-packages")
+                .join("rapidocr_onnxruntime")
+                .join("models"),
+        );
+        candidates.push(
+            cwd.join("..")
+                .join("..")
+                .join(".venv-ocr")
+                .join("Lib")
+                .join("site-packages")
+                .join("rapidocr_onnxruntime")
+                .join("models"),
+        );
+    }
+
+    for cand in &candidates {
+        if cand.join(DET_MODEL_NAME).is_file() && cand.join(REC_MODEL_NAME).is_file() {
+            return Ok(cand.clone());
+        }
+    }
+
+    Err(format!(
+        "Could not find {DET_MODEL_NAME} and {REC_MODEL_NAME}. Run run_ocr.bat once or set Models Dir."
+    ))
+}
+
+pub struct OcrEngine {
+    det: Session,
+    rec: Session,
+    charset: Vec<String>,
+    pub models_dir: PathBuf,
+}
+
+impl OcrEngine {
+    pub fn load(models_dir: &Path) -> Result<Self, String> {
+        let env = ort::init()
+            .with_name("hideout_warrior")
+            .build()
+            .map_err(|e| format!("ort init: {e}"))?;
+
+        let det_path = models_dir.join(DET_MODEL_NAME);
+        let rec_path = models_dir.join(REC_MODEL_NAME);
+
+        let det = Session::builder(&env)
+            .map_err(|e| format!("ort det builder: {e}"))?
+            .with_intra_threads(4)
+            .map_err(|e| format!("ort det threads: {e}"))?
+            .commit_from_file(&det_path)
+            .map_err(|e| format!("Failed loading {}: {e}", det_path.display()))?;
+
+        let rec = Session::builder(&env)
+            .map_err(|e| format!("ort rec builder: {e}"))?
+            .with_intra_threads(4)
+            .map_err(|e| format!("ort rec threads: {e}"))?
+            .commit_from_file(&rec_path)
+            .map_err(|e| format!("Failed loading {}: {e}", rec_path.display()))?;
+
+        let charset = Self::load_charset(&rec, models_dir)?;
+        Ok(Self {
+            det,
+            rec,
+            charset,
+            models_dir: models_dir.to_path_buf(),
+        })
+    }
+
+    fn load_charset(rec: &Session, models_dir: &Path) -> Result<Vec<String>, String> {
+        let mut chars: Vec<String> = Vec::new();
+        if let Ok(meta) = rec.metadata() {
+            if let Some(raw) = meta.custom("character") {
+                for line in raw.lines() {
+                    chars.push(line.trim_end_matches('\r').to_string());
+                }
+            }
+        }
+        if chars.is_empty() {
+            let dict_path = models_dir.join("ppocr_keys_v1.txt");
+            if dict_path.is_file() {
+                if let Ok(raw) = std::fs::read_to_string(&dict_path) {
+                    for line in raw.lines() {
+                        chars.push(line.trim_end_matches('\r').to_string());
+                    }
+                }
+            }
+        }
+        if chars.is_empty() {
+            return Err(
+                "No character dictionary found in ONNX metadata or ppocr_keys_v1.txt".to_string(),
+            );
+        }
+        let mut out = Vec::with_capacity(chars.len() + 2);
+        out.push("blank".to_string());
+        out.extend(chars);
+        out.push(" ".to_string());
+        Ok(out)
+    }
+
+    /// Scan `img` using DBNet detection (at `limit_side_len = 480`) + batched CTC recognition.
+    /// `scale` > 1.0 upscales only small single-line label regions when requested; for the full
+    /// tooltip order book pass `scale = 1.0` so we avoid redundant double-upscaling.
+    pub fn scan_rgb(&mut self, img: &RgbImage, scale: f32) -> Result<Vec<DetectedBox>, String> {
+        if img.width() < 4 || img.height() < 4 {
+            return Ok(Vec::new());
+        }
+        let s = if scale > 1.01 { scale } else { 1.0 };
+        let work_owned;
+        let work_img: &RgbImage = if s > 1.01 {
+            let up_w = ((img.width() as f32) * s).round().max(16.0) as u32;
+            let up_h = ((img.height() as f32) * s).round().max(16.0) as u32;
+            work_owned = image::imageops::resize(img, up_w, up_h, FilterType::Triangle);
+            &work_owned
+        } else {
+            img
+        };
+
+        let raw_boxes = self.detect_boxes(work_img, 480.0)?;
+        if raw_boxes.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut crop_bboxes: Vec<[i32; 4]> = Vec::with_capacity(raw_boxes.len());
+        let mut crops: Vec<RgbImage> = Vec::with_capacity(raw_boxes.len());
+        let max_w = work_img.width() as i32;
+        let max_h = work_img.height() as i32;
+
+        for [bx1, by1, bx2, by2] in raw_boxes {
+            let x1 = bx1.max(0).min(max_w - 2) as u32;
+            let y1 = by1.max(0).min(max_h - 2) as u32;
+            let x2 = bx2.max((x1 as i32) + 2).min(max_w) as u32;
+            let y2 = by2.max((y1 as i32) + 2).min(max_h) as u32;
+            let cw = x2.saturating_sub(x1);
+            let ch = y2.saturating_sub(y1);
+            if cw < 4 || ch < 4 {
+                continue;
+            }
+            crops.push(image::imageops::crop_imm(work_img, x1, y1, cw, ch).to_image());
+            crop_bboxes.push([
+                ((x1 as f32) / s).round() as i32,
+                ((y1 as f32) / s).round() as i32,
+                ((x2 as f32) / s).round() as i32,
+                ((y2 as f32) / s).round() as i32,
+            ]);
+        }
+
+        let rec_results = self.recognize_crops_batched(&crops)?;
+        let mut out: Vec<DetectedBox> = Vec::with_capacity(crops.len());
+        for (bbox, (text, conf)) in crop_bboxes.into_iter().zip(rec_results.into_iter()) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && conf >= 0.45 {
+                out.push(DetectedBox {
+                    bbox,
+                    text: trimmed.to_string(),
+                    confidence: conf,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn detect_boxes(&mut self, img: &RgbImage, limit_side: f32) -> Result<Vec<[i32; 4]>, String> {
+        let h = img.height() as f32;
+        let w = img.width() as f32;
+        let min_side = h.min(w);
+        let ratio = if min_side < limit_side {
+            limit_side / min_side.max(1.0)
+        } else {
+            1.0
+        };
+        let resize_h = ((((h * ratio) / 32.0).round() * 32.0) as u32).max(32);
+        let resize_w = ((((w * ratio) / 32.0).round() * 32.0) as u32).max(32);
+
+        let resized_owned;
+        let src: &RgbImage = if resize_w == img.width() && resize_h == img.height() {
+            img
+        } else {
+            resized_owned = image::imageops::resize(img, resize_w, resize_h, FilterType::Triangle);
+            &resized_owned
+        };
+
+        let rw = resize_w as usize;
+        let rh = resize_h as usize;
+        let plane_len = rw * rh;
+        let mut data = vec![0.0f32; 3 * plane_len];
+        let (b_plane, rest) = data.split_at_mut(plane_len);
+        let (g_plane, r_plane) = rest.split_at_mut(plane_len);
+
+        let inv = 1.0f32 / 127.5f32;
+        for (i, px) in src.as_raw().chunks_exact(3).enumerate() {
+            b_plane[i] = (px[2] as f32) * inv - 1.0;
+            g_plane[i] = (px[1] as f32) * inv - 1.0;
+            r_plane[i] = (px[0] as f32) * inv - 1.0;
+        }
+        let tensor_arr = Array4::from_shape_vec((1, 3, rh, rw), data)
+            .map_err(|e| format!("det shape: {e}"))?;
+
+        let input_name = self.det.inputs()[0].name().to_string();
+        let input_tensor =
+            Tensor::from_array(tensor_arr).map_err(|e| format!("det tensor: {e}"))?;
+        let outputs = self
+            .det
+            .run(ort::inputs![input_name.as_str() => input_tensor])
+            .map_err(|e| format!("det run: {e}"))?;
+
+        let pred_view = outputs[0]
+            .try_extract_array::<f32>()
+            .map_err(|e| format!("det extract: {e}"))?;
+        let shape = pred_view.shape();
+        if shape.len() < 4 {
+            return Ok(Vec::new());
+        }
+        let ph = shape[2];
+        let pw = shape[3];
+        let pred_slice = pred_view
+            .as_slice()
+            .ok_or_else(|| "Non-contiguous det output".to_string())?;
+
+        let mut mask = vec![false; ph * pw];
+        for y in 0..ph {
+            let row_off = y * pw;
+            for x in 0..pw {
+                if pred_slice[row_off + x] > 0.30 {
+                    mask[row_off + x] = true;
+                    if x + 1 < pw {
+                        mask[row_off + x + 1] = true;
+                    }
+                    if y + 1 < ph {
+                        mask[row_off + pw + x] = true;
+                    }
+                    if x + 1 < pw && y + 1 < ph {
+                        mask[row_off + pw + x + 1] = true;
+                    }
+                }
+            }
+        }
+
+        let mut visited = vec![false; ph * pw];
+        let mut boxes: Vec<[i32; 4]> = Vec::new();
+        let sx = (img.width() as f32) / (pw as f32);
+        let sy = (img.height() as f32) / (ph as f32);
+        let mut q = VecDeque::with_capacity(64);
+
+        for start_y in 0..ph {
+            for start_x in 0..pw {
+                let idx = start_y * pw + start_x;
+                if !mask[idx] || visited[idx] {
+                    continue;
+                }
+                q.clear();
+                q.push_back((start_x, start_y));
+                visited[idx] = true;
+
+                let mut min_x = start_x;
+                let mut max_x = start_x;
+                let mut min_y = start_y;
+                let mut max_y = start_y;
+                let mut count = 0usize;
+                let mut prob_sum = 0.0f32;
+
+                while let Some((cx, cy)) = q.pop_front() {
+                    let cidx = cy * pw + cx;
+                    count += 1;
+                    prob_sum += pred_slice[cidx];
+                    min_x = min_x.min(cx);
+                    max_x = max_x.max(cx);
+                    min_y = min_y.min(cy);
+                    max_y = max_y.max(cy);
+
+                    let nbrs = [
+                        (cx.wrapping_sub(1), cy),
+                        (cx + 1, cy),
+                        (cx, cy.wrapping_sub(1)),
+                        (cx, cy + 1),
+                    ];
+                    for (nx, ny) in nbrs {
+                        if nx < pw && ny < ph {
+                            let nidx = ny * pw + nx;
+                            if mask[nidx] && !visited[nidx] {
+                                visited[nidx] = true;
+                                q.push_back((nx, ny));
+                            }
+                        }
+                    }
+                }
+
+                let bw = (max_x - min_x + 1) as f32;
+                let bh = (max_y - min_y + 1) as f32;
+                let mean_prob = prob_sum / (count.max(1) as f32);
+                if count < 9 || bw < 3.0 || bh < 3.0 || mean_prob < 0.45 {
+                    continue;
+                }
+
+                let pad_x = (bh * 0.35).clamp(2.0, 12.0);
+                let pad_y = (bh * 0.25).clamp(2.0, 10.0);
+                let ox1 = (((min_x as f32) - pad_x) * sx).round() as i32;
+                let oy1 = (((min_y as f32) - pad_y) * sy).round() as i32;
+                let ox2 = (((max_x as f32 + 1.0) + pad_x) * sx).round() as i32;
+                let oy2 = (((max_y as f32 + 1.0) + pad_y) * sy).round() as i32;
+                boxes.push([ox1, oy1, ox2, oy2]);
+            }
+        }
+
+        boxes.sort_by_key(|b| (b[1], b[0]));
+        Ok(boxes)
+    }
+
+    fn recognize_crops_batched(
+        &mut self,
+        crops: &[RgbImage],
+    ) -> Result<Vec<(String, f32)>, String> {
+        let mut results = vec![(String::new(), 0.0f32); crops.len()];
+        if crops.is_empty() {
+            return Ok(results);
+        }
+
+        // Sort indices by width/height aspect ratio so batches share tight canvas widths
+        let mut order: Vec<usize> = (0..crops.len()).collect();
+        order.sort_by(|&a, &b| {
+            let ra = (crops[a].width() as f32) / (crops[a].height().max(1) as f32);
+            let rb = (crops[b].width() as f32) / (crops[b].height().max(1) as f32);
+            ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let img_h = 48u32;
+        let inv = 1.0f32 / 127.5f32;
+        let input_name = self.rec.inputs()[0].name().to_string();
+
+        for chunk in order.chunks(REC_BATCH_SIZE) {
+            let batch_n = chunk.len();
+            let mut target_widths = Vec::with_capacity(batch_n);
+            let mut max_w = 48u32;
+
+            for &idx in chunk {
+                let c = &crops[idx];
+                let rw = ((img_h as f32) * (c.width() as f32) / (c.height().max(1) as f32))
+                    .ceil()
+                    .max(8.0) as u32;
+                target_widths.push(rw);
+                max_w = max_w.max(rw);
+            }
+            let canvas_w = ((max_w + 7) / 8 * 8).max(48) as usize;
+            let plane_len = (img_h as usize) * canvas_w;
+            let mut batch_data = vec![0.0f32; batch_n * 3 * plane_len];
+
+            for (b, &idx) in chunk.iter().enumerate() {
+                let c = &crops[idx];
+                let rw = target_widths[b].min(canvas_w as u32);
+                let resized = image::imageops::resize(c, rw, img_h, FilterType::Triangle);
+                let raw = resized.as_raw();
+                let rw_us = rw as usize;
+                let base_off = b * 3 * plane_len;
+
+                for y in 0..(img_h as usize) {
+                    let dst_row = y * canvas_w;
+                    let src_row = y * rw_us * 3;
+                    for x in 0..rw_us {
+                        let s = src_row + x * 3;
+                        let d = dst_row + x;
+                        batch_data[base_off + d] = (raw[s + 2] as f32) * inv - 1.0;
+                        batch_data[base_off + plane_len + d] = (raw[s + 1] as f32) * inv - 1.0;
+                        batch_data[base_off + 2 * plane_len + d] = (raw[s] as f32) * inv - 1.0;
+                    }
+                }
+            }
+
+            let tensor_arr =
+                Array4::from_shape_vec((batch_n, 3, img_h as usize, canvas_w), batch_data)
+                    .map_err(|e| format!("rec shape: {e}"))?;
+            let input_tensor =
+                Tensor::from_array(tensor_arr).map_err(|e| format!("rec tensor: {e}"))?;
+            let outputs = self
+                .rec
+                .run(ort::inputs![input_name.as_str() => input_tensor])
+                .map_err(|e| format!("rec run: {e}"))?;
+
+            let pred_view = outputs[0]
+                .try_extract_array::<f32>()
+                .map_err(|e| format!("rec extract: {e}"))?;
+            let shape = pred_view.shape();
+            if shape.len() < 3 {
+                continue;
+            }
+            let seq_len = shape[1];
+            let num_classes = shape[2];
+            let pred_slice = pred_view
+                .as_slice()
+                .ok_or_else(|| "Non-contiguous rec output".to_string())?;
+
+            for (b, &orig_idx) in chunk.iter().enumerate() {
+                let batch_off = b * seq_len * num_classes;
+                let mut prev_idx = 0usize;
+                let mut text = String::new();
+                let mut prob_sum = 0.0f32;
+                let mut prob_cnt = 0usize;
+
+                for t in 0..seq_len {
+                    let row = &pred_slice[batch_off + t * num_classes..batch_off + (t + 1) * num_classes];
+                    let mut best_idx = 0usize;
+                    let mut best_prob = f32::NEG_INFINITY;
+                    for (c_idx, &val) in row.iter().enumerate() {
+                        if val > best_prob {
+                            best_prob = val;
+                            best_idx = c_idx;
+                        }
+                    }
+                    let keep = best_idx != 0 && best_idx != prev_idx;
+                    prev_idx = best_idx;
+                    if keep {
+                        if let Some(ch) = self.charset.get(best_idx) {
+                            text.push_str(ch);
+                            prob_sum += best_prob;
+                            prob_cnt += 1;
+                        }
+                    }
+                }
+
+                let mean_conf = if prob_cnt == 0 {
+                    0.0
+                } else {
+                    prob_sum / (prob_cnt as f32)
+                };
+                results[orig_idx] = (text, mean_conf);
+            }
+        }
+
+        Ok(results)
+    }
+}
+
+pub fn clean_currency_label(raw: &str) -> String {
+    static SYMBOLS_RE: OnceLock<Regex> = OnceLock::new();
+    static STACK_RE: OnceLock<Regex> = OnceLock::new();
+    let sym = SYMBOLS_RE
+        .get_or_init(|| Regex::new(r"[★☆✦✧●•·◆◇■□▸►▶✕✖×|\[\](){}]").unwrap());
+    let stk = STACK_RE.get_or_init(|| Regex::new(r"^\s*\d[\d,.\s]*\s+").unwrap());
+
+    let no_sym = sym.replace_all(raw, " ");
+    let no_stk = stk.replace(&no_sym, "");
+    no_stk.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_tier_row(row_text: &str, bbox: [i32; 4]) -> Option<TierPayload> {
+    static RATIO_RE: OnceLock<Regex> = OnceLock::new();
+    static DIGITS_RE: OnceLock<Regex> = OnceLock::new();
+    let ratio_re = RATIO_RE
+        .get_or_init(|| Regex::new(r"([<>])?\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)").unwrap());
+    let digits_re = DIGITS_RE.get_or_init(|| Regex::new(r"[^\d]").unwrap());
+
+    let cap = ratio_re.captures(row_text)?;
+    let prefix = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+    let left: f64 = cap.get(2)?.as_str().parse().ok()?;
+    let right: f64 = cap.get(3)?.as_str().parse().ok()?;
+    if left <= 0.0 || right <= 0.0 {
+        return None;
+    }
+
+    let is_tail = prefix == "<" || prefix == ">";
+    let end = cap.get(0)?.end();
+    let remainder = row_text[end..].trim();
+    let digits = digits_re.replace_all(remainder, "");
+    let stock = if digits.is_empty() {
+        0
+    } else {
+        digits.parse::<i64>().unwrap_or(0)
+    };
+
+    Some(TierPayload {
+        left,
+        right,
+        stock,
+        is_tail,
+        bbox: Some(bbox),
+    })
+}
+
+fn group_rows(items: &[&DetectedBox], y_tol: f32) -> Vec<(String, [i32; 4])> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted: Vec<&DetectedBox> = items.to_vec();
+    sorted.sort_by(|a, b| {
+        let ay = (a.bbox[1] + a.bbox[3]) as f32 * 0.5;
+        let by = (b.bbox[1] + b.bbox[3]) as f32 * 0.5;
+        ay.partial_cmp(&by).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut rows: Vec<Vec<&DetectedBox>> = Vec::new();
+    let mut cur_row: Vec<&DetectedBox> = vec![sorted[0]];
+    let mut cur_y = (sorted[0].bbox[1] + sorted[0].bbox[3]) as f32 * 0.5;
+
+    for it in sorted.into_iter().skip(1) {
+        let yc = (it.bbox[1] + it.bbox[3]) as f32 * 0.5;
+        if (yc - cur_y).abs() <= y_tol {
+            cur_row.push(it);
+            let sum_y: f32 = cur_row
+                .iter()
+                .map(|x| (x.bbox[1] + x.bbox[3]) as f32 * 0.5)
+                .sum();
+            cur_y = sum_y / (cur_row.len() as f32);
+        } else {
+            rows.push(cur_row);
+            cur_row = vec![it];
+            cur_y = yc;
+        }
+    }
+    rows.push(cur_row);
+
+    let mut out = Vec::new();
+    for mut row in rows {
+        row.sort_by_key(|x| x.bbox[0]);
+        let text = row
+            .iter()
+            .map(|x| x.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let x1 = row.iter().map(|x| x.bbox[0]).min().unwrap_or(0);
+        let y1 = row.iter().map(|x| x.bbox[1]).min().unwrap_or(0);
+        let x2 = row.iter().map(|x| x.bbox[2]).max().unwrap_or(0);
+        let y2 = row.iter().map(|x| x.bbox[3]).max().unwrap_or(0);
+        out.push((text, [x1, y1, x2, y2]));
+    }
+    out
+}
+
+pub fn parse_order_book(boxes: &[DetectedBox]) -> ParsedOrderBook {
+    if boxes.is_empty() {
+        return ParsedOrderBook {
+            available: Vec::new(),
+            competing: Vec::new(),
+        };
+    }
+
+    let mut available_y: Option<f32> = None;
+    let mut competing_y: Option<f32> = None;
+    let mut heights: Vec<f32> = Vec::with_capacity(boxes.len());
+
+    for b in boxes {
+        let yc = (b.bbox[1] + b.bbox[3]) as f32 * 0.5;
+        let h = ((b.bbox[3] - b.bbox[1]) as f32).max(1.0);
+        heights.push(h);
+
+        let compact: String = b
+            .text
+            .to_uppercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .collect();
+        if compact.contains("AVAILABLE") && available_y.is_none() {
+            available_y = Some(yc);
+        } else if compact.contains("COMPETING") && competing_y.is_none() {
+            competing_y = Some(yc);
+        }
+    }
+
+    heights.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let med_h = heights[heights.len() / 2];
+    let y_tol = (0.6 * med_h).max(6.0);
+
+    let mut avail_items: Vec<&DetectedBox> = Vec::new();
+    let mut comp_items: Vec<&DetectedBox> = Vec::new();
+
+    for b in boxes {
+        let compact: String = b
+            .text
+            .to_uppercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .collect();
+        if compact.contains("AVAILABLE")
+            || compact.contains("COMPETING")
+            || compact == "RATIO"
+            || compact == "STOCK"
+        {
+            continue;
+        }
+        let yc = (b.bbox[1] + b.bbox[3]) as f32 * 0.5;
+        if let Some(cy) = competing_y {
+            if yc > cy + y_tol * 0.5 {
+                comp_items.push(b);
+                continue;
+            }
+        }
+        if let Some(ay) = available_y {
+            if yc > ay + y_tol * 0.5
+                && competing_y.map(|cy| yc < cy - y_tol * 0.5).unwrap_or(true)
+            {
+                avail_items.push(b);
+                continue;
+            }
+        }
+        if available_y.is_none() && competing_y.is_none() {
+            avail_items.push(b);
+        }
+    }
+
+    let available = group_rows(&avail_items, y_tol)
+        .into_iter()
+        .filter_map(|(t, bb)| parse_tier_row(&t, bb))
+        .collect();
+    let competing = group_rows(&comp_items, y_tol)
+        .into_iter()
+        .filter_map(|(t, bb)| parse_tier_row(&t, bb))
+        .collect();
+
+    ParsedOrderBook {
+        available,
+        competing,
+    }
+}
