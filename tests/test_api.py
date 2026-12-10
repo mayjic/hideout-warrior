@@ -49,7 +49,7 @@ def test_chaos_rate_and_currency_resolution():
     def _fake_get(url, **kwargs):
         resp = MagicMock()
         resp.raise_for_status.return_value = None
-        if "leagues" in url:
+        if "leagues" in url.lower():
             resp.json.return_value = leagues_payload
         else:
             resp.json.return_value = currencies_payload
@@ -67,3 +67,35 @@ def test_chaos_rate_and_currency_resolution():
 
         g_val, _, _ = client.resolve_currency_exalt_value("Greater Chaos Orb", "Standard")
         assert g_val == 7.5
+
+
+def test_poe2scout_pascal_case_leagues_and_snapshot_pairs():
+    leagues_payload = [
+        {"Value": "Standard", "DivinePrice": 1200.0, "ChaosDivinePrice": 6.0},
+    ]
+    pairs_payload = [
+        {
+            "CurrencyOne": {"Text": "Divine Orb"},
+            "CurrencyTwo": {"Text": "Vaal Orb"},
+            "CurrencyOneData": {"RelativePrice": 1200.0},
+            "CurrencyTwoData": {"RelativePrice": 12.0},
+        }
+    ]
+
+    def _fake_get(url, **kwargs):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        if "leagues" in url.lower() and "snapshotpairs" not in url.lower():
+            resp.json.return_value = leagues_payload
+        else:
+            resp.json.return_value = pairs_payload
+        return resp
+
+    client = Poe2ScoutClient(cache_ttl_seconds=300.0)
+    with patch("hideout_warrior.api.requests.get", side_effect=_fake_get):
+        div_rate, _ = client.get_divine_rate("Standard")
+        assert div_rate == 1200.0
+        chaos_rate, _ = client.get_chaos_rate("Standard")
+        assert chaos_rate == 200.0
+        val, _, _ = client.resolve_currency_exalt_value("Vaal Orb", "Standard")
+        assert val == 12.0

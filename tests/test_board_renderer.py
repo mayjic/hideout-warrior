@@ -1,0 +1,66 @@
+"""Unit tests for the gilded PNG market board renderer and icon sanitizer."""
+
+from hideout_warrior.bot.board_renderer import render_market_board_png
+from hideout_warrior.bot.icons import IconManager, sanitize_emoji_name
+from hideout_warrior.market.models import Opportunity
+
+
+def test_sanitize_emoji_name():
+    assert sanitize_emoji_name("Divine Orb") == "poe2_divine_orb"
+    assert sanitize_emoji_name("Metadata/Items/Currency/CurrencyModValues") == "poe2_currencymodvalues"
+    assert len(sanitize_emoji_name("very-long-currency-name-that-exceeds-discord-limit")) <= 32
+
+
+def test_render_market_board_png_with_rows_and_empty(tmp_path):
+    icons = IconManager(tmp_path / "icons")
+    opp = Opportunity(
+        kind="spread",
+        pricing_mode="passive_limit",
+        path=["Exalted Orb", "Greater Chaos Orb", "Exalted Orb"],
+        leg_summaries=["Buy Greater Chaos Orb ~70 -> Sell ~76 Exalted Orb (500 Div/hr)"],
+        roi_pct=7.14,
+        deployable_cap_div=50.0,
+        est_profit_div=1.43,
+        est_profit_exalt=1716.0,
+        bottleneck_vol_div=500.0,
+        persistence_hits=4,
+        persistence_window=4,
+        spread_trend="Stable",
+        trend_winrate_pct=86.0,
+        drift_warning=None,
+        source="hybrid",
+        primary_item_key="greater-chaos-orb",
+        max_safe_cap_div=50.0,
+        profit_per_div=0.0714,
+        profit_per_div_exalt=85.7,
+        signals=["Surge", "Persist"],
+    )
+    highlights = {
+        "divine_to_exalt": 1200.0,
+        "chaos_to_exalt": 200.0,
+        "hottest_liquidity": [("Divine Orb/Exalted Orb", 5000.0)],
+        "dumping_watch": [("Volatile Omen", -12.4)],
+    }
+
+    png_bytes = render_market_board_png(
+        opportunities=[opp],
+        highlights=highlights,
+        league="Standard",
+        source="hybrid",
+        budget_div=None,
+        icon_manager=icons,
+        hour_ts=1734001200,
+    )
+    assert png_bytes.startswith(b"\x89PNG")
+    assert len(png_bytes) > 5000
+
+    empty_png = render_market_board_png(
+        opportunities=[],
+        highlights=highlights,
+        league="Standard",
+        source="hybrid",
+        budget_div=20.0,
+        icon_manager=icons,
+        hour_ts=1734001200,
+    )
+    assert empty_png.startswith(b"\x89PNG")

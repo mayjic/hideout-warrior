@@ -35,6 +35,7 @@ class MarketSnapshot:
     pairs: list[MarketPair] = field(default_factory=list)
     item_prices_exalt: dict[str, float] = field(default_factory=dict)
     item_history_exalt: dict[str, list[float]] = field(default_factory=dict)
+    item_icons: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,12 @@ class Opportunity:
     drift_warning: str | None
     source: str
     primary_item_key: str = ""
+    max_safe_cap_div: float = 0.0
+    profit_per_div: float = 0.0
+    profit_per_div_exalt: float = 0.0
+    signals: list[str] = field(default_factory=list)
+    primary_icon_url: str | None = None
+    quote_icon_url: str | None = None
 
 
 @dataclass
@@ -64,7 +71,7 @@ class BotConfig:
     """Live bot settings persisted in SQLite and editable via /config."""
 
     league: str = "Standard"
-    budget_div: float = 20.0
+    budget_div: float | None = None
     source: str = "hybrid"
     min_roi_pct: float = 3.0
     min_persistence_hits: int = 3
@@ -75,6 +82,8 @@ class BotConfig:
     min_hourly_vol_div: float = 10.0
     alert_channel_id: int | None = None
     last_alerted_hour_ts: int = 0
+    dashboard_message_id: int | None = None
+    web_dashboard_url: str | None = None
 
 
 @dataclass(frozen=True)

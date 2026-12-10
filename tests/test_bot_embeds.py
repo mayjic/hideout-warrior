@@ -33,13 +33,21 @@ def test_embeds_render_cleanly():
         drift_warning=None,
         source="hybrid",
         primary_item_key="greater-chaos-orb",
+        max_safe_cap_div=50.0,
+        profit_per_div=0.0714,
+        profit_per_div_exalt=7.85,
     )
 
-    top_emb = build_top_embed([opp], "Standard", "hybrid", 20.0)
+    top_emb = build_top_embed([opp], "Standard", "hybrid", None)
     assert len(top_emb.fields) == 1
+    assert "General View" in (top_emb.description or "")
+    assert "Per 1 Div" in (top_emb.fields[0].value or "")
+
+    top_budget_emb = build_top_embed([opp], "Standard", "hybrid", 20.0)
+    assert "20 Div budget" in (top_budget_emb.fields[0].value or "")
 
     alert_emb = build_hourly_alert_embed(
-        [opp], [("Greater Chaos Orb", opp)], "Standard", 1700010800, 20.0
+        [opp], [("Greater Chaos Orb", opp)], "Standard", 1700010800, None
     )
     assert alert_emb is not None
     assert len(alert_emb.fields) == 2

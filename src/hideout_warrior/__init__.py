@@ -1,3 +1,3 @@
 """Hideout Warrior — PoE 2 Currency Exchange OCR visualizer & market bot."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

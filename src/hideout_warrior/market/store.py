@@ -83,6 +83,12 @@ class MarketStore:
                     min_roi_pct REAL NOT NULL DEFAULT 3.0,
                     PRIMARY KEY (guild_id, item_key)
                 );
+
+                CREATE TABLE IF NOT EXISTS app_emojis (
+                    item_key TEXT PRIMARY KEY,
+                    emoji_markup TEXT NOT NULL,
+                    emoji_name TEXT NOT NULL
+                );
                 """
             )
 
@@ -312,3 +318,22 @@ class MarketStore:
             )
             for r in rows
         ]
+
+    def save_emoji(self, item_key: str, emoji_markup: str, emoji_name: str) -> None:
+        """Persist Discord Application Emoji markup for an item key."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO app_emojis (item_key, emoji_markup, emoji_name)
+                VALUES (?, ?, ?)
+                """,
+                (item_key.strip().lower(), emoji_markup.strip(), emoji_name.strip()),
+            )
+
+    def get_emoji_map(self) -> dict[str, str]:
+        """Return {lowercase_item_key: '<:name:id>'} from SQLite."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT item_key, emoji_markup FROM app_emojis"
+            ).fetchall()
+        return {str(r["item_key"]): str(r["emoji_markup"]) for r in rows}

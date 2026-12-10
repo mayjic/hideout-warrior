@@ -41,8 +41,8 @@ def test_bottleneck_clamping_sinks_illiquid_high_pct_trap():
         divine_to_exalt=100.0,
         chaos_to_exalt=4.0,
         pairs=[
-            _make_pair("thin-omen", "divine", 12.0, 1.0, 0.5, 1.5),
-            _make_pair("liquid-orb", "divine", 1000.0, 1.0, 0.90, 1.05),
+            _make_pair("thin-omen", "divine", 12.0, 1.0, 0.6, 1.35),
+            _make_pair("liquid-orb", "divine", 1000.0, 1.0, 0.90, 1.10),
         ],
     )
     cfg = BotConfig(budget_div=20.0, volume_alpha=0.10, min_roi_pct=3.0)
@@ -128,3 +128,61 @@ def test_trend_winrate_rewards_steady_cushion_and_penalizes_dump():
     assert slope_down < -20.0
     assert win_steady >= 75.0
     assert win_dump < 55.0
+
+
+def test_fat_finger_outlier_is_rejected():
+    # Single-hour extreme ratio (0.5 to 100.0 with VWAP 15.0) must be rejected
+    snap = MarketSnapshot(
+        timestamp=1700010800,
+        league="Standard",
+        source="ggg",
+        divine_to_exalt=1200.0,
+        chaos_to_exalt=200.0,
+        pairs=[
+            _make_pair("catalyst", "divine", 407.0, 15.0, 0.5, 100.0),
+        ],
+    )
+    cfg = BotConfig(budget_div=None, min_roi_pct=3.0)
+    opps = MarketScanner().find_top_opportunities(snap, [], cfg, mode="spread")
+    assert opps == []
+
+
+def test_signals_surge_drying_and_highlights():
+    hist = [
+        MarketSnapshot(
+            timestamp=1700000000 + i * 3600,
+            league="Standard",
+            source="hybrid",
+            divine_to_exalt=1200.0,
+            chaos_to_exalt=200.0,
+            pairs=[
+                _make_pair("surge-orb", "divine", 100.0, 1.0, 0.9, 1.1, "Surge Orb", "Divine Orb"),
+                _make_pair("dry-orb", "divine", 400.0, 1.0, 0.9, 1.1, "Dry Orb", "Divine Orb"),
+            ],
+            item_prices_exalt={"surge-orb": 1200.0, "dry-orb": 1200.0},
+        )
+        for i in range(3)
+    ]
+    current = MarketSnapshot(
+        timestamp=1700010800,
+        league="Standard",
+        source="hybrid",
+        divine_to_exalt=1200.0,
+        chaos_to_exalt=200.0,
+        pairs=[
+            _make_pair("surge-orb", "divine", 300.0, 1.0, 0.9, 1.1, "Surge Orb", "Divine Orb"),
+            _make_pair("dry-orb", "divine", 100.0, 1.0, 0.9, 1.1, "Dry Orb", "Divine Orb"),
+        ],
+        item_prices_exalt={"surge-orb": 1200.0, "dry-orb": 1000.0},
+    )
+    scanner = MarketScanner()
+    opps = scanner.find_top_opportunities(current, hist, BotConfig(min_roi_pct=3.0), mode="spread")
+    by_name = {o.path[1]: o for o in opps}
+    assert "Surge" in by_name["Surge Orb"].signals
+    assert "Persist" in by_name["Surge Orb"].signals
+    assert "Drying" in by_name["Dry Orb"].signals
+    assert "Dump" in by_name["Dry Orb"].signals
+
+    hl = scanner.compute_market_highlights(current, hist)
+    assert hl["hottest_liquidity"][0][0].startswith("Surge Orb")
+    assert hl["dumping_watch"][0][0] == "Dry Orb"

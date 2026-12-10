@@ -32,10 +32,12 @@ class Poe2ScoutClient:
     """Fetches public PoE 2 league & currency rates from poe2scout (no API key)."""
 
     ENDPOINTS = (
+        "https://api.poe2scout.com/poe2/Leagues",
         "https://api.poe2scout.com/leagues",
         "https://poe2scout.com/api/leagues",
     )
     CURRENCY_ENDPOINTS = (
+        "https://api.poe2scout.com/poe2/Leagues/{league}/SnapshotPairs",
         "https://api.poe2scout.com/items/currency/currency?league={league}",
         "https://poe2scout.com/api/items/currency/currency?league={league}",
     )
@@ -62,9 +64,16 @@ class Poe2ScoutClient:
         for item in payload:
             if not isinstance(item, dict):
                 continue
-            name = item.get("value") or item.get("name") or item.get("id")
+            name = (
+                item.get("Value")
+                or item.get("value")
+                or item.get("Name")
+                or item.get("name")
+                or item.get("id")
+            )
             raw_price = (
-                item.get("divinePrice")
+                item.get("DivinePrice")
+                or item.get("divinePrice")
                 or item.get("divine_price")
                 or item.get("exaltPerDivine")
             )
@@ -75,7 +84,11 @@ class Poe2ScoutClient:
             except (TypeError, ValueError):
                 continue
 
-            raw_chaos_div = item.get("chaosDivinePrice") or item.get("chaos_divine_price")
+            raw_chaos_div = (
+                item.get("ChaosDivinePrice")
+                or item.get("chaosDivinePrice")
+                or item.get("chaos_divine_price")
+            )
             chaos_div: float | None = None
             if raw_chaos_div is not None:
                 try:
@@ -104,9 +117,31 @@ class Poe2ScoutClient:
         for item in items:
             if not isinstance(item, dict):
                 continue
-            name = item.get("text") or item.get("name")
+            # poe2scout /SnapshotPairs format
+            if "CurrencyOne" in item and "CurrencyTwo" in item:
+                for cur_key, data_key in (
+                    ("CurrencyOne", "CurrencyOneData"),
+                    ("CurrencyTwo", "CurrencyTwoData"),
+                ):
+                    cur_obj = item.get(cur_key)
+                    data_obj = item.get(data_key)
+                    if not isinstance(cur_obj, dict) or not isinstance(data_obj, dict):
+                        continue
+                    cur_name = str(cur_obj.get("Text") or cur_obj.get("Name") or "").strip()
+                    rel = data_obj.get("RelativePrice")
+                    try:
+                        val = float(rel) if rel is not None else 0.0
+                    except (TypeError, ValueError):
+                        val = 0.0
+                    if cur_name and val > 0:
+                        prices[cur_name.lower()] = val
+                continue
+
+            # Legacy /items/currency format
+            name = item.get("Text") or item.get("text") or item.get("name")
             raw_val = (
-                item.get("currentPrice")
+                item.get("CurrentPrice")
+                or item.get("currentPrice")
                 or item.get("exaltValue")
                 or item.get("chaosValue")
             )

@@ -40,13 +40,15 @@ class HybridProvider:
 
         if mode == "ggg":
             name_map = self._safe_name_map(league)
-            return self.ggg.fetch_latest_snapshot(
+            snap = self.ggg.fetch_latest_snapshot(
                 league=league, hour_ts=hour_ts, name_map=name_map
             )
+            snap.item_icons = self._safe_icon_map(league)
+            return snap
 
-        # Hybrid: GGG official hourly data enriched with poe2scout metadata & drift
+        # Hybrid: GGG official hourly data enriched with poe2scout metadata, icons & drift
         scout_snap = self._safe_scout_snapshot(league)
-        name_map = self._map_from_snapshot(scout_snap) if scout_snap else {}
+        name_map = self._safe_name_map(league)
 
         ggg_snap: MarketSnapshot | None = None
         try:
@@ -62,6 +64,7 @@ class HybridProvider:
             raise RuntimeError("Both GGG CDN and poe2scout failed to return data.")
 
         if scout_snap is None:
+            ggg_snap.item_icons = self._safe_icon_map(league)
             return ggg_snap
 
         return self.merge_snapshots(ggg_snap, scout_snap)
@@ -79,27 +82,26 @@ class HybridProvider:
         except Exception:
             return {}
 
-    @staticmethod
-    def _map_from_snapshot(snap: MarketSnapshot) -> dict[str, tuple[str, str]]:
-        mapping: dict[str, tuple[str, str]] = {}
-        for p in snap.pairs:
-            mapping[p.base_id] = (p.base_name, p.category)
-            mapping[p.base_name.lower()] = (p.base_name, p.category)
-            mapping[p.quote_id] = (p.quote_name, "currency")
-        return mapping
+    def _safe_icon_map(self, league: str) -> dict[str, str]:
+        try:
+            return self.scout.build_icon_map(league)
+        except Exception:
+            return {}
 
     @staticmethod
     def merge_snapshots(
         ggg_snap: MarketSnapshot, scout_snap: MarketSnapshot
     ) -> MarketSnapshot:
-        """Overlay poe2scout display names, history, and intra-hour drift onto GGG."""
+        """Overlay poe2scout display names, icons, history, and intra-hour drift onto GGG."""
         scout_prices = scout_snap.item_prices_exalt
         merged_pairs: list[MarketPair] = []
 
         for pair in ggg_snap.pairs:
             ggg_ex = ggg_snap.item_prices_exalt.get(pair.base_id)
-            scout_ex = scout_prices.get(pair.base_id) or scout_prices.get(
-                pair.base_name.lower()
+            scout_ex = (
+                scout_prices.get(pair.base_id)
+                or scout_prices.get(pair.base_id.split("/")[-1])
+                or scout_prices.get(pair.base_name.lower())
             )
             drift_pct: float | None = None
             if ggg_ex and ggg_ex > 0 and scout_ex and scout_ex > 0:
@@ -111,6 +113,8 @@ class HybridProvider:
 
         merged_prices = dict(scout_prices)
         merged_prices.update(ggg_snap.item_prices_exalt)
+        merged_icons = dict(ggg_snap.item_icons)
+        merged_icons.update(scout_snap.item_icons)
 
         return MarketSnapshot(
             timestamp=ggg_snap.timestamp,
@@ -121,4 +125,5 @@ class HybridProvider:
             pairs=merged_pairs,
             item_prices_exalt=merged_prices,
             item_history_exalt=dict(scout_snap.item_history_exalt),
+            item_icons=merged_icons,
         )

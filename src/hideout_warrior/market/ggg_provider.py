@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -10,27 +11,51 @@ import requests
 from hideout_warrior import __version__
 from hideout_warrior.market.models import MarketPair, MarketSnapshot
 
-ANCHOR_PRIORITY = {
-    "exalted": 3,
-    "exalt": 3,
-    "chaos": 2,
-    "divine": 1,
+CORE_METADATA_NAMES: dict[str, tuple[str, str]] = {
+    "currencymodvalues": ("Divine Orb", "currency"),
+    "currencyaddmodtorare": ("Exalted Orb", "currency"),
+    "currencyaddmodtorare2": ("Greater Exalted Orb", "currency"),
+    "currencyaddmodtorare3": ("Perfect Exalted Orb", "currency"),
+    "currencyrerollrare": ("Chaos Orb", "currency"),
+    "currencyrerollrare2": ("Greater Chaos Orb", "currency"),
+    "currencyrerollrare3": ("Perfect Chaos Orb", "currency"),
+    "currencyduplicate": ("Mirror of Kalandra", "currency"),
+    "currencyremovemod": ("Orb of Annulment", "currency"),
+    "currencyupgradetorare": ("Orb of Alchemy", "currency"),
+    "currencycorrupt": ("Vaal Orb", "currency"),
+    "currencyupgrademagictorare": ("Regal Orb", "currency"),
+    "currencygemquality": ("Gemcutter's Prism", "currency"),
+    "currencyjewellerorb": ("Lesser Jeweller's Orb", "currency"),
+    "currencyjewellerorb2": ("Greater Jeweller's Orb", "currency"),
+    "currencyjewellerorb3": ("Perfect Jeweller's Orb", "currency"),
+    "currencyupgradetomagic": ("Orb of Transmutation", "currency"),
+    "currencyaddmodtomagic": ("Orb of Augmentation", "currency"),
+    "currencyquality": ("Armourer's Scrap", "currency"),
+    "currencyweaponquality": ("Blacksmith's Whetstone", "currency"),
+    "currencyflaskquality": ("Glassblower's Bauble", "currency"),
 }
 
 
 def _clean_slug_name(raw_id: str) -> str:
     tail = raw_id.strip().split("/")[-1]
-    return tail.replace("-", " ").replace("_", " ").title()
+    # Insert spaces on CamelCase / digits if we fall back to slug formatting
+    spaced = re.sub(r"([a-z])([A-Z0-9])", r"\1 \2", tail)
+    return spaced.replace("-", " ").replace("_", " ").strip().title()
+
+
+def _tail_key(raw_id: str) -> str:
+    return raw_id.strip().split("/")[-1].lower()
 
 
 def _is_anchor(slug: str, target: str) -> bool:
-    low = slug.lower()
+    low = slug.strip().lower()
+    tail = _tail_key(low)
     if target == "exalt":
-        return low in ("exalt", "exalted", "exalted-orb") or low.endswith("currencyaddmodtorare")
+        return low in ("exalt", "exalted", "exalted-orb") or tail == "currencyaddmodtorare"
     if target == "divine":
-        return low in ("divine", "divine-orb") or low.endswith("currencymodvalues")
+        return low in ("divine", "divine-orb") or tail == "currencymodvalues"
     if target == "chaos":
-        return low in ("chaos", "chaos-orb") or low.endswith("currencyrerollrare")
+        return low in ("chaos", "chaos-orb") or tail == "currencyrerollrare"
     return False
 
 
@@ -86,6 +111,19 @@ class GGGCdnProvider:
             return None
         return q / b
 
+    @staticmethod
+    def _resolve_display(
+        raw_id: str, lookup: dict[str, tuple[str, str]]
+    ) -> tuple[str, str]:
+        full_low = raw_id.strip().lower()
+        tail = _tail_key(raw_id)
+        for key in (full_low, tail):
+            if key in lookup:
+                return lookup[key]
+        if tail in CORE_METADATA_NAMES:
+            return CORE_METADATA_NAMES[tail]
+        return _clean_slug_name(raw_id), "currency"
+
     @classmethod
     def parse_digest(
         cls,
@@ -106,7 +144,6 @@ class GGGCdnProvider:
             if isinstance(m, dict)
             and str(m.get("league", "")).strip().lower() == target_league
         ]
-        # If league string wasn't matched (e.g., payload omits league), parse all valid entries
         if not filtered and markets and all(not m.get("league") for m in markets if isinstance(m, dict)):
             filtered = [m for m in markets if isinstance(m, dict)]
 
@@ -145,11 +182,8 @@ class GGGCdnProvider:
             low_rate = min(candidates)
             high_rate = max(candidates)
 
-            base_info = lookup.get(base_id.lower())
-            quote_info = lookup.get(quote_id.lower())
-            base_name = base_info[0] if base_info else _clean_slug_name(base_id)
-            category = base_info[1] if base_info else "currency"
-            quote_name = quote_info[0] if quote_info else _clean_slug_name(quote_id)
+            base_name, category = cls._resolve_display(base_id, lookup)
+            quote_name, _ = cls._resolve_display(quote_id, lookup)
 
             pairs.append(
                 MarketPair(

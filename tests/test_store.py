@@ -8,7 +8,7 @@ def test_store_saves_and_retrieves_snapshots_and_config(tmp_path):
     store = MarketStore(tmp_path / "market.db")
 
     cfg = store.get_config()
-    assert cfg.budget_div == 20.0
+    assert cfg.budget_div is None
     updated = store.update_config(budget_div=50.0, league="Dawn", min_roi_pct=5.0)
     assert updated.budget_div == 50.0
     assert updated.league == "Dawn"

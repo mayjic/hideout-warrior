@@ -21,7 +21,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["discord", "hideout_warrior.bot", "dotenv"],
+    excludes=["discord", "hideout_warrior.bot", "hideout_warrior.web", "dotenv", "fastapi", "uvicorn", "starlette"],
     noarchive=False,
 )
 

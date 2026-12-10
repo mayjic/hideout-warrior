@@ -1,54 +1,48 @@
-"""Multi-category poe2scout provider for intra-hour prices and history."""
+"""poe2scout SnapshotPairs provider for display names, categories, icons & prices."""
 
 from __future__ import annotations
 
 import time
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 import requests
 
 from hideout_warrior import __version__
 from hideout_warrior.api import Poe2ScoutClient
+from hideout_warrior.market.ggg_provider import CORE_METADATA_NAMES
 from hideout_warrior.market.models import MarketPair, MarketSnapshot
-
-DEFAULT_CATEGORIES = (
-    "currency",
-    "omens",
-    "essences",
-    "catalysts",
-    "soulcores",
-    "delirium",
-    "breach",
-    "expedition",
-    "ritual",
-    "ultimatum",
-    "fragments",
-    "runes",
-)
 
 
 def _slugify(name: str) -> str:
     return "-".join(name.strip().lower().split())
 
 
-class Poe2ScoutProvider:
-    """Fetches all PoE 2 exchange categories and priceLogs from poe2scout."""
+def normalize_icon_url(raw_url: Any) -> str | None:
+    """Fix double-slash CDN URLs returned by poe2scout."""
+    if not raw_url:
+        return None
+    url = str(raw_url).strip()
+    if not url:
+        return None
+    return url.replace(".com//", ".com/")
 
-    CATEGORY_ENDPOINTS = (
-        "https://api.poe2scout.com/items/currency/{category}?league={league}",
-        "https://poe2scout.com/api/items/currency/{category}?league={league}",
-    )
+
+class Poe2ScoutProvider:
+    """Fetches PoE 2 currency names, categories, icons, and SnapshotPairs from poe2scout."""
+
+    SNAPSHOT_PAIRS_URL = "https://api.poe2scout.com/poe2/Leagues/{league}/SnapshotPairs"
 
     def __init__(
         self,
         client: Poe2ScoutClient | None = None,
-        categories: tuple[str, ...] = DEFAULT_CATEGORIES,
-        timeout: float = 8.0,
+        timeout: float = 10.0,
+        cache_ttl_seconds: float = 300.0,
     ) -> None:
         self.client = client or Poe2ScoutClient(timeout=timeout)
-        self.categories = categories
         self.timeout = timeout
+        self.cache_ttl_seconds = cache_ttl_seconds
+        self._pairs_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._headers = {
             "User-Agent": (
                 f"HideoutWarrior/{__version__} "
@@ -57,171 +51,162 @@ class Poe2ScoutProvider:
             "Accept": "application/json",
         }
 
-    def _fetch_category(self, category: str, league: str) -> list[dict[str, Any]]:
-        encoded = quote_plus(league.strip() or "Standard")
-        for template in self.CATEGORY_ENDPOINTS:
-            url = template.format(category=category, league=encoded)
-            try:
-                resp = requests.get(url, headers=self._headers, timeout=self.timeout)
-                resp.raise_for_status()
-                payload = resp.json()
-                items = (
-                    payload.get("items", [])
-                    if isinstance(payload, dict)
-                    else payload
-                )
-                if isinstance(items, list):
-                    return [x for x in items if isinstance(x, dict)]
-            except requests.RequestException:
-                continue
-        return []
+    def fetch_raw_snapshot_pairs(
+        self, league: str, force_refresh: bool = False
+    ) -> list[dict[str, Any]]:
+        """Fetch raw SnapshotPairs entries for `league` with in-memory TTL cache."""
+        key = league.strip().lower() or "standard"
+        now = time.monotonic()
+        cached = self._pairs_cache.get(key)
+        if not force_refresh and cached and (now - cached[0]) < self.cache_ttl_seconds:
+            return list(cached[1])
 
-    @staticmethod
-    def _extract_history(item: dict[str, Any]) -> list[float]:
-        logs = item.get("priceLogs")
-        if not isinstance(logs, list):
-            return []
-        out: list[float] = []
-        for entry in logs:
-            if not isinstance(entry, dict):
-                continue
-            raw = entry.get("price") or entry.get("value") or entry.get("currentPrice")
-            if raw is None:
-                continue
-            try:
-                val = float(raw)
-                if val > 0:
-                    out.append(val)
-            except (TypeError, ValueError):
-                continue
-        return out
-
-    def fetch_all_items(self, league: str) -> list[dict[str, Any]]:
-        """Fetch normalized item dicts across all configured poe2scout categories."""
-        collected: list[dict[str, Any]] = []
-        seen_names: set[str] = set()
-        for category in self.categories:
-            for raw in self._fetch_category(category, league):
-                name = str(raw.get("text") or raw.get("name") or "").strip()
-                if not name or name.lower() in seen_names:
-                    continue
-                price_raw = (
-                    raw.get("currentPrice")
-                    or raw.get("exaltValue")
-                    or raw.get("chaosValue")
-                )
-                if price_raw is None:
-                    continue
-                try:
-                    price = float(price_raw)
-                except (TypeError, ValueError):
-                    continue
-                if price <= 0:
-                    continue
-
-                vol_raw = raw.get("volume") or raw.get("volumeTraded") or 0
-                try:
-                    vol = max(0.0, float(vol_raw))
-                except (TypeError, ValueError):
-                    vol = 0.0
-
-                api_id = str(raw.get("apiId") or _slugify(name)).strip().lower()
-                seen_names.add(name.lower())
-                collected.append(
-                    {
-                        "id": api_id,
-                        "slug": _slugify(name),
-                        "name": name,
-                        "category": category,
-                        "price_exalt": price,
-                        "volume_base": vol,
-                        "history": self._extract_history(raw),
-                    }
-                )
-        return collected
+        encoded = quote(league.strip() or "Standard")
+        url = self.SNAPSHOT_PAIRS_URL.format(league=encoded)
+        try:
+            resp = requests.get(url, headers=self._headers, timeout=self.timeout)
+            resp.raise_for_status()
+            payload = resp.json()
+            if isinstance(payload, list):
+                rows = [x for x in payload if isinstance(x, dict)]
+                self._pairs_cache[key] = (now, rows)
+                return rows
+        except requests.RequestException:
+            pass
+        return list(cached[1]) if cached else []
 
     def build_name_map(self, league: str) -> dict[str, tuple[str, str]]:
-        """Map slug/apiId/name keys -> (display_name, category)."""
-        mapping: dict[str, tuple[str, str]] = {
-            "exalted": ("Exalted Orb", "currency"),
-            "exalted-orb": ("Exalted Orb", "currency"),
-            "divine": ("Divine Orb", "currency"),
-            "divine-orb": ("Divine Orb", "currency"),
-            "chaos": ("Chaos Orb", "currency"),
-            "chaos-orb": ("Chaos Orb", "currency"),
-        }
-        for item in self.fetch_all_items(league):
-            pair = (item["name"], item["category"])
-            mapping[item["id"]] = pair
-            mapping[item["slug"]] = pair
-            mapping[item["name"].lower()] = pair
+        """Map BaseItemTypeId, tail slug, ApiId, and lowercase Text -> (Text, CategoryApiId)."""
+        mapping: dict[str, tuple[str, str]] = dict(CORE_METADATA_NAMES)
+        mapping.update(
+            {
+                "exalted": ("Exalted Orb", "currency"),
+                "divine": ("Divine Orb", "currency"),
+                "chaos": ("Chaos Orb", "currency"),
+            }
+        )
+
+        for row in self.fetch_raw_snapshot_pairs(league):
+            for key_name in ("CurrencyOne", "CurrencyTwo"):
+                cur = row.get(key_name)
+                if not isinstance(cur, dict):
+                    continue
+                text = str(cur.get("Text") or "").strip()
+                cat = str(cur.get("CategoryApiId") or "currency").strip()
+                api_id = str(cur.get("ApiId") or "").strip().lower()
+                base_type = str(cur.get("BaseItemTypeId") or "").strip().lower()
+                if not text:
+                    continue
+                val = (text, cat)
+                mapping[text.lower()] = val
+                mapping[_slugify(text)] = val
+                if api_id:
+                    mapping[api_id] = val
+                if base_type:
+                    mapping[base_type] = val
+                    tail = base_type.split("/")[-1]
+                    mapping[tail] = val
         return mapping
 
+    def build_icon_map(self, league: str) -> dict[str, str]:
+        """Map BaseItemTypeId, tail slug, ApiId, and lowercase Text -> IconUrl."""
+        icons: dict[str, str] = {}
+        for row in self.fetch_raw_snapshot_pairs(league):
+            for key_name in ("CurrencyOne", "CurrencyTwo"):
+                cur = row.get(key_name)
+                if not isinstance(cur, dict):
+                    continue
+                icon_url = normalize_icon_url(cur.get("IconUrl"))
+                if not icon_url:
+                    continue
+                text = str(cur.get("Text") or "").strip().lower()
+                api_id = str(cur.get("ApiId") or "").strip().lower()
+                base_type = str(cur.get("BaseItemTypeId") or "").strip().lower()
+                if text:
+                    icons[text] = icon_url
+                    icons[_slugify(text)] = icon_url
+                if api_id:
+                    icons[api_id] = icon_url
+                if base_type:
+                    icons[base_type] = icon_url
+                    icons[base_type.split("/")[-1]] = icon_url
+        return icons
+
     def fetch_snapshot(self, league: str) -> MarketSnapshot:
-        """Build a standalone MarketSnapshot using poe2scout intra-hour data."""
+        """Build a normalized MarketSnapshot from poe2scout /SnapshotPairs."""
         div_ex, _ = self.client.get_divine_rate(league)
         chaos_ex, _ = self.client.get_chaos_rate(league)
-        items = self.fetch_all_items(league)
+        rows = self.fetch_raw_snapshot_pairs(league)
 
         pairs: list[MarketPair] = []
         item_prices: dict[str, float] = {
             "exalted": 1.0,
             "divine": div_ex,
             "chaos": chaos_ex,
+            "metadata/items/currency/currencyaddmodtorare": 1.0,
+            "metadata/items/currency/currencymodvalues": div_ex,
+            "metadata/items/currency/currencyrerollrare": chaos_ex,
         }
-        item_history: dict[str, list[float]] = {}
+        item_icons = self.build_icon_map(league)
 
-        for item in items:
-            slug = item["id"]
-            price_ex = item["price_exalt"]
-            item_prices[slug] = price_ex
-            item_prices[item["slug"]] = price_ex
-            if item["history"]:
-                item_history[slug] = item["history"]
-                item_history[item["slug"]] = item["history"]
+        for row in rows:
+            c1 = row.get("CurrencyOne")
+            c2 = row.get("CurrencyTwo")
+            d1 = row.get("CurrencyOneData")
+            d2 = row.get("CurrencyTwoData")
+            if not all(isinstance(x, dict) for x in (c1, c2, d1, d2)):
+                continue
 
-            vol_base = item["volume_base"] if item["volume_base"] > 0 else 100.0
-            vol_ex = vol_base * price_ex
+            vol1 = float(d1.get("VolumeTraded") or 0)
+            vol2 = float(d2.get("VolumeTraded") or 0)
+            rel1 = float(d1.get("RelativePrice") or 0)
+            rel2 = float(d2.get("RelativePrice") or 0)
 
-            # Synthetic Exalt pair using slight history spread bounds if available
-            hist = item["history"][-6:] if item["history"] else [price_ex]
-            low_ex = min(min(hist), price_ex)
-            high_ex = max(max(hist), price_ex)
+            for cur, rel in ((c1, rel1), (c2, rel2)):
+                if rel > 0:
+                    bt = str(cur.get("BaseItemTypeId") or "").strip().lower()
+                    aid = str(cur.get("ApiId") or "").strip().lower()
+                    txt = str(cur.get("Text") or "").strip().lower()
+                    if bt:
+                        item_prices[bt] = rel
+                        item_prices[bt.split("/")[-1]] = rel
+                    if aid:
+                        item_prices[aid] = rel
+                    if txt:
+                        item_prices[txt] = rel
 
-            if slug not in ("exalted", "exalted-orb"):
-                pairs.append(
-                    MarketPair(
-                        base_id=slug,
-                        quote_id="exalted",
-                        base_name=item["name"],
-                        quote_name="Exalted Orb",
-                        category=item["category"],
-                        volume_base=vol_base,
-                        volume_quote=vol_ex,
-                        vwap_rate=price_ex,
-                        low_rate=low_ex,
-                        high_rate=high_ex,
-                        source="poe2scout",
-                    )
+            if vol1 <= 0 or vol2 <= 0:
+                continue
+
+            c1_api = str(c1.get("ApiId") or "").lower()
+            c2_api = str(c2.get("ApiId") or "").lower()
+            if c1_api in ("exalted", "divine", "chaos") and c2_api not in ("exalted",):
+                q_cur, b_cur, vol_q, vol_b = c1, c2, vol1, vol2
+            else:
+                b_cur, q_cur, vol_b, vol_q = c1, c2, vol1, vol2
+
+            base_id = str(b_cur.get("BaseItemTypeId") or b_cur.get("ApiId") or "").strip().lower()
+            quote_id = str(q_cur.get("BaseItemTypeId") or q_cur.get("ApiId") or "").strip().lower()
+            base_name = str(b_cur.get("Text") or base_id).strip()
+            quote_name = str(q_cur.get("Text") or quote_id).strip()
+            cat = str(b_cur.get("CategoryApiId") or "currency").strip()
+
+            vwap = vol_q / vol_b
+            pairs.append(
+                MarketPair(
+                    base_id=base_id,
+                    quote_id=quote_id,
+                    base_name=base_name,
+                    quote_name=quote_name,
+                    category=cat,
+                    volume_base=vol_b,
+                    volume_quote=vol_q,
+                    vwap_rate=vwap,
+                    low_rate=vwap,
+                    high_rate=vwap,
+                    source="poe2scout",
                 )
-
-            if div_ex > 0 and slug not in ("divine", "divine-orb"):
-                rate_div = price_ex / div_ex
-                pairs.append(
-                    MarketPair(
-                        base_id=slug,
-                        quote_id="divine",
-                        base_name=item["name"],
-                        quote_name="Divine Orb",
-                        category=item["category"],
-                        volume_base=vol_base,
-                        volume_quote=vol_ex / div_ex,
-                        vwap_rate=rate_div,
-                        low_rate=low_ex / div_ex,
-                        high_rate=high_ex / div_ex,
-                        source="poe2scout",
-                    )
-                )
+            )
 
         return MarketSnapshot(
             timestamp=int(time.time()),
@@ -231,5 +216,5 @@ class Poe2ScoutProvider:
             chaos_to_exalt=chaos_ex,
             pairs=pairs,
             item_prices_exalt=item_prices,
-            item_history_exalt=item_history,
+            item_icons=item_icons,
         )
