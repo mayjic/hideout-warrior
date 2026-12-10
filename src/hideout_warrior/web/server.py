@@ -3,19 +3,31 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
+import os
 from pathlib import Path
+import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from hideout_warrior import __version__
 from hideout_warrior.bot.icons import IconManager
 from hideout_warrior.market.hybrid_provider import HybridProvider
-from hideout_warrior.market.scanner import MarketScanner
-from hideout_warrior.market.store import MarketStore
+from hideout_warrior.market.models import LiveOrderBook, MarketSnapshot
+from hideout_warrior.market.scanner import (
+    MarketScanner,
+    get_live_book_ttl_seconds,
+    validate_ocr_against_vwap,
+)
+from hideout_warrior.market.store import PROFILE_COLORS, MarketStore
+from hideout_warrior.models import OrderBook, TradeTier
+from hideout_warrior.parser import clean_currency_label
+from hideout_warrior.strategy import build_trade_plan
 
 _DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -262,6 +274,130 @@ loadBoard(false);
 """
 
 
+class _WsHub:
+    """Tracks connected WebSocket browsers for instant Tailscale live updates."""
+
+    def __init__(self) -> None:
+        self._clients: set[WebSocket] = set()
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self._clients.add(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self._clients.discard(ws)
+
+    async def broadcast(self, payload: dict[str, Any]) -> None:
+        stale: list[WebSocket] = []
+        for ws in list(self._clients):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            self._clients.discard(ws)
+
+
+def _find_web_dist() -> Path | None:
+    candidates = [
+        Path(__file__).resolve().parents[3] / "web" / "dist",
+        Path.cwd() / "web" / "dist",
+    ]
+    for cand in candidates:
+        if (cand / "index.html").is_file():
+            return cand
+    return None
+
+
+def _extract_client_ip(request: Request) -> str:
+    fwd = (request.headers.get("X-Forwarded-For") or "").strip()
+    if fwd:
+        return fwd.split(",")[0].strip()
+    if request.client and request.client.host:
+        return str(request.client.host).strip()
+    return "local"
+
+
+def _resolve_user_identity(request: Request, store: MarketStore) -> dict[str, Any]:
+    name = (
+        request.headers.get("Tailscale-User-Name")
+        or request.headers.get("tailscale-user-name")
+        or ""
+    ).strip()
+    login = (
+        request.headers.get("Tailscale-User-Login")
+        or request.headers.get("tailscale-user-login")
+        or ""
+    ).strip()
+    ip = _extract_client_ip(request)
+    if name or login:
+        client_key = login or f"ts-name:{name.lower()}"
+        default_name = name or login.split("@")[0]
+        prof = store.get_or_create_profile(client_key, default_name=default_name)
+        return {
+            "name": prof["display_name"],
+            "login": login or None,
+            "ip": ip,
+            "color": prof["color"],
+            "source": "tailscale",
+        }
+    parts = ip.split(".")
+    if len(parts) == 4 and parts[0] == "100":
+        default_name = f"Trader-{parts[-1]}"
+    elif ip in ("127.0.0.1", "::1", "localhost", "testclient", "local"):
+        default_name = "Host-Trader"
+    else:
+        default_name = f"Trader-{ip.split('.')[-1]}" if "." in ip else "Trader"
+    client_key = f"ip:{ip}"
+    prof = store.get_or_create_profile(client_key, default_name=default_name)
+    return {
+        "name": prof["display_name"],
+        "login": None,
+        "ip": ip,
+        "color": prof["color"],
+        "source": "ip_profile",
+    }
+
+
+def _enrich_claims(claims: list[Any], store: MarketStore) -> list[dict[str, Any]]:
+    color_map = store.get_profile_color_map()
+    out: list[dict[str, Any]] = []
+    for c in claims:
+        d = asdict(c) if not isinstance(c, dict) else dict(c)
+        name_low = str(d.get("claimed_by") or "").strip().lower()
+        d["claimed_by_color"] = color_map.get(name_low, PROFILE_COLORS[0])
+        out.append(d)
+    return out
+
+
+def _resolve_currency_icon_src(
+    keys: tuple[str, ...],
+    icon_manager: IconManager,
+    snap: MarketSnapshot | None,
+) -> str | None:
+    for k in keys:
+        cached = icon_manager.get_cached_path(k)
+        if cached is not None:
+            return f"/icons/{cached.name}"
+    if snap and snap.item_icons:
+        for k in keys:
+            if k in snap.item_icons:
+                return snap.item_icons[k]
+    return None
+
+
+def _enrich_live_book(book: LiveOrderBook, now_ts: int) -> dict[str, Any]:
+    ttl = get_live_book_ttl_seconds(book.have_id, book.want_id)
+    age = max(0, now_ts - int(book.captured_at))
+    rem = max(0, ttl - age)
+    d = asdict(book)
+    d["ttl_seconds"] = ttl
+    d["age_seconds"] = age
+    d["remaining_seconds"] = rem
+    d["is_fresh"] = (not book.quarantined) and (age <= ttl)
+    return d
+
+
 def create_web_app(
     store: MarketStore,
     provider: HybridProvider | None,
@@ -270,10 +406,77 @@ def create_web_app(
 ) -> FastAPI:
     """Create the FastAPI application serving the gilded Market Desk Web GUI."""
     app = FastAPI(title="Hideout Warrior Market Desk", version=__version__)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    ws_hub = _WsHub()
+    web_dist = _find_web_dist()
+
+    if web_dist is not None and (web_dist / "assets").is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(web_dist / "assets")),
+            name="web-assets",
+        )
 
     @app.get("/", response_class=HTMLResponse)
-    async def index() -> str:
-        return _DASHBOARD_HTML
+    async def index():
+        if web_dist is not None and (web_dist / "index.html").is_file():
+            return FileResponse(web_dist / "index.html", media_type="text/html")
+        return HTMLResponse(_DASHBOARD_HTML)
+
+    @app.get("/api/me")
+    async def api_me(request: Request) -> dict[str, Any]:
+        return {
+            "identity": _resolve_user_identity(request, store),
+            "profile_colors": PROFILE_COLORS,
+            "version": __version__,
+        }
+
+    @app.post("/api/profile")
+    async def api_profile(
+        request: Request,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        current = _resolve_user_identity(request, store)
+        client_key = (
+            current["login"]
+            if current.get("login")
+            else f"ip:{current.get('ip') or 'local'}"
+        )
+        display_name = str(payload.get("display_name") or current["name"]).strip()
+        color = payload.get("color")
+        updated = store.update_profile(
+            client_key=client_key,
+            display_name=display_name,
+            color=str(color) if color else None,
+        )
+        identity = {
+            "name": updated["display_name"],
+            "login": current.get("login"),
+            "ip": current.get("ip"),
+            "color": updated["color"],
+            "source": current["source"],
+        }
+        claims_out = _enrich_claims(store.get_active_claims(), store)
+        await ws_hub.broadcast({"type": "claims_updated", "claims": claims_out})
+        return {"identity": identity, "profile_colors": PROFILE_COLORS}
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        await ws_hub.connect(ws)
+        try:
+            await ws.send_json({"type": "hello", "ts": int(time.time())})
+            while True:
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            ws_hub.disconnect(ws)
+        except Exception:
+            ws_hub.disconnect(ws)
 
     @app.get("/icons/{filename}")
     async def serve_icon(filename: str) -> FileResponse:
@@ -287,58 +490,89 @@ def create_web_app(
     async def api_board(
         source: str | None = Query(default=None),
         mode: str = Query(default="both"),
+        strategy: str = Query(default="fast_undercut"),
         steps: int | None = Query(default=None, ge=2, le=5),
         budget: float | None = Query(default=None, gt=0),
+        budget_check: bool = Query(default=False),
+        skip_thin_walls: bool = Query(default=True),
+        min_roi: float | None = Query(default=None, ge=0),
+        league: str | None = Query(default=None),
         q: str = Query(default=""),
         refresh: bool = Query(default=False),
     ) -> dict[str, Any]:
         cfg = store.get_config()
+        eff_cfg = replace(cfg, min_roi_pct=float(min_roi)) if min_roi is not None else cfg
+        eff_league = (league or cfg.league).strip() or "Standard"
         eff_source = source if source in ("hybrid", "ggg", "poe2scout") else cfg.source
+        eff_strategy = (
+            strategy
+            if strategy in ("fast_undercut", "match_top", "patient_wall", "instant_sweep")
+            else "fast_undercut"
+        )
         eff_budget = budget if budget is not None else cfg.budget_div
-        history = store.get_recent_snapshots(cfg.league, limit_hours=72)
+        history = store.get_recent_snapshots(eff_league, limit_hours=72)
+        now_ts = int(time.time())
+        raw_books = store.get_live_order_books(eff_league, include_quarantined=True)
+        enriched_books = [_enrich_live_book(b, now_ts) for b in raw_books]
+        active_claims = _enrich_claims(store.get_active_claims(now_ts=now_ts), store)
 
         snap = None
         if not refresh and history and eff_source in ("hybrid", "ggg"):
             snap = history[-1]
-            # Attach live icons if available in cache
             if provider is not None and not snap.item_icons:
                 try:
                     snap.item_icons = await asyncio.to_thread(
-                        provider.scout.build_icon_map, cfg.league
+                        provider.scout.build_icon_map, eff_league
                     )
                 except Exception:
                     pass
         elif provider is not None:
-            snap = await asyncio.to_thread(provider.get_snapshot, eff_source, cfg.league)
+            snap = await asyncio.to_thread(provider.get_snapshot, eff_source, eff_league)
             if eff_source in ("hybrid", "ggg") and snap.pairs:
                 store.save_snapshot(snap)
-                history = store.get_recent_snapshots(cfg.league, limit_hours=72)
+                history = store.get_recent_snapshots(eff_league, limit_hours=72)
 
         if snap is None:
             return {
-                "league": cfg.league,
+                "league": eff_league,
                 "source": eff_source,
+                "strategy": eff_strategy,
                 "budget_div": eff_budget,
+                "budget_check": budget_check,
+                "skip_thin_walls": skip_thin_walls,
                 "updated_utc": "No snapshots yet",
                 "highlights": {
                     "divine_to_exalt": 100.0,
                     "chaos_to_exalt": 4.0,
+                    "divine_icon_src": _resolve_currency_icon_src(("divine", "divine-orb"), icon_manager, None),
+                    "chaos_icon_src": _resolve_currency_icon_src(("chaos", "chaos-orb"), icon_manager, None),
+                    "exalt_icon_src": _resolve_currency_icon_src(("exalted", "exalt", "exalted-orb"), icon_manager, None),
                     "hottest_liquidity": [],
+                    "volume_surges": [],
                     "dumping_watch": [],
                 },
                 "opportunities": [],
+                "live_books": enriched_books,
+                "stale_wanted_legs": [],
+                "claims": active_claims,
+                "available_sources": ["hybrid", "ggg", "poe2scout"],
             }
 
         prior = [h for h in history if h.timestamp < snap.timestamp]
         opps = scanner.find_top_opportunities(
             snapshot=snap,
             history_snapshots=prior,
-            cfg=cfg,
+            cfg=eff_cfg,
             mode=mode,
             max_steps=steps,
             budget_div=eff_budget,
             strict_alert_gates=False,
-            limit=40,
+            limit=60,
+            live_books=raw_books,
+            strategy=eff_strategy,
+            enforce_budget_check=budget_check,
+            now_ts=now_ts,
+            skip_thin_walls=skip_thin_walls,
         )
         if q.strip():
             needle = q.strip().lower()
@@ -348,11 +582,23 @@ def create_web_app(
                 if any(needle in part.lower() for part in o.path)
             ]
 
+        cat_by_id = {p.base_id.lower(): p.category for p in snap.pairs if p.category}
         highlights = scanner.compute_market_highlights(snap, prior)
+        highlights["divine_icon_src"] = _resolve_currency_icon_src(
+            ("divine", "divine-orb", "divine orb"), icon_manager, snap
+        )
+        highlights["chaos_icon_src"] = _resolve_currency_icon_src(
+            ("chaos", "chaos-orb", "chaos orb"), icon_manager, snap
+        )
+        highlights["exalt_icon_src"] = _resolve_currency_icon_src(
+            ("exalted", "exalt", "exalted-orb", "exalted orb"), icon_manager, snap
+        )
+        stale_wanted = scanner.compute_stale_wanted_legs(opps, limit=12)
         serialized: list[dict[str, Any]] = []
         for opp in opps:
             row = asdict(opp)
             key = opp.primary_item_key or (opp.path[1] if len(opp.path) > 1 else opp.path[0])
+            row["category"] = cat_by_id.get(key.lower(), "currency")
             cached = icon_manager.get_cached_path(key)
             if cached is not None:
                 row["icon_src"] = f"/icons/{cached.name}"
@@ -364,13 +610,338 @@ def create_web_app(
             "%Y-%m-%d %H:%M UTC"
         )
         return {
-            "league": cfg.league,
+            "league": eff_league,
             "source": eff_source,
+            "strategy": eff_strategy,
             "budget_div": eff_budget,
+            "budget_check": budget_check,
+            "skip_thin_walls": skip_thin_walls,
             "updated_utc": updated_utc,
             "highlights": highlights,
             "opportunities": serialized,
+            "live_books": enriched_books,
+            "stale_wanted_legs": stale_wanted,
+            "claims": active_claims,
+            "available_sources": ["hybrid", "ggg", "poe2scout"],
         }
+
+    @app.post("/api/ocr/push")
+    async def api_ocr_push(
+        request: Request,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        expected_token = (os.getenv("HIDEOUT_PUSH_TOKEN") or "").strip()
+        if expected_token:
+            auth = (request.headers.get("Authorization") or "").strip()
+            if auth != f"Bearer {expected_token}":
+                raise HTTPException(status_code=401, detail="Invalid push token")
+
+        have_id = str(payload.get("have_id") or "").strip().lower()
+        want_id = str(payload.get("want_id") or "").strip().lower()
+        have_name = str(payload.get("have_name") or have_id).strip()
+        want_name = str(payload.get("want_name") or want_id).strip()
+        tiers = payload.get("tiers")
+        if not have_id or not want_id or not isinstance(tiers, list) or not tiers:
+            raise HTTPException(
+                status_code=400,
+                detail="Payload must include have_id, want_id, and non-empty tiers[]",
+            )
+
+        valid_tiers: list[dict[str, Any]] = []
+        for t in tiers:
+            if not isinstance(t, dict):
+                continue
+            try:
+                ha = float(t.get("have_amount", 0.0))
+                wa = float(t.get("want_amount", 0.0))
+                st = int(t.get("stock_available", 0))
+            except (TypeError, ValueError):
+                continue
+            if ha > 0 and wa > 0:
+                valid_tiers.append(
+                    {"have_amount": ha, "want_amount": wa, "stock_available": max(0, st)}
+                )
+        if not valid_tiers:
+            raise HTTPException(status_code=400, detail="No valid positive tiers")
+
+        cfg = store.get_config()
+        league = str(payload.get("league") or cfg.league).strip() or "Standard"
+        best_ratio = valid_tiers[0]["want_amount"] / valid_tiers[0]["have_amount"]
+        total_stock = sum(t["stock_available"] for t in valid_tiers)
+        captured_at = int(payload.get("captured_at") or time.time())
+        identity = _resolve_user_identity(request, store)
+        submitted_by = str(payload.get("submitted_by") or identity["name"]).strip()
+
+        # VWAP sanity check against latest stored hourly pair
+        hourly_vwap: float | None = None
+        history_pts = store.get_pair_history(league, have_id, want_id, limit_hours=6)
+        if not history_pts:
+            history_pts = store.get_pair_history(league, have_name, want_name, limit_hours=6)
+        if history_pts:
+            hourly_vwap = float(history_pts[-1]["rate"])
+
+        valid_ok, reason = validate_ocr_against_vwap(best_ratio, hourly_vwap)
+        stored = store.upsert_live_order_book(
+            LiveOrderBook(
+                league=league,
+                have_id=have_id,
+                want_id=want_id,
+                have_name=have_name,
+                want_name=want_name,
+                tiers=valid_tiers,
+                best_ratio=best_ratio,
+                total_visible_stock=float(total_stock),
+                captured_at=captured_at,
+                submitted_by=submitted_by,
+                quarantined=not valid_ok,
+                quarantine_reason=reason,
+            )
+        )
+        await ws_hub.broadcast({"type": "board_updated", "reason": "ocr_push"})
+        return {
+            "accepted": not stored.quarantined,
+            "quarantined": stored.quarantined,
+            "reason": stored.quarantine_reason,
+            "book": _enrich_live_book(stored, int(time.time())),
+        }
+
+    @app.post("/api/ocr/plan")
+    async def api_ocr_plan(
+        request: Request,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        """Compute TradePlan (+ Alt-Hop) for a desktop OCR scan and optionally push live."""
+        cfg = store.get_config()
+        eff_league = str(payload.get("league") or cfg.league).strip() or "Standard"
+        want_name = clean_currency_label(str(payload.get("want_name") or ""))
+        have_name = clean_currency_label(str(payload.get("have_name") or ""))
+        strategy = str(payload.get("strategy") or "fast_undercut").strip()
+        fallback_quote = str(payload.get("fallback_quote") or "exalt").strip()
+        budget_val = payload.get("budget_div")
+        budget = float(budget_val) if budget_val is not None else float(cfg.budget_div or 50.0)
+        budget_currency = str(payload.get("budget_currency") or "divine").strip()
+        auto_skip = bool(payload.get("auto_skip_thin_walls", True))
+
+        def _to_tiers(raw_list: Any) -> list[TradeTier]:
+            out: list[TradeTier] = []
+            if not isinstance(raw_list, list):
+                return out
+            for row in raw_list:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    left = float(row.get("left", row.get("want_amount", 0.0)))
+                    right = float(row.get("right", row.get("have_amount", 0.0)))
+                    stock = int(row.get("stock", row.get("stock_available", 0)))
+                except (TypeError, ValueError):
+                    continue
+                if left <= 0 or right <= 0:
+                    continue
+                raw_bbox = row.get("bbox")
+                bbox: tuple[int, int, int, int] | None = None
+                if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:
+                    try:
+                        bbox = (
+                            int(raw_bbox[0]),
+                            int(raw_bbox[1]),
+                            int(raw_bbox[2]),
+                            int(raw_bbox[3]),
+                        )
+                    except (TypeError, ValueError):
+                        bbox = None
+                out.append(
+                    TradeTier(
+                        left=left,
+                        right=right,
+                        stock=max(0, stock),
+                        is_tail=bool(row.get("is_tail", False)),
+                        bbox=bbox,
+                    )
+                )
+            return out
+
+        avail_tiers = _to_tiers(payload.get("available_tiers"))
+        comp_tiers = _to_tiers(payload.get("competing_tiers"))
+        book = OrderBook(available=avail_tiers, competing=comp_tiers)
+
+        history = store.get_recent_snapshots(eff_league, limit_hours=72)
+        snap = history[-1] if history else None
+        div_rate = snap.divine_to_exalt if (snap and snap.divine_to_exalt > 0) else 100.0
+        chaos_rate = snap.chaos_to_exalt if (snap and snap.chaos_to_exalt > 0) else 4.0
+
+        def _lookup_price_exalt(item_label: str) -> float | None:
+            if not snap or not item_label:
+                return None
+            low = item_label.strip().lower()
+            for key, val in snap.item_prices_exalt.items():
+                if key == low or low in key:
+                    return float(val)
+            for pair in snap.pairs:
+                if pair.base_name.lower() == low or pair.base_id.lower() == low:
+                    if pair.base_id in snap.item_prices_exalt:
+                        return float(snap.item_prices_exalt[pair.base_id])
+            return None
+
+        best_avail_first = [t for t in avail_tiers if not t.is_tail] or avail_tiers
+        best_comp_first = [t for t in comp_tiers if not t.is_tail] or comp_tiers
+        is_rev = bool(
+            best_avail_first
+            and best_comp_first
+            and best_avail_first[0].left > best_avail_first[0].right
+            and best_comp_first[0].left > best_comp_first[0].right
+        )
+        primary_item = have_name if is_rev else want_name
+        trend_info = (
+            scanner.inspect_item(snap, history[:-1], primary_item, cfg)
+            if (snap and primary_item)
+            else None
+        )
+
+        plan = build_trade_plan(
+            book=book,
+            strategy=strategy,
+            want_name=want_name,
+            have_name=have_name,
+            fallback_quote=fallback_quote,
+            divine_to_exalt=div_rate,
+            chaos_to_exalt=chaos_rate,
+            quote_value_exalt=_lookup_price_exalt(have_name),
+            want_value_exalt=_lookup_price_exalt(want_name),
+            budget=budget,
+            budget_currency=budget_currency,
+            auto_skip_thin_walls=auto_skip,
+            trend_info=trend_info,
+        )
+
+        push_result: dict[str, Any] | None = None
+        if bool(payload.get("push_live", False)) and want_name and have_name and avail_tiers:
+            expected_token = (os.getenv("HIDEOUT_PUSH_TOKEN") or "").strip()
+            if expected_token:
+                auth = (request.headers.get("Authorization") or "").strip()
+                if auth != f"Bearer {expected_token}":
+                    raise HTTPException(status_code=401, detail="Invalid push token")
+
+            non_tail = [t for t in avail_tiers if not t.is_tail] or avail_tiers
+            have_slug = "-".join(have_name.lower().split())
+            want_slug = "-".join(want_name.lower().split())
+            tiers_payload = [
+                {"have_amount": t.right, "want_amount": t.left, "stock_available": t.stock}
+                for t in non_tail
+                if t.left > 0 and t.right > 0
+            ]
+            if tiers_payload:
+                best_ratio = tiers_payload[0]["want_amount"] / tiers_payload[0]["have_amount"]
+                total_stock = sum(t["stock_available"] for t in tiers_payload)
+                h_pts = store.get_pair_history(eff_league, have_slug, want_slug, limit_hours=6)
+                if not h_pts:
+                    h_pts = store.get_pair_history(eff_league, have_name, want_name, limit_hours=6)
+                vwap = float(h_pts[-1]["rate"]) if h_pts else None
+                ok, reason = validate_ocr_against_vwap(best_ratio, vwap)
+                identity = _resolve_user_identity(request, store)
+                submitted_by = str(payload.get("submitted_by") or identity["name"]).strip()
+                stored = store.upsert_live_order_book(
+                    LiveOrderBook(
+                        league=eff_league,
+                        have_id=have_slug,
+                        want_id=want_slug,
+                        have_name=have_name,
+                        want_name=want_name,
+                        tiers=tiers_payload,
+                        best_ratio=best_ratio,
+                        total_visible_stock=float(total_stock),
+                        captured_at=int(time.time()),
+                        submitted_by=submitted_by,
+                        quarantined=not ok,
+                        quarantine_reason=reason,
+                    )
+                )
+                await ws_hub.broadcast({"type": "board_updated", "reason": "ocr_plan_push"})
+                push_result = {
+                    "accepted": not stored.quarantined,
+                    "quarantined": stored.quarantined,
+                    "reason": stored.quarantine_reason,
+                }
+
+        return {
+            "status": "OK" if plan is not None else "NO_READ",
+            "want_name": want_name,
+            "have_name": have_name,
+            "divine_to_exalt": div_rate,
+            "chaos_to_exalt": chaos_rate,
+            "plan": asdict(plan) if plan is not None else None,
+            "push_result": push_result,
+        }
+
+    @app.get("/api/ocr/books")
+    async def api_ocr_books(
+        league: str | None = Query(default=None),
+        include_quarantined: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        cfg = store.get_config()
+        eff_league = (league or cfg.league).strip() or "Standard"
+        now_ts = int(time.time())
+        books = store.get_live_order_books(
+            eff_league, include_quarantined=include_quarantined
+        )
+        return {
+            "league": eff_league,
+            "books": [_enrich_live_book(b, now_ts) for b in books],
+        }
+
+    @app.post("/api/ocr/reject")
+    async def api_ocr_reject(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        cfg = store.get_config()
+        league = str(payload.get("league") or cfg.league).strip() or "Standard"
+        have_id = str(payload.get("have_id") or "").strip()
+        want_id = str(payload.get("want_id") or "").strip()
+        if not have_id or not want_id:
+            raise HTTPException(status_code=400, detail="Missing have_id or want_id")
+        deleted = store.delete_live_order_book(league, have_id, want_id)
+        if deleted:
+            await ws_hub.broadcast({"type": "board_updated", "reason": "ocr_rejected"})
+        return {"deleted": deleted}
+
+    @app.get("/api/claims")
+    async def api_claims() -> dict[str, Any]:
+        claims = _enrich_claims(store.get_active_claims(), store)
+        return {"claims": claims}
+
+    @app.post("/api/claims/toggle")
+    async def api_claims_toggle(
+        request: Request,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        opp_id = str(payload.get("opportunity_id") or "").strip()
+        if not opp_id:
+            raise HTTPException(status_code=400, detail="Missing opportunity_id")
+        identity = _resolve_user_identity(request, store)
+        claimer = (
+            identity["name"]
+            if identity["source"] == "tailscale"
+            else str(payload.get("user_name") or identity["name"]).strip()
+        )
+        res = store.toggle_claim(opp_id, claimer, ttl_seconds=900)
+        claims_out = _enrich_claims(res["claims"], store)
+        await ws_hub.broadcast({"type": "claims_updated", "claims": claims_out})
+        return {
+            "claimed": res["claimed"],
+            "claim": _enrich_claims([res["claim"]], store)[0] if res["claim"] is not None else None,
+            "claims": claims_out,
+        }
+
+    @app.get("/api/history")
+    async def api_history(
+        have: str = Query(..., min_length=1),
+        want: str = Query(..., min_length=1),
+        range_hours: int = Query(default=168, ge=1, le=720),
+        league: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        cfg = store.get_config()
+        eff_league = (league or cfg.league).strip() or "Standard"
+        points = store.get_pair_history(
+            eff_league, have, want, limit_hours=range_hours
+        )
+        return {"league": eff_league, "have": have, "want": want, "points": points}
 
     @app.get("/api/item")
     async def api_item(

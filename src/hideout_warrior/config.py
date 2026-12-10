@@ -59,6 +59,18 @@ class AppConfig:
     overlay_position: dict[str, int] = field(default_factory=lambda: {"x": 40, "y": 40})
     overlay_opacity: float = 0.92
     trend_server_url: str | None = None
+    calibration_mode: str = "countdown"  # "countdown", "hotkey", or "immediate"
+    calibration_delay_sec: int = 4
+    show_region_overlay: bool = True
+    market_source: str = "hybrid"  # "hybrid", "ggg", or "poe2scout"
+    flip_strategy: str = "fast_undercut"  # "fast_undercut", "match_top", "patient_wall", "instant_sweep"
+    overlay_style: str = "annotated"  # "annotated" or "compact"
+    auto_skip_thin_walls: bool = True
+    live_push_enabled: bool = False
+    live_push_token: str | None = None
+    minimize_to_tray: bool = True
+    sound_feedback: bool = False
+    auto_start_overlay: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AppConfig":
@@ -76,6 +88,73 @@ class AppConfig:
         trigger = str(data.get("trigger_mode", defaults.trigger_mode)).lower()
         if trigger not in ("alt_hold", "always"):
             trigger = defaults.trigger_mode
+
+        cal_mode = str(data.get("calibration_mode", defaults.calibration_mode)).lower()
+        if cal_mode not in ("countdown", "hotkey", "immediate"):
+            cal_mode = defaults.calibration_mode
+
+        try:
+            raw_delay = int(
+                data.get("calibration_delay_sec", defaults.calibration_delay_sec)
+            )
+        except (TypeError, ValueError):
+            raw_delay = defaults.calibration_delay_sec
+        cal_delay = min(15, max(1, raw_delay))
+
+        raw_show_overlay = data.get(
+            "show_region_overlay", defaults.show_region_overlay
+        )
+        if isinstance(raw_show_overlay, str):
+            show_overlay = raw_show_overlay.strip().lower() not in (
+                "false",
+                "0",
+                "no",
+                "off",
+            )
+        else:
+            show_overlay = bool(raw_show_overlay)
+
+        market_source = str(data.get("market_source", defaults.market_source)).lower()
+        if market_source not in ("hybrid", "ggg", "poe2scout"):
+            market_source = defaults.market_source
+
+        flip_strategy = str(data.get("flip_strategy", defaults.flip_strategy)).lower()
+        if flip_strategy not in (
+            "fast_undercut",
+            "match_top",
+            "patient_wall",
+            "instant_sweep",
+        ):
+            flip_strategy = defaults.flip_strategy
+
+        overlay_style = str(data.get("overlay_style", defaults.overlay_style)).lower()
+        if overlay_style not in ("annotated", "compact"):
+            overlay_style = defaults.overlay_style
+
+        def _parse_bool(val: Any, default: bool) -> bool:
+            if val is None:
+                return default
+            if isinstance(val, str):
+                return val.strip().lower() not in ("false", "0", "no", "off")
+            return bool(val)
+
+        skip_thin = _parse_bool(
+            data.get("auto_skip_thin_walls"), defaults.auto_skip_thin_walls
+        )
+        push_enabled = _parse_bool(
+            data.get("live_push_enabled"), defaults.live_push_enabled
+        )
+        raw_token = data.get("live_push_token")
+        push_token = str(raw_token).strip() or None if raw_token else None
+        min_tray = _parse_bool(
+            data.get("minimize_to_tray"), defaults.minimize_to_tray
+        )
+        sound_fb = _parse_bool(
+            data.get("sound_feedback"), defaults.sound_feedback
+        )
+        auto_start = _parse_bool(
+            data.get("auto_start_overlay"), defaults.auto_start_overlay
+        )
 
         pos = data.get("overlay_position", defaults.overlay_position)
         if not isinstance(pos, dict) or "x" not in pos or "y" not in pos:
@@ -109,6 +188,18 @@ class AppConfig:
                 if data.get("trend_server_url")
                 else None
             ),
+            calibration_mode=cal_mode,
+            calibration_delay_sec=cal_delay,
+            show_region_overlay=show_overlay,
+            market_source=market_source,
+            flip_strategy=flip_strategy,
+            overlay_style=overlay_style,
+            auto_skip_thin_walls=skip_thin,
+            live_push_enabled=push_enabled,
+            live_push_token=push_token,
+            minimize_to_tray=min_tray,
+            sound_feedback=sound_fb,
+            auto_start_overlay=auto_start,
         )
 
 

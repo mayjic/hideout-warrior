@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--self-test", action="store_true", help="Run headless smoke test and exit"
     )
+    parser.add_argument(
+        "--auto-start", action="store_true", help="Start overlay scanning immediately on launch"
+    )
     args = parser.parse_args(argv)
 
     if args.version:
@@ -64,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     if icon_path is not None:
         app.setWindowIcon(QIcon(str(icon_path)))
     app.setStyleSheet(GILDED_QSS)
-    window = MainWindow()
+    window = MainWindow(auto_start=args.auto_start)
     window.show()
     return app.exec()
 
