@@ -10,3 +10,6 @@ config.json
 temp/
 .pytest_cache/
 .DS_Store
+.env
+.venv-bot/
+data/

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from hideout_warrior import __version__
 
@@ -29,6 +30,15 @@ def _run_self_test() -> int:
     return 0
 
 
+def _find_icon_path() -> Path | None:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidate = Path(sys._MEIPASS) / "assets" / "icon.jpg"
+        if candidate.exists():
+            return candidate
+    candidate = Path(__file__).resolve().parent.parent.parent / "assets" / "icon.jpg"
+    return candidate if candidate.exists() else None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="HideoutWarrior")
     parser.add_argument("--version", action="store_true", help="Print version and exit")
@@ -43,12 +53,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return _run_self_test()
 
+    from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication
 
     from hideout_warrior.ui.main_window import MainWindow
     from hideout_warrior.ui.theme import GILDED_QSS
 
     app = QApplication(sys.argv)
+    icon_path = _find_icon_path()
+    if icon_path is not None:
+        app.setWindowIcon(QIcon(str(icon_path)))
     app.setStyleSheet(GILDED_QSS)
     window = MainWindow()
     window.show()
