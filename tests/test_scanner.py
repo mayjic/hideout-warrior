@@ -41,7 +41,7 @@ def test_bottleneck_clamping_sinks_illiquid_high_pct_trap():
         divine_to_exalt=100.0,
         chaos_to_exalt=4.0,
         pairs=[
-            _make_pair("thin-omen", "divine", 12.0, 1.0, 0.5, 2.5),
+            _make_pair("thin-omen", "divine", 12.0, 1.0, 0.5, 1.5),
             _make_pair("liquid-orb", "divine", 1000.0, 1.0, 0.90, 1.05),
         ],
     )

@@ -192,12 +192,14 @@ class MarketScanner:
         """Return (historical_rois, historical_prices_exalt) for `pair`."""
         rois: list[float] = []
         for h_snap in history_snapshots:
+            found_roi = 0.0
             for hp in h_snap.pairs:
                 if (hp.base_id == pair.base_id and hp.quote_id == pair.quote_id) or (
                     hp.base_id == pair.quote_id and hp.quote_id == pair.base_id
                 ):
-                    rois.append(self._raw_spread_roi(hp))
+                    found_roi = self._raw_spread_roi(hp)
                     break
+            rois.append(found_roi)
 
         prices = list(current_snap.item_history_exalt.get(pair.base_id, []))
         if not prices:
@@ -394,7 +396,7 @@ class MarketScanner:
             est_profit_ex = est_profit_div * div_ex
 
             sig = tuple([edges[0].src] + [e.dst for e in edges])
-            prior_rois = [m[sig] for m in prior_cycle_maps if sig in m]
+            prior_rois = [m.get(sig, 0.0) for m in prior_cycle_maps]
             hits, win, trend = self._persistence_stats(
                 roi_pct, prior_rois, cfg.persistence_window
             )
