@@ -79,13 +79,13 @@ class MainWindow(QMainWindow):
 
         title = QLabel("HIDEOUT WARRIOR")
         title.setObjectName("TitleLabel")
-        subtitle = QLabel("PoE 2 Currency Exchange 3-Box OCR Visualizer (No Gold Math)")
+        subtitle = QLabel("Path of Exile 2 Currency Exchange Profit Overlay")
         subtitle.setObjectName("MutedLabel")
         root.addWidget(title)
         root.addWidget(subtitle)
 
         # 1. Calibration group (3-box support)
-        cal_group = QGroupBox("1. 3-Box Screen Calibration")
+        cal_group = QGroupBox("1. Screen Calibration")
         cal_grid = QGridLayout(cal_group)
         cal_grid.setSpacing(6)
 
@@ -100,7 +100,7 @@ class MainWindow(QMainWindow):
         have_btn = QPushButton("Calibrate I HAVE")
         have_btn.clicked.connect(lambda: self._start_calibration_sequence(["have_region"]))
 
-        guided_btn = QPushButton("Guided 3-Box Setup (Alt -> I WANT -> I HAVE)")
+        guided_btn = QPushButton("Guided Setup (Market Ratio -> I WANT -> I HAVE)")
         guided_btn.setObjectName("PrimaryButton")
         guided_btn.clicked.connect(
             lambda: self._start_calibration_sequence(
@@ -124,7 +124,7 @@ class MainWindow(QMainWindow):
         root.addWidget(cal_group)
 
         # 2. Market & API group
-        api_group = QGroupBox("2. External Rates (poe2scout — No API Key)")
+        api_group = QGroupBox("2. Market Reference Rates (poe2scout)")
         api_form = QFormLayout(api_group)
 
         league_row = QHBoxLayout()
@@ -194,7 +194,7 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.test_img_btn)
         root.addLayout(actions)
 
-        self.footer_lbl = QLabel("Ready. Run Guided 3-Box Setup while holding Alt on Market Ratio.")
+        self.footer_lbl = QLabel("Ready. Run Guided Setup while hovering Market Ratio with Alt held.")
         self.footer_lbl.setObjectName("MutedLabel")
         root.addWidget(self.footer_lbl)
 

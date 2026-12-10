@@ -1,4 +1,4 @@
-"""Fullscreen frozen-frame region snipper for calibrating the 1 Alt tooltip box."""
+"""Fullscreen frozen-frame region snipper for calibrating capture regions."""
 
 from __future__ import annotations
 

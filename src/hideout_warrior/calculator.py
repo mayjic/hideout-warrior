@@ -1,4 +1,4 @@
-"""Spread, ROI, and Exalt/Divine profit calculator (Gold excluded)."""
+"""Spread, ROI, and Exalt/Divine profit calculator."""
 
 from __future__ import annotations
 
