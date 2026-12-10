@@ -1,5 +1,9 @@
 """Unit tests for the gilded PNG market board renderer and icon sanitizer."""
 
+import io
+
+from PIL import Image
+
 from hideout_warrior.bot.board_renderer import (
     render_market_board_png,
     render_scout_board_png,
@@ -39,6 +43,34 @@ def test_render_market_board_png_with_rows_and_empty(tmp_path):
         signals=["Surge", "Persist"],
         sparkline=[1.0, 1.02, 1.05, 1.08],
     )
+    arb_opp = Opportunity(
+        kind="arb",
+        pricing_mode="vwap",
+        path=[
+            "Divine Orb",
+            "Exalted Orb",
+            "Omen of Sinistral Erasure",
+            "Divine Orb",
+        ],
+        leg_summaries=["3-hop cycle via Exalted Orb and Omen of Sinistral Erasure"],
+        roi_pct=4.85,
+        deployable_cap_div=30.0,
+        est_profit_div=0.97,
+        est_profit_exalt=1164.0,
+        bottleneck_vol_div=300.0,
+        persistence_hits=3,
+        persistence_window=4,
+        spread_trend="Widening",
+        trend_winrate_pct=78.0,
+        drift_warning=None,
+        source="ggg",
+        primary_item_key="omen-of-sinistral-erasure",
+        max_safe_cap_div=30.0,
+        profit_per_div=0.0485,
+        profit_per_div_exalt=58.2,
+        signals=["Persist"],
+        sparkline=[1.01, 1.03, 1.04, 1.05],
+    )
     highlights = {
         "divine_to_exalt": 1200.0,
         "chaos_to_exalt": 200.0,
@@ -51,17 +83,21 @@ def test_render_market_board_png_with_rows_and_empty(tmp_path):
         opportunities=[opp],
         highlights=highlights,
         league="Standard",
-        source="hybrid",
+        source="ggg",
         budget_div=None,
         icon_manager=icons,
         hour_ts=1734001200,
         max_rows=10,
+        vwap_opportunities=[arb_opp],
     )
     assert png_bytes.startswith(b"\x89PNG")
     assert len(png_bytes) > 5000
+    img = Image.open(io.BytesIO(png_bytes))
+    assert img.width == 820
+    assert img.height > 300
 
     scout_bytes = render_scout_board_png(
-        opportunities=[opp],
+        opportunities=[arb_opp],
         highlights=highlights,
         league="Standard",
         budget_div=None,
@@ -71,14 +107,20 @@ def test_render_market_board_png_with_rows_and_empty(tmp_path):
     )
     assert scout_bytes.startswith(b"\x89PNG")
     assert len(scout_bytes) > 5000
+    scout_img = Image.open(io.BytesIO(scout_bytes))
+    assert scout_img.width == 820
+    assert scout_img.height > 250
 
     empty_png = render_market_board_png(
         opportunities=[],
         highlights=highlights,
         league="Standard",
-        source="hybrid",
+        source="ggg",
         budget_div=20.0,
         icon_manager=icons,
         hour_ts=1734001200,
+        vwap_opportunities=[],
     )
     assert empty_png.startswith(b"\x89PNG")
+    empty_img = Image.open(io.BytesIO(empty_png))
+    assert empty_img.width == 820

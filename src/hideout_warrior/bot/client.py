@@ -163,14 +163,22 @@ class HideoutWarriorBot(discord.Client):
         cfg: BotConfig,
         strict_gates: bool = True,
     ) -> tuple[discord.Message | None, discord.Message | None]:
-        """Update Board 1 (GGG Official Safe Flips) & Board 2 (poe2scout Pulse & Cycles)."""
-        ggg_opps = self.scanner.find_top_opportunities(
+        """Update Board 1 (GGG Official Limit & VWAP) & Board 2 (poe2scout Pulse & Cycles)."""
+        ggg_spread_opps = self.scanner.find_top_opportunities(
             snapshot=ggg_snap,
             history_snapshots=prior,
             cfg=cfg,
             mode="spread",
             strict_alert_gates=strict_gates,
             limit=cfg.board_rows,
+        )
+        ggg_vwap_opps = self.scanner.find_top_opportunities(
+            snapshot=ggg_snap,
+            history_snapshots=prior,
+            cfg=cfg,
+            mode="vwap",
+            strict_alert_gates=strict_gates,
+            limit=4,
         )
         highlights = self.scanner.compute_market_highlights(ggg_snap, prior)
 
@@ -197,10 +205,10 @@ class HideoutWarriorBot(discord.Client):
                             watched_hits.append((w.display_name, opp))
                             break
 
-        # Board 1: GGG Official Safe Limit Flips
+        # Board 1: GGG Official Safe Limit Flips & VWAP Cycles
         ggg_png = await asyncio.to_thread(
             render_market_board_png,
-            ggg_opps,
+            ggg_spread_opps,
             highlights,
             cfg.league,
             ggg_snap.source,
@@ -208,6 +216,7 @@ class HideoutWarriorBot(discord.Client):
             self.icon_manager,
             ggg_snap.timestamp,
             cfg.board_rows,
+            vwap_opportunities=ggg_vwap_opps,
         )
         ggg_embed = build_live_board_embed(
             highlights=highlights,
@@ -215,13 +224,15 @@ class HideoutWarriorBot(discord.Client):
             source=ggg_snap.source,
             budget_div=cfg.budget_div,
             hour_ts=ggg_snap.timestamp,
-            opp_count=len(ggg_opps),
+            opp_count=len(ggg_spread_opps) + len(ggg_vwap_opps),
             watched_hits=watched_hits,  # type: ignore[arg-type]
-            title_prefix="Board 1 — GGG Official Safe Flips",
+            title_prefix="Board 1 — GGG Official (Limit & VWAP)",
             image_filename="ggg_board.png",
-            footer_text="Hourly GGG digest (two-sided books only). Verify live Alt depth before posting.",
+            footer_text="Hourly GGG digest (two-sided Limit flips & VWAP cycles). Verify live Alt depth before posting.",
         )
-        allow_ggg = (not strict_gates) or bool(ggg_opps or watched_hits)
+        allow_ggg = (not strict_gates) or bool(
+            ggg_spread_opps or ggg_vwap_opps or watched_hits
+        )
         msg1 = await self._edit_or_send_board(
             channel=channel,
             config_field="dashboard_message_id",
