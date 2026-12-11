@@ -1,8 +1,9 @@
-"""Gilded obsidian-and-gold vertical card PNG board renderers with sparklines & Div/Ex chart."""
+"""8bitcn retro obsidian-and-gold vertical card PNG board renderers with Live OCR & claims."""
 
 from __future__ import annotations
 
 import io
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -11,21 +12,23 @@ from PIL import Image, ImageDraw, ImageFont
 
 from hideout_warrior.market.models import Opportunity
 
-# Gilded PoE Palette
-BG_OBSIDIAN = (13, 11, 9)
-ROW_DARK = (22, 18, 15)
-ROW_ALT = (28, 23, 19)
-HEADER_BG = (33, 26, 18)
-CARD_OUTLINE = (54, 43, 29)
-GOLD_BRIGHT = (227, 196, 122)
-GOLD_MID = (200, 169, 110)
-GOLD_BORDER = (110, 85, 44)
-TEXT_PRIMARY = (235, 224, 204)
-TEXT_MUTED = (156, 141, 119)
-PROFIT_GREEN = (74, 222, 128)
-WARN_AMBER = (251, 191, 36)
-DANGER_RED = (248, 113, 113)
-SPIKE_CYAN = (56, 189, 248)
+# 8bitcn Obsidian & Gold Palette (matches web/src/index.css & desktop/src/index.css)
+BG_OBSIDIAN = (14, 11, 8)         # #0e0b08
+PANEL_DARK = (18, 14, 10)         # #120e0a
+ROW_DARK = (22, 17, 13)           # #16110d
+ROW_ALT = (28, 22, 16)            # #1c1610
+HEADER_BG = (26, 20, 14)          # #1a140e
+CARD_OUTLINE = (74, 57, 34)       # #4a3922
+GOLD_BRIGHT = (244, 215, 139)     # #f4d78b
+GOLD_MID = (200, 169, 110)        # #c8a96e
+GOLD_BORDER = (110, 85, 44)       # #6e552c
+TEXT_PRIMARY = (235, 224, 204)    # #ebe0cc
+TEXT_MUTED = (156, 141, 119)      # #9c8d77
+PROFIT_GREEN = (74, 222, 128)     # #4ade80
+LIVE_BG = (14, 42, 26)            # #0e2a1a
+WARN_AMBER = (251, 191, 36)       # #fbbf24
+DANGER_RED = (248, 113, 113)      # #f87171
+SPIKE_CYAN = (56, 189, 248)       # #38bdf8
 
 SIGNAL_COLORS = {
     "Surge": ((22, 65, 42), PROFIT_GREEN),
@@ -58,6 +61,28 @@ def _load_font(
     return ImageFont.load_default()
 
 
+def _load_mono_font(
+    size: int, bold: bool = False
+) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    candidates = (
+        ["consolab.ttf", "DejaVuSansMono-Bold.ttf", "lucon.ttf"]
+        if bold
+        else ["consola.ttf", "DejaVuSansMono.ttf", "cour.ttf"]
+    )
+    for fname in candidates:
+        for prefix in (
+            "",
+            "C:/Windows/Fonts/",
+            "/usr/share/fonts/truetype/dejavu/",
+            "/usr/share/fonts/truetype/liberation/",
+        ):
+            try:
+                return ImageFont.truetype(f"{prefix}{fname}", size=size)
+            except OSError:
+                continue
+    return _load_font(size, bold=bold)
+
+
 def _truncate(text: str, max_len: int) -> str:
     return text if len(text) <= max_len else text[: max_len - 1] + "…"
 
@@ -71,6 +96,107 @@ def _text_width(
     return int(bbox[2] - bbox[0])
 
 
+def _parse_hex_color(
+    hex_str: str | None,
+    fallback: tuple[int, int, int] = GOLD_BRIGHT,
+) -> tuple[int, int, int]:
+    if not hex_str:
+        return fallback
+    s = hex_str.strip().lstrip("#")
+    if len(s) != 6:
+        return fallback
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return fallback
+
+
+def _darken(rgb: tuple[int, int, int], factor: float = 0.25) -> tuple[int, int, int]:
+    return (
+        max(10, int(rgb[0] * factor)),
+        max(10, int(rgb[1] * factor)),
+        max(10, int(rgb[2] * factor)),
+    )
+
+
+def _draw_pixel_box(
+    draw: ImageDraw.ImageDraw,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    fill: tuple[int, int, int],
+    border: tuple[int, int, int],
+    inner_border: tuple[int, int, int] | None = None,
+    notch: int = 3,
+) -> None:
+    """Draw a crisp 8-bit stepped-corner pixel box with optional inner bezel."""
+    n = max(1, notch)
+    pts = [
+        (x1 + n, y1),
+        (x2 - n, y1),
+        (x2 - n, y1 + n),
+        (x2, y1 + n),
+        (x2, y2 - n),
+        (x2 - n, y2 - n),
+        (x2 - n, y2),
+        (x1 + n, y2),
+        (x1 + n, y2 - n),
+        (x1, y2 - n),
+        (x1, y1 + n),
+        (x1 + n, y1 + n),
+    ]
+    draw.polygon(pts, fill=fill)
+    # Top / Bottom / Left / Right stepped border lines
+    draw.line([(x1 + n, y1), (x2 - n, y1)], fill=border, width=2)
+    draw.line([(x1 + n, y2), (x2 - n, y2)], fill=border, width=2)
+    draw.line([(x1, y1 + n), (x1, y2 - n)], fill=border, width=2)
+    draw.line([(x2, y1 + n), (x2, y2 - n)], fill=border, width=2)
+    # Corner pixel blocks
+    for cx, cy in (
+        (x1 + n - 1, y1 + n - 1),
+        (x2 - n, y1 + n - 1),
+        (x1 + n - 1, y2 - n),
+        (x2 - n, y2 - n),
+    ):
+        draw.rectangle((cx, cy, cx + 1, cy + 1), fill=border)
+
+    if inner_border is not None and (x2 - x1) > 12 and (y2 - y1) > 12:
+        draw.rectangle((x1 + 4, y1 + 4, x2 - 4, y2 - 4), outline=inner_border, width=1)
+
+
+def _draw_pixel_pill(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    text: str,
+    bg: tuple[int, int, int],
+    fg: tuple[int, int, int],
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    pad_x: int = 6,
+    height: int = 18,
+) -> int:
+    tw = _text_width(draw, text, font)
+    w = tw + pad_x * 2
+    draw.rectangle((x + 1, y, x + w - 1, y + height), fill=bg)
+    draw.rectangle((x, y + 1, x + w, y + height - 1), fill=bg)
+    draw.line([(x + 1, y), (x + w - 1, y)], fill=fg, width=1)
+    draw.line([(x + 1, y + height), (x + w - 1, y + height)], fill=fg, width=1)
+    draw.line([(x, y + 1), (x, y + height - 1)], fill=fg, width=1)
+    draw.line([(x + w, y + 1), (x + w, y + height - 1)], fill=fg, width=1)
+    draw.text((x + pad_x, y + 2), text, fill=fg, font=font)
+    return w + 5
+
+
+def _pill_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    pad_x: int = 6,
+) -> int:
+    return _text_width(draw, text, font) + pad_x * 2
+
+
 def _wrap_route(
     draw: ImageDraw.ImageDraw,
     text: str,
@@ -81,7 +207,6 @@ def _wrap_route(
     if _text_width(draw, text, font) <= max_w:
         return [text]
 
-    # Prefer splitting cleanly at " -> " hop boundaries
     if " -> " in text:
         parts = text.split(" -> ")
         line1 = parts[0]
@@ -97,7 +222,6 @@ def _wrap_route(
             rem = " -> ".join(parts[split_idx:])
             return [f"{line1} ->", rem]
 
-    # Fallback: split at word boundaries
     words = text.split(" ")
     line1 = words[0]
     w_idx = 1
@@ -113,35 +237,6 @@ def _wrap_route(
     return [text]
 
 
-def _draw_pill(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    text: str,
-    bg: tuple[int, int, int],
-    fg: tuple[int, int, int],
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-) -> int:
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    pad_x = 7
-    pad_y = 3
-    w = tw + pad_x * 2
-    h = th + pad_y * 2
-    draw.rounded_rectangle((x, y, x + w, y + h), radius=4, fill=bg, outline=fg, width=1)
-    draw.text((x + pad_x, y + pad_y - 1), text, fill=fg, font=font)
-    return w + 5
-
-
-def _pill_width(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-) -> int:
-    return _text_width(draw, text, font) + 14
-
-
 def _draw_sparkline(
     draw: ImageDraw.ImageDraw,
     x: int,
@@ -151,11 +246,9 @@ def _draw_sparkline(
     series: list[float],
     default_color: tuple[int, int, int] = GOLD_MID,
 ) -> None:
-    """Draw a compact polyline sparkline inside (x, y, w, h)."""
+    """Draw a compact 8-bit polyline sparkline inside (x, y, w, h)."""
     clean = [float(v) for v in series if v and v > 0]
-    draw.rounded_rectangle(
-        (x, y, x + w, y + h), radius=3, fill=(17, 14, 11), outline=(48, 39, 27), width=1
-    )
+    draw.rectangle((x, y, x + w, y + h), fill=(12, 9, 7), outline=CARD_OUTLINE, width=1)
     if len(clean) < 2:
         mid_y = y + h // 2
         draw.line([(x + 6, mid_y), (x + w - 6, mid_y)], fill=TEXT_MUTED, width=1)
@@ -178,7 +271,7 @@ def _draw_sparkline(
 
     draw.line(pts, fill=color, width=2)
     lx, ly = pts[-1]
-    draw.ellipse((lx - 2, ly - 2, lx + 2, ly + 2), fill=color)
+    draw.rectangle((lx - 2, ly - 2, lx + 2, ly + 2), fill=color)
 
 
 def _format_pair_label(opp: Opportunity) -> str:
@@ -209,10 +302,10 @@ def _measure_opp_card(
     """Compute wrapped route lines, optional icon path, and exact card height."""
     icon_path = _resolve_icon_path(opp, icon_manager)
     left_offset = 14 + 34 + (34 if icon_path else 0)
-    right_reserve = 14 + 96 + 32  # sparkline + "24H" label + padding
+    right_reserve = 14 + 96 + 32
     max_route_w = max(180, width - left_offset - right_reserve)
     lines = _wrap_route(draw, _format_pair_label(opp), font_bold, max_route_w)
-    card_h = 88 if len(lines) > 1 else 70
+    card_h = 90 if len(lines) > 1 else 72
     return lines, icon_path, card_h
 
 
@@ -227,23 +320,28 @@ def _draw_opp_card(
     budget_div: float | None,
     icon_manager: Any | None,
     fonts: dict[str, Any],
+    claim: dict[str, Any] | None = None,
 ) -> int:
-    """Draw a 2-line vertical opportunity card and return its rendered height."""
+    """Draw an 8bitcn 2-line vertical opportunity card and return its rendered height."""
     lines, icon_path, card_h = _measure_opp_card(
         draw, width, opp, icon_manager, fonts["bold"]
     )
     bg_col = ROW_DARK if idx % 2 == 1 else ROW_ALT
-    draw.rounded_rectangle(
-        (x, y, x + width, y + card_h),
-        radius=6,
+    border_col = PROFIT_GREEN if opp.has_live_override else CARD_OUTLINE
+    _draw_pixel_box(
+        draw,
+        x,
+        y,
+        x + width,
+        y + card_h,
         fill=bg_col,
-        outline=CARD_OUTLINE,
-        width=1,
+        border=border_col,
+        notch=2,
     )
 
-    # Line 1: Rank + Icon + Full Pair/Route + Right Sparkline
+    # Line 1: Rank + Icon + Full Pair/Route + inline [LIVE]/[CLAIMED] + Right Sparkline
     rank_x = x + 14
-    draw.text((rank_x, y + 11), f"#{idx}", fill=GOLD_MID, font=fonts["bold"])
+    draw.text((rank_x, y + 11), f"#{idx}", fill=GOLD_BRIGHT, font=fonts["mono_bold"])
 
     cur_x = rank_x + 34
     if icon_path is not None:
@@ -266,10 +364,28 @@ def _draw_opp_card(
             font=fonts["bold"],
         )
 
-    # Right-aligned "24H" + 96x26 sparkline
+    # Inline [LIVE] / [CLAIMED: Name] badges on line 1 if space permits before sparkline
     spark_w, spark_h = 96, 26
     spark_x = x + width - 14 - spark_w
     spark_y = y + 8
+    inline_x = cur_x + _text_width(draw, lines[0], fonts["bold"]) + 10
+    badge_limit_x = spark_x - 38
+
+    if opp.has_live_override:
+        bw = _pill_width(draw, "LIVE", fonts["pill"])
+        if inline_x + bw <= badge_limit_x:
+            inline_x += _draw_pixel_pill(
+                draw, inline_x, y + 9, "LIVE", LIVE_BG, PROFIT_GREEN, fonts["pill"]
+            )
+
+    if claim and claim.get("claimed_by"):
+        c_lbl = f"CLAIM: {_truncate(str(claim['claimed_by']), 10).upper()}"
+        c_fg = _parse_hex_color(claim.get("color"), GOLD_BRIGHT)
+        c_bg = _darken(c_fg, 0.24)
+        bw = _pill_width(draw, c_lbl, fonts["pill"])
+        if inline_x + bw <= badge_limit_x:
+            _draw_pixel_pill(draw, inline_x, y + 9, c_lbl, c_bg, c_fg, fonts["pill"])
+
     draw.text(
         (spark_x - 30, spark_y + 6),
         "24H",
@@ -278,8 +394,8 @@ def _draw_opp_card(
     )
     _draw_sparkline(draw, spark_x, spark_y, spark_w, spark_h, opp.sparkline)
 
-    # Line 2: Gilded metrics + right-aligned signal pills
-    line2_y = y + (58 if len(lines) > 1 else 42)
+    # Line 2: Metrics (ROI, Fill %, Cap, Min Div if >1, Persist, Win) + right-aligned signal pills
+    line2_y = y + (59 if len(lines) > 1 else 43)
     per_div = opp.profit_per_div if opp.profit_per_div > 0 else (opp.roi_pct / 100.0)
     if budget_div and budget_div > 0:
         roi_txt = f"+{opp.est_profit_div:.2f}D (+{opp.roi_pct:.1f}%)"
@@ -287,15 +403,31 @@ def _draw_opp_card(
         roi_txt = f"+{opp.roi_pct:.1f}% (+{per_div:.3f}D/1D)"
 
     mx = x + 14
-    draw.text((mx, line2_y), roi_txt, fill=PROFIT_GREEN, font=fonts["bold"])
-    mx += _text_width(draw, roi_txt, fonts["bold"])
+    draw.text((mx, line2_y), roi_txt, fill=PROFIT_GREEN, font=fonts["mono_bold"])
+    mx += _text_width(draw, roi_txt, fonts["mono_bold"])
+
+    # Fillable %
+    fill_pct = float(getattr(opp, "fillable_pct", 100.0))
+    fill_col = (
+        PROFIT_GREEN
+        if fill_pct >= 80.0
+        else (WARN_AMBER if fill_pct >= 40.0 else DANGER_RED)
+    )
+    sep = "  •  "
+    draw.text((mx, line2_y + 1), sep, fill=TEXT_MUTED, font=fonts["sub"])
+    mx += _text_width(draw, sep, fonts["sub"])
+    fill_txt = f"Fill {fill_pct:.0f}%"
+    draw.text((mx, line2_y), fill_txt, fill=fill_col, font=fonts["mono_bold"])
+    mx += _text_width(draw, fill_txt, fonts["mono_bold"])
 
     safe_cap = (
         opp.max_safe_cap_div if opp.max_safe_cap_div > 0 else opp.deployable_cap_div
     )
-    mid_txt = f"   •   Cap {safe_cap:.0f} Div/h   •   Persist {opp.persistence_hits}/{opp.persistence_window}   •   "
-    draw.text((mx, line2_y + 1), mid_txt, fill=TEXT_PRIMARY, font=fonts["sub"])
-    mx += _text_width(draw, mid_txt, fonts["sub"])
+    min_b = float(getattr(opp, "min_budget_div", 0.0))
+    min_seg = f"  •  Min {min_b:.0f}D" if min_b > 1.0 else ""
+    mid_txt = f"  •  Cap {safe_cap:.0f}D/h{min_seg}  •  P:{opp.persistence_hits}/{opp.persistence_window}  •  "
+    draw.text((mx, line2_y + 1), mid_txt, fill=TEXT_PRIMARY, font=fonts["mono"])
+    mx += _text_width(draw, mid_txt, fonts["mono"])
 
     win_col = (
         PROFIT_GREEN
@@ -303,10 +435,10 @@ def _draw_opp_card(
         else (WARN_AMBER if opp.trend_winrate_pct >= 55 else DANGER_RED)
     )
     win_txt = f"Win {opp.trend_winrate_pct:.0f}%"
-    draw.text((mx, line2_y), win_txt, fill=win_col, font=fonts["bold"])
-    mx += _text_width(draw, win_txt, fonts["bold"])
+    draw.text((mx, line2_y), win_txt, fill=win_col, font=fonts["mono_bold"])
+    mx += _text_width(draw, win_txt, fonts["mono_bold"])
 
-    # Right-aligned signal pills (only drawn if they fit cleanly without colliding)
+    # Right-aligned signal pills (collision-guarded)
     shown = [s for s in opp.signals if s != "Persist"][:2] or (
         ["Persist"] if "Persist" in opp.signals else []
     )
@@ -315,14 +447,112 @@ def _draw_opp_card(
             _pill_width(draw, s.upper(), fonts["pill"]) + 5 for s in shown
         ) - 5
         pill_x = x + width - 14 - total_pills_w
-        if pill_x >= mx + 12:
+        if pill_x >= mx + 10:
             for sig in shown:
                 p_bg, p_fg = SIGNAL_COLORS.get(sig, ((45, 38, 28), TEXT_PRIMARY))
-                pill_x += _draw_pill(
+                pill_x += _draw_pixel_pill(
                     draw, pill_x, line2_y - 2, sig.upper(), p_bg, p_fg, fonts["pill"]
                 )
 
     return card_h
+
+
+def _fmt_age(captured_at: int, now_ts: int) -> str:
+    age = max(0, now_ts - int(captured_at))
+    if age < 60:
+        return f"{age}s"
+    return f"{age // 60}m"
+
+
+def _measure_fact_checker_panel(
+    live_books: list[Any],
+    stale_wanted_legs: list[dict[str, Any]],
+) -> int:
+    n_books = max(1, min(3, len(live_books)))
+    n_stale = min(3, len(stale_wanted_legs))
+    # Title bar (28) + book lines + optional stale header/lines + bottom pad
+    h = 34 + n_books * 20
+    if n_stale > 0:
+        h += 24 + n_stale * 20
+    return h + 10
+
+
+def _draw_fact_checker_panel(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    width: int,
+    live_books: list[Any],
+    stale_wanted_legs: list[dict[str, Any]],
+    fonts: dict[str, Any],
+) -> int:
+    panel_h = _measure_fact_checker_panel(live_books, stale_wanted_legs)
+    _draw_pixel_box(
+        draw,
+        x,
+        y,
+        x + width,
+        y + panel_h,
+        fill=PANEL_DARK,
+        border=GOLD_BORDER,
+        notch=2,
+    )
+    fresh_cnt = sum(1 for b in live_books if not getattr(b, "quarantined", False))
+    quar_cnt = sum(1 for b in live_books if getattr(b, "quarantined", False))
+    draw.text(
+        (x + 12, y + 8),
+        "LIVE FACT-CHECKER & SCAN QUEUE",
+        fill=GOLD_BRIGHT,
+        font=fonts["hdr"],
+    )
+    badge_txt = f"{fresh_cnt} Fresh / {quar_cnt} Quar"
+    bw = _text_width(draw, badge_txt, fonts["mono"])
+    draw.text((x + width - 12 - bw, y + 9), badge_txt, fill=TEXT_MUTED, font=fonts["mono"])
+
+    cy = y + 32
+    now_ts = int(time.time())
+    if not live_books:
+        draw.text(
+            (x + 14, cy),
+            "No live Rust OCR scans pushed yet. Enable 'Push live OCR scans' in Desktop.",
+            fill=TEXT_MUTED,
+            font=fonts["sub"],
+        )
+        cy += 20
+    else:
+        for b in live_books[:3]:
+            have_n = getattr(b, "have_name", "") or getattr(b, "have_id", "")
+            want_n = getattr(b, "want_name", "") or getattr(b, "want_id", "")
+            ratio = float(getattr(b, "best_ratio", 0.0))
+            stock = int(round(float(getattr(b, "total_visible_stock", 0.0))))
+            sub_by = str(getattr(b, "submitted_by", "Trader") or "Trader")
+            quar = bool(getattr(b, "quarantined", False))
+            age_s = _fmt_age(int(getattr(b, "captured_at", now_ts)), now_ts)
+            tag = "[QUAR]" if quar else "[LIVE]"
+            col = DANGER_RED if quar else PROFIT_GREEN
+            line = f"{tag} {_truncate(f'{have_n} -> {want_n}', 30)}  |  1:{ratio:.3g}  |  Stk {stock:,}  |  {sub_by} ({age_s} ago)"
+            draw.text((x + 14, cy), _truncate(line, 92), fill=col, font=fonts["mono"])
+            cy += 20
+
+    if stale_wanted_legs:
+        cy += 4
+        draw.text(
+            (x + 14, cy),
+            "NEEDS LIVE ALT SCAN (Highest Unverified Legs):",
+            fill=WARN_AMBER,
+            font=fonts["pill"],
+        )
+        cy += 18
+        for leg in stale_wanted_legs[:3]:
+            h_name = leg.get("have_name", leg.get("have_id", "?"))
+            w_name = leg.get("want_name", leg.get("want_id", "?"))
+            roi = float(leg.get("best_opp_roi_pct", 0.0))
+            vol = float(leg.get("hourly_volume_div", 0.0))
+            txt = f"• {_truncate(f'{h_name} -> {w_name}', 38)}   (+{roi:.1f}% opp, {vol:.0f} Div/h)"
+            draw.text((x + 18, cy), txt, fill=TEXT_PRIMARY, font=fonts["mono"])
+            cy += 20
+
+    return panel_h
 
 
 def _render_vertical_board(
@@ -335,12 +565,16 @@ def _render_vertical_board(
     icon_manager: Any | None = None,
     hour_ts: int | None = None,
     show_div_chart: bool = True,
+    live_books: list[Any] | None = None,
+    stale_wanted_legs: list[dict[str, Any]] | None = None,
+    claims: dict[str, dict[str, Any]] | None = None,
+    show_fact_checker: bool = False,
 ) -> bytes:
-    """Render an 820px-wide vertical stacked card board with zero path truncation."""
+    """Render an 820px-wide 8bitcn vertical stacked card board with zero path truncation."""
     width = 820
     pad = 18
     inner_w = width - 2 * pad
-    header_h = 92
+    header_h = 94
     section_hdr_h = 28
     card_gap = 6
     empty_h = 44
@@ -352,9 +586,10 @@ def _render_vertical_board(
         "hdr": _load_font(12, bold=True),
         "bold": _load_font(14, bold=True),
         "pill": _load_font(11, bold=True),
+        "mono": _load_mono_font(12, bold=False),
+        "mono_bold": _load_mono_font(13, bold=True),
     }
 
-    # Measure total canvas height cleanly before creating image
     measure_img = Image.new("RGBA", (1, 1))
     measure_draw = ImageDraw.Draw(measure_img)
 
@@ -372,26 +607,39 @@ def _render_vertical_board(
                 )
                 body_h += ch + (card_gap if c_idx < len(opps) - 1 else 0)
 
-    height = pad + header_h + 8 + body_h + 12 + footer_h + pad
+    fc_books = live_books or []
+    fc_stale = stale_wanted_legs or []
+    fact_h = _measure_fact_checker_panel(fc_books, fc_stale) if show_fact_checker else 0
+    fact_gap = 10 if show_fact_checker else 0
+
+    height = pad + header_h + 10 + body_h + fact_gap + fact_h + 12 + footer_h + pad
 
     img = Image.new("RGBA", (width, height), BG_OBSIDIAN + (255,))
     draw = ImageDraw.Draw(img)
 
-    draw.rounded_rectangle(
-        (4, 4, width - 5, height - 5),
-        radius=8,
+    # Outer 8bitcn double bezel frame
+    _draw_pixel_box(
+        draw,
+        4,
+        4,
+        width - 5,
+        height - 5,
         fill=BG_OBSIDIAN,
-        outline=GOLD_MID,
-        width=2,
+        border=GOLD_MID,
+        inner_border=CARD_OUTLINE,
+        notch=4,
     )
 
-    # Header band (92px)
-    draw.rounded_rectangle(
-        (pad, pad, width - pad, pad + header_h),
-        radius=6,
+    # Header band
+    _draw_pixel_box(
+        draw,
+        pad,
+        pad,
+        width - pad,
+        pad + header_h,
         fill=HEADER_BG,
-        outline=GOLD_BORDER,
-        width=1,
+        border=GOLD_BORDER,
+        notch=3,
     )
     draw.text(
         (pad + 14, pad + 10),
@@ -420,17 +668,21 @@ def _render_vertical_board(
         if budget_div and budget_div > 0
         else "General View (per 1 Div)"
     )
+    claims_map = claims or {}
+    meta_parts = [source.upper(), budget_txt]
+    if live_books is not None or claims is not None:
+        meta_parts.append(f"{len(fc_books)} Live Books • {len(claims_map)} Claimed")
     draw.text(
         (pad + 14, pad + 38),
-        f"{source.upper()}   •   {budget_txt}",
+        "   •   ".join(meta_parts),
         fill=TEXT_PRIMARY,
         font=fonts["sub"],
     )
     draw.text(
-        (pad + 14, pad + 60),
+        (pad + 14, pad + 61),
         f"1 Div = {div_ex:g} Ex   •   1 Chaos = {chaos_ex:g} Ex",
         fill=GOLD_MID,
-        font=fonts["sub"],
+        font=fonts["mono_bold"],
     )
 
     if show_div_chart:
@@ -455,17 +707,20 @@ def _render_vertical_board(
         )
 
     # Body sections
-    y_cur = pad + header_h + 8
+    y_cur = pad + header_h + 10
     for sec_idx, (sec_title, opps, empty_msg) in enumerate(sections):
         if sec_idx > 0:
             y_cur += 8
 
-        draw.rounded_rectangle(
-            (pad, y_cur, width - pad, y_cur + section_hdr_h),
-            radius=4,
+        _draw_pixel_box(
+            draw,
+            pad,
+            y_cur,
+            width - pad,
+            y_cur + section_hdr_h,
             fill=(26, 21, 16),
-            outline=GOLD_BORDER,
-            width=1,
+            border=GOLD_BORDER,
+            notch=2,
         )
         draw.text((pad + 12, y_cur + 6), sec_title, fill=GOLD_BRIGHT, font=fonts["hdr"])
         count_lbl = f"{len(opps)} qualifying"
@@ -479,17 +734,21 @@ def _render_vertical_board(
         y_cur += section_hdr_h + 6
 
         if not opps:
-            draw.rounded_rectangle(
-                (pad, y_cur, width - pad, y_cur + empty_h),
-                radius=6,
+            _draw_pixel_box(
+                draw,
+                pad,
+                y_cur,
+                width - pad,
+                y_cur + empty_h,
                 fill=ROW_DARK,
-                outline=CARD_OUTLINE,
-                width=1,
+                border=CARD_OUTLINE,
+                notch=2,
             )
             draw.text((pad + 14, y_cur + 13), empty_msg, fill=TEXT_MUTED, font=fonts["sub"])
             y_cur += empty_h
         else:
             for c_idx, opp in enumerate(opps, start=1):
+                opp_claim = claims_map.get(getattr(opp, "opportunity_id", ""))
                 ch = _draw_opp_card(
                     img=img,
                     draw=draw,
@@ -501,24 +760,47 @@ def _render_vertical_board(
                     budget_div=budget_div,
                     icon_manager=icon_manager,
                     fonts=fonts,
+                    claim=opp_claim,
                 )
                 y_cur += ch + (card_gap if c_idx < len(opps) else 0)
 
-    # Footer
+    if show_fact_checker:
+        y_cur += fact_gap
+        y_cur += _draw_fact_checker_panel(
+            draw, pad, y_cur, inner_w, fc_books, fc_stale, fonts
+        )
+
+    # Footer: Volume Surges (fallback Hottest Liquidity) + Falling Knives
     y_foot = y_cur + 12
-    draw.rounded_rectangle(
-        (pad, y_foot, width - pad, y_foot + footer_h),
-        radius=6,
+    _draw_pixel_box(
+        draw,
+        pad,
+        y_foot,
+        width - pad,
+        y_foot + footer_h,
         fill=HEADER_BG,
-        outline=GOLD_BORDER,
-        width=1,
+        border=GOLD_BORDER,
+        notch=3,
     )
-    hot = highlights.get("hottest_liquidity", [])
-    hot_txt = (
-        ", ".join(f"{name} ({vol:.0f} Div/h)" for name, vol in hot)
-        if hot
-        else "Pending data"
-    )
+
+    surges = highlights.get("volume_surges", [])
+    if surges:
+        surge_txt = ", ".join(
+            f"{s.get('item', s.get('label', '?'))} {float(s.get('surge_mult', 0)):.1f}x ({float(s.get('vol_div', 0)):.0f}D/h)"
+            for s in surges[:3]
+        )
+        line1_lbl = f"Volume Surges: {_truncate(surge_txt, 82)}"
+        line1_col = PROFIT_GREEN
+    else:
+        hot = highlights.get("hottest_liquidity", [])
+        hot_txt = (
+            ", ".join(f"{name} ({vol:.0f} Div/h)" for name, vol in hot)
+            if hot
+            else "Pending data"
+        )
+        line1_lbl = f"Hottest Liquidity: {_truncate(hot_txt, 82)}"
+        line1_col = GOLD_MID
+
     dump = highlights.get("dumping_watch", [])
     dump_txt = (
         ", ".join(f"{name} ({chg:+.1f}%)" for name, chg in dump)
@@ -526,12 +808,7 @@ def _render_vertical_board(
         else "None >5% drop"
     )
 
-    draw.text(
-        (pad + 14, y_foot + 14),
-        f"Hottest Liquidity: {_truncate(hot_txt, 82)}",
-        fill=GOLD_MID,
-        font=fonts["sub"],
-    )
+    draw.text((pad + 14, y_foot + 14), line1_lbl, fill=line1_col, font=fonts["sub"])
     draw.text(
         (pad + 14, y_foot + 38),
         f"Falling Knives (Avoid): {_truncate(dump_txt, 78)}",
@@ -556,8 +833,10 @@ def render_market_board_png(
     title_text: str = "GGG OFFICIAL  •  LIMIT & VWAP",
     vwap_opportunities: list[Opportunity] | None = None,
     show_div_chart: bool = True,
+    live_books: list[Any] | None = None,
+    claims: dict[str, dict[str, Any]] | None = None,
 ) -> bytes:
-    """Render Board 1: vertical stacked card board for GGG Limit flips & VWAP cycles."""
+    """Render Board 1: 8bitcn vertical card board for GGG Limit flips & VWAP cycles."""
     cap = max(1, max_rows)
     if vwap_opportunities is not None:
         sections = [
@@ -590,6 +869,9 @@ def render_market_board_png(
         icon_manager=icon_manager,
         hour_ts=hour_ts,
         show_div_chart=show_div_chart,
+        live_books=live_books,
+        claims=claims,
+        show_fact_checker=False,
     )
 
 
@@ -601,8 +883,11 @@ def render_scout_board_png(
     icon_manager: Any | None = None,
     hour_ts: int | None = None,
     max_rows: int = 6,
+    live_books: list[Any] | None = None,
+    stale_wanted_legs: list[dict[str, Any]] | None = None,
+    claims: dict[str, dict[str, Any]] | None = None,
 ) -> bytes:
-    """Render Board 2: poe2scout intra-hour VWAP cycles & Div/Ex Market Pulse chart."""
+    """Render Board 2: poe2scout intra-hour VWAP cycles & Live Fact-Checker panel."""
     sections = [
         (
             "INTRA-HOUR VWAP CYCLES",
@@ -615,9 +900,13 @@ def render_scout_board_png(
         highlights=highlights,
         league=league,
         source="poe2scout",
-        title_text="POE2SCOUT  •  INTRA-HOUR PULSE & CYCLES",
+        title_text="POE2SCOUT  •  PULSE & FACT-CHECKER",
         budget_div=budget_div,
         icon_manager=icon_manager,
         hour_ts=hour_ts,
         show_div_chart=True,
+        live_books=live_books,
+        stale_wanted_legs=stale_wanted_legs,
+        claims=claims,
+        show_fact_checker=True,
     )
