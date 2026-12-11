@@ -1,5 +1,6 @@
 import type {
   BoardResponse,
+  BudgetCurrency,
   FlipClaim,
   FlipStrategy,
   HistoryPoint,
@@ -61,6 +62,7 @@ export interface BoardQueryParams {
   mode: PricingModeFilter;
   steps: number;
   budget: string;
+  budgetCurrency?: BudgetCurrency;
   budgetCheck: boolean;
   skipThinWalls: boolean;
   minRoi: string;
@@ -78,6 +80,9 @@ export async function fetchBoard(params: BoardQueryParams): Promise<BoardRespons
     budget_check: String(params.budgetCheck),
     skip_thin_walls: String(params.skipThinWalls),
   });
+  if (params.budgetCurrency) {
+    qs.set('budget_currency', params.budgetCurrency);
+  }
   const b = Number(params.budget);
   if (params.budget.trim() && Number.isFinite(b) && b > 0) {
     qs.set('budget', String(b));

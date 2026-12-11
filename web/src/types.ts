@@ -1,6 +1,16 @@
 export type MarketSource = 'hybrid' | 'ggg' | 'poe2scout';
 export type FlipStrategy = 'fast_undercut' | 'match_top' | 'patient_wall' | 'instant_sweep';
 export type PricingModeFilter = 'both' | 'spread' | 'vwap';
+export type BudgetCurrency = 'exalt' | 'chaos' | 'divine';
+export type SafetyGrade = 'SAFE' | 'CAUTION' | 'RISKY';
+export type SpeedLabel = 'FAST' | 'MED' | 'SLOW';
+
+export interface CurrencyOption {
+  id: string;
+  name: string;
+  category: string;
+  icon_src?: string | null;
+}
 
 export interface OpportunityLeg {
   have_id: string;
@@ -51,6 +61,10 @@ export interface Opportunity {
   fillable_pct: number;
   whole_units_valid: boolean;
   min_budget_div: number;
+  safety_grade?: SafetyGrade;
+  safety_reason?: string;
+  speed_label?: SpeedLabel;
+  est_profit_chaos?: number;
 }
 
 export interface LiveOrderBook {
@@ -105,6 +119,7 @@ export interface BoardHighlights {
   chaos_icon_src?: string | null;
   exalt_icon_src?: string | null;
   div_ex_series?: number[];
+  div_ex_change_pct?: number | null;
   hottest_liquidity: Array<[string, number]>;
   volume_surges?: VolumeSurgeEntry[];
   dumping_watch: Array<[string, number]>;
@@ -115,11 +130,14 @@ export interface BoardResponse {
   source: MarketSource;
   strategy: FlipStrategy;
   budget_div: number | null;
+  budget_currency?: BudgetCurrency;
+  budget_amount?: number | null;
   budget_check: boolean;
   skip_thin_walls?: boolean;
   updated_utc: string;
   highlights: BoardHighlights;
   opportunities: Opportunity[];
+  currency_options?: CurrencyOption[];
   live_books: LiveOrderBook[];
   stale_wanted_legs: StaleWantedLeg[];
   claims: FlipClaim[];

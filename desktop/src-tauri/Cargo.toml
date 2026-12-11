@@ -1,6 +1,6 @@
 [package]
 name = "hideout-warrior-desktop"
-version = "0.6.3"
+version = "0.6.4"
 description = "Hideout Warrior Rust OCR + WarcraftCN React Desktop Overlay (Mode A Thin Client)"
 authors = ["Hideout Warrior"]
 edition = "2021"

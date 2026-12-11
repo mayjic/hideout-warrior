@@ -117,7 +117,7 @@ export function App() {
       const name = res?.identity?.name || 'Trader';
       const ip = res?.identity?.ip ? ` (${res.identity.ip})` : '';
       setServerOk(true);
-      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.3'}`);
+      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.4'}`);
     } catch (err) {
       setServerOk(false);
       setServerMsg(err instanceof Error ? err.message : String(err));
@@ -166,7 +166,7 @@ export function App() {
   const latestReport = logs[0] ?? null;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden text-xs">
+    <div className="flex h-screen w-screen overflow-hidden text-[10px] leading-relaxed">
       {/* Left 8bit Sidebar */}
       <aside className="w-68 shrink-0 border-r-4 border-[#6e552c] bg-[#120e0a] flex flex-col justify-between p-4">
         <div className="space-y-5">

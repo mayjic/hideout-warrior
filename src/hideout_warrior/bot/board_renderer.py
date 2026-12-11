@@ -39,9 +39,20 @@ SIGNAL_COLORS = {
 }
 
 
+_BUNDLED_PIXEL_FONT = (
+    Path(__file__).resolve().parents[1] / "assets" / "fonts" / "PressStart2P-Regular.ttf"
+)
+
+
 def _load_font(
     size: int, bold: bool = False
 ) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    if _BUNDLED_PIXEL_FONT.is_file():
+        try:
+            px_size = max(8, int(round(size * 0.72)))
+            return ImageFont.truetype(str(_BUNDLED_PIXEL_FONT), size=px_size)
+        except OSError:
+            pass
     candidates = (
         ["segoeuib.ttf", "DejaVuSans-Bold.ttf", "arialbd.ttf"]
         if bold
@@ -64,6 +75,12 @@ def _load_font(
 def _load_mono_font(
     size: int, bold: bool = False
 ) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    if _BUNDLED_PIXEL_FONT.is_file():
+        try:
+            px_size = max(8, int(round(size * 0.72)))
+            return ImageFont.truetype(str(_BUNDLED_PIXEL_FONT), size=px_size)
+        except OSError:
+            pass
     candidates = (
         ["consolab.ttf", "DejaVuSansMono-Bold.ttf", "lucon.ttf"]
         if bold
@@ -423,20 +440,21 @@ def _draw_opp_card(
     safe_cap = (
         opp.max_safe_cap_div if opp.max_safe_cap_div > 0 else opp.deployable_cap_div
     )
+    speed_tag = "FAST" if safe_cap >= 100.0 else ("MED" if safe_cap >= 20.0 else "SLOW")
     min_b = float(getattr(opp, "min_budget_div", 0.0))
     min_seg = f"  •  Min {min_b:.0f}D" if min_b > 1.0 else ""
-    mid_txt = f"  •  Cap {safe_cap:.0f}D/h{min_seg}  •  P:{opp.persistence_hits}/{opp.persistence_window}  •  "
+    mid_txt = f"  •  {speed_tag} {safe_cap:.0f}D/h{min_seg}  •  "
     draw.text((mx, line2_y + 1), mid_txt, fill=TEXT_PRIMARY, font=fonts["mono"])
     mx += _text_width(draw, mid_txt, fonts["mono"])
 
-    win_col = (
-        PROFIT_GREEN
-        if opp.trend_winrate_pct >= 75
-        else (WARN_AMBER if opp.trend_winrate_pct >= 55 else DANGER_RED)
-    )
-    win_txt = f"Win {opp.trend_winrate_pct:.0f}%"
-    draw.text((mx, line2_y), win_txt, fill=win_col, font=fonts["mono_bold"])
-    mx += _text_width(draw, win_txt, fonts["mono_bold"])
+    if "Dump" in opp.signals or opp.trend_winrate_pct < 50:
+        safety_tag, safety_col = "RISKY", DANGER_RED
+    elif opp.trend_winrate_pct >= 70 and safe_cap >= 25.0:
+        safety_tag, safety_col = "SAFE", PROFIT_GREEN
+    else:
+        safety_tag, safety_col = "CAUTION", WARN_AMBER
+    draw.text((mx, line2_y), safety_tag, fill=safety_col, font=fonts["mono_bold"])
+    mx += _text_width(draw, safety_tag, fonts["mono_bold"])
 
     # Right-aligned signal pills (collision-guarded)
     shown = [s for s in opp.signals if s != "Persist"][:2] or (

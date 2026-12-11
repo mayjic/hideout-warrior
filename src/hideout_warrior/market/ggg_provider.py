@@ -80,8 +80,10 @@ class GGGCdnProvider:
 
     BASE_URL = "https://web.poecdn.com/api/currency-exchange/poe2"
 
-    def __init__(self, timeout: float = 12.0) -> None:
+    def __init__(self, timeout: float = 12.0, max_cache_hours: int = 48) -> None:
         self.timeout = timeout
+        self._max_cache_hours = max(1, max_cache_hours)
+        self._digest_cache: dict[int, dict[str, Any]] = {}
         self._headers = {
             "User-Agent": (
                 f"HideoutWarrior/{__version__} "
@@ -92,11 +94,29 @@ class GGGCdnProvider:
 
     def fetch_digest_raw(self, hour_ts: int | None = None) -> dict[str, Any]:
         """Fetch raw JSON digest for a specific hourly timestamp (or latest head)."""
+        if hour_ts is not None and hour_ts in self._digest_cache:
+            return self._digest_cache[hour_ts]
+
         url = f"{self.BASE_URL}/{hour_ts}" if hour_ts is not None else self.BASE_URL
         resp = requests.get(url, headers=self._headers, timeout=self.timeout)
+        if resp.status_code == 429:
+            raw_retry = resp.headers.get("Retry-After", "2")
+            try:
+                delay = float(raw_retry)
+            except (TypeError, ValueError):
+                delay = 2.0
+            time.sleep(min(max(delay, 0.5), 15.0))
+            resp = requests.get(url, headers=self._headers, timeout=self.timeout)
         resp.raise_for_status()
         data = resp.json()
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        if hour_ts is not None and data:
+            self._digest_cache[hour_ts] = data
+            while len(self._digest_cache) > self._max_cache_hours:
+                oldest = next(iter(self._digest_cache))
+                self._digest_cache.pop(oldest, None)
+        return data
 
     @staticmethod
     def _ratio_value(ratio_dict: Any, base_id: str, quote_id: str) -> float | None:
@@ -291,6 +311,7 @@ class GGGCdnProvider:
         snapshots: list[MarketSnapshot] = []
         for offset in range(hours - 1, -1, -1):
             ts = latest - offset * 3600
+            already_cached = ts in self._digest_cache
             try:
                 snap = self.fetch_latest_snapshot(
                     league=league, hour_ts=ts, name_map=name_map
@@ -298,5 +319,7 @@ class GGGCdnProvider:
                 if snap.pairs:
                     snapshots.append(snap)
             except requests.RequestException:
-                continue
+                pass
+            if not already_cached and offset > 0:
+                time.sleep(0.15)
         return snapshots
