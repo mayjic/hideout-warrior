@@ -198,11 +198,13 @@ export function OverlayApp() {
   const tierRect = (bbox?: [number, number, number, number] | null) => {
     if (!bbox) return null;
     const [x1, y1, x2, y2] = bbox;
+    const left = Math.min(altLog.left + 6, altLog.left + x1 / dpr - 14);
+    const right = Math.max(altLog.left + altLog.width - 6, altLog.left + x2 / dpr + 14);
     return {
-      left: altLog.left + x1 / dpr - 4,
-      top: altLog.top + y1 / dpr - 3,
-      width: Math.max(40, (x2 - x1) / dpr + 8),
-      height: Math.max(18, (y2 - y1) / dpr + 6),
+      left,
+      top: altLog.top + y1 / dpr - 4,
+      width: Math.max(48, right - left),
+      height: Math.max(20, (y2 - y1) / dpr + 8),
     };
   };
 

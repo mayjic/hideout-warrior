@@ -355,7 +355,7 @@ impl OcrEngine {
                     continue;
                 }
 
-                let pad_x = (bh * 0.35).clamp(2.0, 12.0);
+                let pad_x = (bh * 0.55).clamp(4.0, 18.0);
                 let pad_y = (bh * 0.25).clamp(2.0, 10.0);
                 let ox1 = (((min_x as f32) - pad_x) * sx).round() as i32;
                 let oy1 = (((min_y as f32) - pad_y) * sy).round() as i32;
