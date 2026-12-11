@@ -12,4 +12,10 @@ temp/
 .DS_Store
 .env
 .venv-bot/
+.venv-ocr/
+web/node_modules/
 data/
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/models/*.onnx
