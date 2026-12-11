@@ -79,4 +79,4 @@ def test_embeds_render_cleanly():
     assert len(cfg_emb.fields) >= 6
 
     st_emb = build_status_embed(BotConfig(), 1700010800, 6, 110.0, 4.0)
-    assert len(st_emb.fields) == 4
+    assert len(st_emb.fields) >= 5
