@@ -7,18 +7,18 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import { Badge } from '@/components/ui/8bit/badge';
-import { Button } from '@/components/ui/8bit/button';
-import { Card, CardContent } from '@/components/ui/8bit/card';
-import { Input } from '@/components/ui/8bit/input';
-import { Label } from '@/components/ui/8bit/label';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/8bit/select';
+} from '@/components/ui/select';
 import type { BudgetCurrency, FlipClaim, FlipStrategy, Opportunity } from '../types';
 import { PriceHistoryChart } from './PriceHistoryChart';
 
@@ -127,65 +127,57 @@ export function OpportunityDrawer({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs">
-      <div className="h-full w-full max-w-2xl overflow-y-auto border-l-4 border-[#c8a96e] bg-[#120e0a] p-5 space-y-5 shadow-2xl">
+      <div className="h-full w-full max-w-2xl overflow-y-auto border-l-4 border-[var(--obsidian-rim)] bg-[var(--bg-base)] p-6 space-y-5 shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#4a3922] pb-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--obsidian-rim)] pb-3.5">
           <div>
             <div className="flex flex-wrap items-center gap-3">
-              <h2 className="retro text-xs leading-relaxed text-[#f4d78b]">
+              <h2 className="font-display text-base leading-snug text-[var(--accent-bright)]">
                 {opportunity.path.join(' \u2192 ')}
               </h2>
               {opportunity.has_live_override && (
-                <Badge
-                  font="normal"
-                  className="bg-emerald-800 border-emerald-700 text-emerald-100 text-[10px]"
-                >
-                  <Radio className="h-3 w-3 mr-1" /> {opportunity.live_leg_count} LIVE
+                <Badge variant="success">
+                  <Radio className="h-3 w-3" /> {opportunity.live_leg_count} LIVE
                 </Badge>
               )}
             </div>
-            <p className="text-xs text-[#9c8d77] mt-1.5">
+            <p className="text-xs text-[var(--text-secondary)] mt-1">
               {opportunity.kind.toUpperCase()} &bull; {opportunity.pricing_mode} &bull;{' '}
               Persistence {opportunity.persistence_hits}/{opportunity.persistence_window} (
               {opportunity.spread_trend}) &bull; Winrate {opportunity.trend_winrate_pct.toFixed(0)}%
             </p>
           </div>
-          <Button type="button" font="normal" variant="outline" size="sm" onClick={onClose}>
+          <Button type="button" variant="outline" size="icon" onClick={onClose}>
             <X className="h-4 w-4" />
           </Button>
         </div>
 
         {/* Claim + Strategy + Trade Size Controls */}
-        <Card font="normal" className="mx-1.5">
-          <CardContent font="normal" className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 text-xs">
+        <Card gem="none">
+          <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-5">
             <div className="space-y-1.5">
-              <Label font="normal" htmlFor="drawer-sim-size" className="text-[9px] text-[#9c8d77]">
-                Trade Size ({cMeta.short})
-              </Label>
+              <Label htmlFor="drawer-sim-size">Trade Size ({cMeta.short})</Label>
               <Input
                 id="drawer-sim-size"
-                font="normal"
                 type="number"
                 min="1"
                 step="1"
                 value={simSizeUnits}
                 onChange={(e) => setSimSizeUnits(Math.max(0.1, Number(e.target.value) || 1))}
-                className="w-full font-mono text-[10px]"
+                className="font-mono"
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label font="normal" htmlFor="drawer-strategy" className="text-xs text-[#9c8d77]">
-                Flip Strategy
-              </Label>
+              <Label htmlFor="drawer-strategy">Flip Strategy</Label>
               <Select
                 value={strategy}
                 onValueChange={(v) => onStrategyChange(v as FlipStrategy)}
               >
-                <SelectTrigger id="drawer-strategy" font="normal" className="w-full text-xs">
-                  <SelectValue font="normal" />
+                <SelectTrigger id="drawer-strategy">
+                  <SelectValue />
                 </SelectTrigger>
-                <SelectContent font="normal">
+                <SelectContent>
                   {(Object.keys(STRATEGY_NAMES) as FlipStrategy[]).map((k) => (
                     <SelectItem key={k} value={k}>
                       {STRATEGY_NAMES[k]}
@@ -198,9 +190,7 @@ export function OpportunityDrawer({
             <div className="flex flex-col justify-end">
               <Button
                 type="button"
-                font="normal"
-                size="sm"
-                variant={claim ? 'secondary' : 'default'}
+                variant={claim ? 'secondary' : 'primary'}
                 onClick={() => onToggleClaim(opportunity.opportunity_id)}
                 style={claim ? { color: claimColor } : undefined}
               >
@@ -216,37 +206,39 @@ export function OpportunityDrawer({
         </Card>
 
         {/* Summary KPIs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[10px]">
-          <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[8px] text-[#9c8d77]">ROI %</div>
-            <div className="text-[11px] font-bold text-[#4ade80] font-mono mt-1">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="obsidian-recess p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">ROI %</div>
+            <div className="text-sm font-bold text-[var(--green)] font-mono mt-1">
               +{opportunity.roi_pct.toFixed(1)}%
             </div>
           </div>
-          <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[8px] text-[#9c8d77]">Est. Profit ({simSizeUnits} {cMeta.short})</div>
-            <div className="text-[11px] font-bold text-[#e3c47a] font-mono mt-1">
+          <div className="obsidian-recess p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+              Est. Profit ({simSizeUnits} {cMeta.short})
+            </div>
+            <div className="text-sm font-bold text-[var(--accent-bright)] font-mono mt-1">
               +{budgetCurrency === 'divine' ? estProfitSimUnits.toFixed(2) : estProfitSimUnits.toFixed(1)} {cMeta.short}
             </div>
             {budgetCurrency !== 'divine' && (
-              <div className="text-[8px] text-[#9c8d77] mt-1">
+              <div className="text-[11px] text-[var(--text-muted)] font-mono mt-0.5">
                 (~{estProfitSimDiv.toFixed(2)} Div)
               </div>
             )}
           </div>
-          <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[8px] text-[#9c8d77]">Speed / Vol</div>
-            <div className="text-[11px] font-bold text-[#ebe0cc] font-mono mt-1">
+          <div className="obsidian-recess p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">Speed / Vol</div>
+            <div className="text-sm font-bold text-[var(--text-primary)] font-mono mt-1">
               {opportunity.speed_label || 'MED'} ({opportunity.max_safe_cap_div.toFixed(0)} D/h)
             </div>
           </div>
-          <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[8px] text-[#9c8d77]">Safety</div>
-            <div className="text-[11px] font-bold text-[#ebe0cc] font-mono mt-1">
+          <div className="obsidian-recess p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">Safety</div>
+            <div className="text-sm font-bold text-[var(--text-primary)] font-mono mt-1">
               {opportunity.safety_grade || 'CAUTION'}
             </div>
             {opportunity.safety_reason && (
-              <div className="text-[8px] text-[#9c8d77] mt-1 leading-relaxed">
+              <div className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
                 {opportunity.safety_reason}
               </div>
             )}
@@ -254,7 +246,7 @@ export function OpportunityDrawer({
         </div>
 
         {anySubUnit && (
-          <div className="flex items-start gap-2 rounded border-2 border-[#fbbf24]/70 bg-[#2a1d0c] p-3 text-[9px] leading-relaxed text-[#fde68a]">
+          <div className="flex items-start gap-2.5 rounded-[7px] border border-amber-500/50 bg-amber-950/35 p-3 text-xs leading-relaxed text-amber-200">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
             <span>
               At <strong>{simSizeUnits} {cMeta.short}</strong>, at least one step drops below <strong>1 whole unit</strong>.
@@ -265,44 +257,39 @@ export function OpportunityDrawer({
 
         {/* Step-by-Step Route Legs */}
         <div className="space-y-2.5">
-          <h3 className="retro text-[11px] text-[#e3c47a]">
+          <h3 className="font-display text-sm text-[var(--silver-bright)]">
             Route Execution Steps
           </h3>
           {simLegs.map((leg) => (
             <div
               key={`${leg.step}-${leg.have_id}-${leg.want_id}`}
-              className={`rounded border-2 p-3 text-xs space-y-1.5 ${
+              className={`rounded-[7px] border p-3.5 text-xs space-y-1.5 ${
                 leg.source === 'LIVE'
-                  ? 'border-[#4ade80]/50 bg-[#0e1a14]'
-                  : 'border-[#4a3922] bg-[#1b150f]'
+                  ? 'border-[var(--green-border)] bg-emerald-950/25'
+                  : 'border-[var(--obsidian-rim)] bg-[var(--obsidian-mid)]'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-semibold text-[#ebe0cc]">
-                  <span className="text-[#e3c47a]">Step {leg.step}:</span>
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                  <span className="text-[var(--accent-bright)]">Step {leg.step}:</span>
                   <span>{leg.have_name}</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-[#9c8d77]" />
+                  <ArrowRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <span>{leg.want_name}</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div>
                   {leg.source === 'LIVE' ? (
-                    <Badge
-                      font="normal"
-                      className="bg-emerald-800 border-emerald-700 text-emerald-100 text-[10px]"
-                    >
+                    <Badge variant="success">
                       LIVE ({leg.live_submitted_by || 'OCR'} &bull; {leg.live_age_seconds ?? 0}s ago)
                     </Badge>
                   ) : (
-                    <Badge font="normal" variant="outline" className="text-[10px]">
-                      HOURLY EST
-                    </Badge>
+                    <Badge variant="outline">HOURLY EST</Badge>
                   )}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[9px] text-[#c7b89e] leading-relaxed">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[var(--text-secondary)]">
                 <span>
-                  Put <strong className="text-[#ebe0cc]">{leg.haveQty.toFixed(2)} {leg.have_name}</strong> in I HAVE &rarr; Get{' '}
-                  <strong className="text-[#4ade80]">{leg.wantQty.toFixed(2)} {leg.want_name}</strong> in I WANT
+                  Put <strong className="text-[var(--text-primary)]">{leg.haveQty.toFixed(2)} {leg.have_name}</strong> in I HAVE &rarr; Get{' '}
+                  <strong className="text-[var(--green)]">{leg.wantQty.toFixed(2)} {leg.want_name}</strong> in I WANT
                 </span>
                 <span>
                   Rate: {leg.effective_ratio.toPrecision(4)} &bull; Fill: {leg.fillable_pct.toFixed(0)}%

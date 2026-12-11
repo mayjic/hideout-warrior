@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Badge } from '@/components/ui/8bit/badge';
-import { Card, CardContent } from '@/components/ui/8bit/card';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent } from '@/components/ui/card';
+import { useObsidianTheme } from './lib/theme';
 import type { CalibrationStatePayload, OverlayPayload, ScreenRect } from './types';
 
 const TARGET_META: Record<string, { label: string; color: string }> = {
-  alt_box: { label: 'ALT MARKET RATIO BOX', color: '#e3c47a' },
-  want_box: { label: 'I WANT CURRENCY BOX', color: '#4ade80' },
-  have_box: { label: 'I HAVE CURRENCY BOX', color: '#38bdf8' },
+  alt_box: { label: 'ALT MARKET RATIO BOX', color: '#f5d88c' },
+  want_box: { label: 'I WANT CURRENCY BOX', color: '#34d399' },
+  have_box: { label: 'I HAVE CURRENCY BOX', color: '#60a5fa' },
 };
 
 function toLogical(rect: ScreenRect, vb: ScreenRect, dpr: number) {
@@ -22,12 +23,15 @@ function toLogical(rect: ScreenRect, vb: ScreenRect, dpr: number) {
 }
 
 export function OverlayApp() {
+  useObsidianTheme();
+
   const [data, setData] = useState<OverlayPayload | null>(null);
   const [calState, setCalState] = useState<CalibrationStatePayload | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragEnd, setDragEnd] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
+    document.body.classList.add('overlay-body');
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
 
@@ -64,14 +68,14 @@ export function OverlayApp() {
     const meta = TARGET_META[calState.target] ?? TARGET_META.alt_box;
     return (
       <div className="fixed inset-0 pointer-events-none select-none flex items-start justify-center pt-10">
-        <Card font="normal" className="bg-[#14100c]/95 shadow-2xl border-2 border-[#e3c47a]">
-          <CardContent font="normal" className="px-6 py-4 text-center space-y-2">
-            <div className="retro text-xs" style={{ color: meta.color }}>
+        <Card hud gem="alt">
+          <CardContent className="px-7 py-5 text-center space-y-2">
+            <div className="font-display text-xs tracking-wider" style={{ color: meta.color }}>
               CALIBRATING {meta.label}
             </div>
-            <div className="text-sm font-mono text-[#ebe0cc]">
-              Switch to PoE 2 &amp; hold <strong className="text-[#f4d78b]">Alt</strong> on Market Ratio...{' '}
-              <span className="retro text-base text-[#4ade80]">{calState.remaining_sec}s</span>
+            <div className="text-sm font-mono text-[var(--text-primary)]">
+              Switch to PoE 2 &amp; hold <strong className="text-[var(--accent-bright)]">Alt</strong> on Market Ratio...{' '}
+              <span className="font-bold text-base text-[var(--green)]">{calState.remaining_sec}s</span>
             </div>
           </CardContent>
         </Card>
@@ -106,9 +110,7 @@ export function OverlayApp() {
       const lh = Math.abs(endPt.y - dragStart.y);
       setDragStart(null);
       setDragEnd(null);
-      if (lw < 12 || lh < 12) {
-        return;
-      }
+      if (lw < 12 || lh < 12) return;
       const rect: ScreenRect = {
         x: Math.round(vb.x + lx * dpr),
         y: Math.round(vb.y + ly * dpr),
@@ -149,12 +151,12 @@ export function OverlayApp() {
         <div className="absolute inset-0 bg-black/45 pointer-events-none" />
 
         <div className="absolute top-6 left-1/2 -translate-x-1/2 pointer-events-none">
-          <Card font="normal" className="bg-[#14100c]/95 border-2 border-[#e3c47a] shadow-2xl">
-            <CardContent font="normal" className="px-5 py-2.5 text-center space-y-1">
-              <div className="retro text-[11px]" style={{ color: meta.color }}>
-                SCREEN FROZEN — DRAG {meta.label}
+          <Card hud gem="alt">
+            <CardContent className="px-6 py-3.5 text-center space-y-1">
+              <div className="font-display text-xs tracking-wider" style={{ color: meta.color }}>
+                SCREEN FROZEN &mdash; DRAG {meta.label}
               </div>
-              <div className="text-[11px] font-mono text-[#c7b89e]">
+              <div className="text-xs font-mono text-[var(--text-secondary)]">
                 Click &amp; drag box &bull; ESC or Right-Click to cancel
               </div>
             </CardContent>
@@ -172,11 +174,7 @@ export function OverlayApp() {
             }}
             className="absolute border-2 bg-white/10 pointer-events-none"
           >
-            <Badge
-              font="normal"
-              variant="secondary"
-              className="absolute -top-6 left-0 font-mono text-[10px] px-1.5 py-0.5"
-            >
+            <Badge variant="secondary" className="absolute -top-7 left-0 font-mono">
               {Math.round(selBox.width * dpr)} &times; {Math.round(selBox.height * dpr)} px
             </Badge>
           </div>
@@ -217,9 +215,9 @@ export function OverlayApp() {
       {data.show_boxes && (
         <>
           {[
-            { r: altLog, label: 'ALT BOX', border: '#e3c47a' },
-            { r: wantLog, label: 'I WANT', border: '#4ade80' },
-            { r: haveLog, label: 'I HAVE', border: '#38bdf8' },
+            { r: altLog, label: 'ALT BOX', border: '#f5d88c' },
+            { r: wantLog, label: 'I WANT', border: '#34d399' },
+            { r: haveLog, label: 'I HAVE', border: '#60a5fa' },
           ].map(({ r, label, border }) => (
             <div
               key={label}
@@ -230,50 +228,40 @@ export function OverlayApp() {
                 height: r.height,
                 borderColor: border,
               }}
-              className="absolute border-2 border-dashed bg-black/15 p-1"
+              className="absolute rounded-[6px] border-2 border-dashed bg-black/15 p-1.5"
             >
-              <Badge font="normal" variant="secondary" className="text-[10px] px-1.5 py-0.5">
-                {label}
-              </Badge>
+              <Badge variant="secondary">{label}</Badge>
             </div>
           ))}
         </>
       )}
 
-      {/* Official 8bitcn On-Tooltip Annotations */}
+      {/* Obsidian On-Tooltip Annotations */}
       {plan && (
         <>
           {/* Top Arbitrage Banner */}
           <div
             style={{
-              left: Math.max(14, altLog.left + altLog.width / 2 - 245),
-              top: Math.max(10, altLog.top - 78),
-              width: 490,
+              left: Math.max(14, altLog.left + altLog.width / 2 - 250),
+              top: Math.max(10, altLog.top - 84),
+              width: 500,
             }}
-            className="absolute px-2"
+            className="absolute"
           >
-            <Card font="normal" className="bg-[#14100c]/95 shadow-2xl">
-              <CardContent font="normal" className="px-4 py-2 text-center space-y-1">
+            <Card hud gem="alt">
+              <CardContent className="px-5 py-3 text-center space-y-1">
                 <div className="flex items-center justify-center gap-3">
-                  <span className="retro text-[10px] text-[#f4d78b]">
+                  <span className="font-display text-xs tracking-wider text-[var(--accent-bright)]">
                     {plan.strategy_label.toUpperCase()}
                   </span>
-                  <Badge
-                    font="normal"
-                    variant={plan.verdict === 'AVOID' ? 'destructive' : 'default'}
-                    className={
-                      plan.verdict === 'AVOID'
-                        ? 'text-[10px]'
-                        : 'bg-emerald-700 border-emerald-700 text-emerald-50 text-[10px]'
-                    }
-                  >
+                  <Badge variant={plan.verdict === 'AVOID' ? 'destructive' : 'success'}>
                     {plan.verdict}
                   </Badge>
                 </div>
-                <div className="text-xs font-mono text-[#ebe0cc]">
+                <div className="text-xs font-mono text-[var(--text-primary)]">
                   Buy ~{plan.recommended_buy_price} &rarr; Sell ~{plan.recommended_sell_price}{' '}
                   {plan.quote_name} |{' '}
-                  <strong className={plan.roi_pct > 0 ? 'text-[#4ade80]' : 'text-[#f87171]'}>
+                  <strong className={plan.roi_pct > 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'}>
                     +{plan.roi_pct.toFixed(1)}% ROI
                   </strong>
                 </div>
@@ -286,30 +274,25 @@ export function OverlayApp() {
             <>
               <div
                 style={buyHighlight}
-                className="absolute border-2 border-[#4ade80] bg-[#4ade80]/15 shadow-[0_0_12px_rgba(74,222,128,0.45)]"
+                className="absolute rounded-[5px] border-2 border-[#34d399] bg-[#34d399]/15 shadow-[0_0_12px_rgba(52,211,153,0.45)]"
               />
               <div
                 style={{
-                  left: Math.max(10, altLog.left - 262),
+                  left: Math.max(10, altLog.left - 266),
                   top: buyHighlight.top - 10,
-                  width: 248,
+                  width: 252,
                 }}
-                className="absolute px-2"
+                className="absolute"
               >
-                <Card font="normal" className="bg-[#14100c]/95 shadow-xl">
-                  <CardContent font="normal" className="px-3 py-2 text-[10px] leading-relaxed space-y-1">
-                    <div className="flex items-center gap-2.5">
-                      <Badge
-                        font="normal"
-                        className="bg-emerald-700 border-emerald-700 text-emerald-50 text-[10px]"
-                      >
-                        BUY
-                      </Badge>
-                      <span className="font-bold text-[#4ade80] truncate">
+                <Card hud gem="none">
+                  <CardContent className="px-4 py-2.5 text-xs space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Badge variant="success">BUY</Badge>
+                      <span className="font-semibold text-[var(--green)] truncate">
                         {plan.item_name}
                       </span>
                     </div>
-                    <div className="font-mono text-[#ebe0cc]">
+                    <div className="font-mono text-[var(--text-primary)]">
                       Target: {plan.recommended_buy_price} {plan.quote_name}
                     </div>
                   </CardContent>
@@ -323,24 +306,20 @@ export function OverlayApp() {
             <>
               <div
                 style={sellHighlight}
-                className="absolute border-2 border-[#e3c47a] bg-[#e3c47a]/15 shadow-[0_0_12px_rgba(227,196,122,0.45)]"
+                className="absolute rounded-[5px] border-2 border-[var(--accent)] bg-[var(--accent-dim)] shadow-[0_0_12px_var(--accent-glow)]"
               />
               <div
                 style={{
-                  left: Math.max(10, altLog.left - 262),
+                  left: Math.max(10, altLog.left - 266),
                   top: sellHighlight.top - 10,
-                  width: 248,
+                  width: 252,
                 }}
-                className="absolute px-2"
+                className="absolute"
               >
-                <Card font="normal" className="bg-[#14100c]/95 shadow-xl">
-                  <CardContent font="normal" className="px-3 py-2 text-[10px] leading-relaxed space-y-1">
-                    <div className="flex items-center gap-2.5">
-                      <Badge font="normal" variant="secondary" className="text-[10px] text-[#f4d78b]">
-                        SELL TARGET
-                      </Badge>
-                    </div>
-                    <div className="font-mono text-[#ebe0cc]">
+                <Card hud gem="none">
+                  <CardContent className="px-4 py-2.5 text-xs space-y-1">
+                    <Badge variant="accent">SELL TARGET</Badge>
+                    <div className="font-mono text-[var(--text-primary)]">
                       List: {plan.recommended_sell_price} {plan.quote_name}
                     </div>
                   </CardContent>
@@ -349,36 +328,36 @@ export function OverlayApp() {
             </>
           )}
 
-          {/* Right Official 8bitcn Profit Pathway Card */}
+          {/* Right Obsidian Profit Pathway Card */}
           <div
             style={{
               left: altLog.left + altLog.width + 14,
               top: altLog.top + altLog.height * 0.42,
-              width: 372,
+              width: 380,
             }}
-            className="absolute px-2"
+            className="absolute"
           >
-            <Card font="normal" className="bg-[#14100c]/95 shadow-2xl">
-              <CardContent font="normal" className="p-3.5 text-[10px] leading-relaxed space-y-2">
-                <div className="flex items-center justify-between border-b-2 border-[#6e552c] pb-1.5">
-                  <span className="retro text-[10px] text-[#f4d78b]">
+            <Card hud gem="alt">
+              <CardContent className="px-5 py-4 text-xs space-y-2">
+                <div className="flex items-center justify-between border-b border-[var(--obsidian-rim)] pb-2">
+                  <span className="font-display text-xs tracking-wider text-[var(--accent-bright)]">
                     PROFIT PATHWAY
                   </span>
-                  <Badge font="normal" variant="secondary" className="font-mono text-[10px]">
+                  <Badge variant="secondary" className="font-mono">
                     {plan.whole_units}u CYCLE
                   </Badge>
                 </div>
-                <div className="text-[#ebe0cc] leading-snug">
-                  <strong className="text-[#4ade80]">1.</strong> {plan.step1_text}
+                <div className="text-[var(--text-primary)] leading-snug">
+                  <strong className="text-[var(--green)]">1.</strong> {plan.step1_text}
                 </div>
-                <div className="text-[#ebe0cc] leading-snug">
-                  <strong className="text-[#e3c47a]">2.</strong> {plan.step2_text}
+                <div className="text-[var(--text-primary)] leading-snug">
+                  <strong className="text-[var(--accent-bright)]">2.</strong> {plan.step2_text}
                 </div>
-                <div className="font-mono text-[#4ade80] font-bold pt-0.5">
+                <div className="font-mono text-[var(--green)] font-bold pt-0.5">
                   NET: +{plan.budget_profit_divine.toFixed(2)} Div (+{plan.budget_profit_exalt.toFixed(0)} Ex)
                 </div>
                 {plan.alt_hop_text && (
-                  <div className="text-[#38bdf8] border-t border-[#4a3922] pt-1.5 leading-snug">
+                  <div className="text-sky-300 border-t border-[var(--obsidian-rim)] pt-2 leading-snug">
                     {plan.alt_hop_text}
                   </div>
                 )}

@@ -14,21 +14,22 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { Avatar, AvatarFallback } from '@/components/ui/8bit/avatar';
-import { Badge } from '@/components/ui/8bit/badge';
-import { Button } from '@/components/ui/8bit/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/8bit/card';
-import { Checkbox } from '@/components/ui/8bit/checkbox';
-import { Input } from '@/components/ui/8bit/input';
-import { Label } from '@/components/ui/8bit/label';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/8bit/select';
-import { Spinner } from '@/components/ui/8bit/spinner';
+} from '@/components/ui/select';
+import { Spinner } from '@/components/ui/spinner';
+import { useObsidianTheme } from './lib/theme';
+import brandIcon from './assets/icon.jpg';
 import type { DesktopConfig, RuntimeStatus, ScanReport } from './types';
 
 type NavTab = 'ocr' | 'market' | 'calibration' | 'debug';
@@ -58,6 +59,7 @@ const DEFAULT_CFG: DesktopConfig = {
 };
 
 export function App() {
+  const [theme, setTheme] = useObsidianTheme();
   const [tab, setTab] = useState<NavTab>('ocr');
   const [cfg, setCfg] = useState<DesktopConfig>(DEFAULT_CFG);
   const [status, setStatus] = useState<RuntimeStatus>({
@@ -117,7 +119,7 @@ export function App() {
       const name = res?.identity?.name || 'Trader';
       const ip = res?.identity?.ip ? ` (${res.identity.ip})` : '';
       setServerOk(true);
-      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.4'}`);
+      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.5'}`);
     } catch (err) {
       setServerOk(false);
       setServerMsg(err instanceof Error ? err.message : String(err));
@@ -162,60 +164,90 @@ export function App() {
     }
   };
 
-  const compactUrl = `${cfg.server_url.trim().replace(/\/+$/, '')}/?compact=1`;
+  const compactUrl = `${cfg.server_url.trim().replace(/\/+$/, '')}/?compact=1&theme=${theme}`;
   const latestReport = logs[0] ?? null;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden text-[10px] leading-relaxed">
-      {/* Left 8bit Sidebar */}
-      <aside className="w-68 shrink-0 border-r-4 border-[#6e552c] bg-[#120e0a] flex flex-col justify-between p-4">
-        <div className="space-y-5">
-          <Card font="normal" className="mx-1.5">
-            <CardContent font="normal" className="p-3.5 space-y-3">
+    <div className="flex h-screen w-screen overflow-hidden text-[var(--text-primary)]">
+      {/* Left Obsidian Sidebar */}
+      <aside className="w-72 shrink-0 border-r-[3px] border-[var(--obsidian-rim)] bg-[rgba(10,11,15,0.96)] flex flex-col justify-between p-4">
+        <div className="space-y-4 overflow-y-auto pr-0.5">
+          {/* Brand + Engine Status */}
+          <Card gem="alt">
+            <CardContent className="p-4 space-y-3">
               <div className="flex items-center gap-3">
-                <Avatar font="normal" className="size-9 shrink-0">
-                  <AvatarFallback className="bg-[#332512] text-[#f4d78b] text-xs font-bold">
-                    HW
-                  </AvatarFallback>
-                </Avatar>
+                <div
+                  title="Hideout Warrior"
+                  className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] border-[1.5px] border-[var(--obsidian-edge)] bg-[#090a0e] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                >
+                  <img
+                    src={brandIcon}
+                    alt="Hideout Warrior"
+                    className="h-9 w-9 object-contain grayscale brightness-125 contrast-125 mix-blend-lighten"
+                  />
+                </div>
                 <div className="min-w-0">
-                  <h1 className="retro text-[10px] leading-snug text-[#f4d78b]">
+                  <h1 className="font-display text-sm font-semibold tracking-wider text-[var(--silver-bright)] truncate">
                     HIDEOUT WARRIOR
                   </h1>
-                  <p className="text-[11px] text-[#9c8d77] mt-1">
-                    Rust ONNX + Python
-                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">Rust ONNX + Python</p>
                 </div>
               </div>
-              <div>
-                <Badge
-                  font="normal"
-                  variant={status.models_ready ? 'default' : 'destructive'}
-                  className={
-                    status.models_ready
-                      ? 'bg-emerald-800 border-emerald-700 text-emerald-100 text-[10px]'
-                      : 'text-[10px]'
-                  }
-                >
-                  {status.models_ready ? 'ONNX Engine Ready' : 'ONNX Missing'}
-                </Badge>
-              </div>
+              <Badge variant={status.models_ready ? 'success' : 'destructive'}>
+                {status.models_ready ? 'ONNX Engine Ready' : 'ONNX Missing'}
+              </Badge>
             </CardContent>
           </Card>
 
-          <nav className="space-y-3 px-1.5">
-            {([
-              ['ocr', 'OCR & Overlay', Activity],
-              ['market', 'Market Desk', Server],
-              ['calibration', 'Calibration', Crosshair],
-              ['debug', 'Debug Log', Terminal],
-            ] as const).map(([key, label, Icon]) => (
+          {/* Compact Theme Switcher */}
+          <div
+            role="group"
+            aria-label="Theme switcher"
+            className="obsidian-recess grid grid-cols-2 gap-1 p-1"
+          >
+            <button
+              type="button"
+              onClick={() => setTheme('gold')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] border py-1.5 text-xs font-semibold cursor-pointer transition-all ${
+                theme === 'gold'
+                  ? 'border-[var(--accent-dim)] bg-[var(--obsidian-hover)] text-[var(--silver-bright)]'
+                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <span className="h-2 w-2 rounded-full bg-[#f5d88c]" />
+              Gold
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('arcane')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] border py-1.5 text-xs font-semibold cursor-pointer transition-all ${
+                theme === 'arcane'
+                  ? 'border-[var(--accent-dim)] bg-[var(--obsidian-hover)] text-[var(--silver-bright)]'
+                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ background: 'linear-gradient(135deg, #60a5fa, #c084fc)' }}
+              />
+              Arcane
+            </button>
+          </div>
+
+          {/* Navigation */}
+          <nav className="space-y-2">
+            {(
+              [
+                ['ocr', 'OCR & Overlay', Activity],
+                ['market', 'Market Desk', Server],
+                ['calibration', 'Calibration', Crosshair],
+                ['debug', 'Debug Log', Terminal],
+              ] as const
+            ).map(([key, label, Icon]) => (
               <Button
                 key={key}
                 type="button"
-                font="normal"
-                size="sm"
-                variant={tab === key ? 'default' : 'secondary'}
+                variant={tab === key ? 'primary' : 'secondary'}
                 onClick={() => setTab(key)}
                 className="w-full justify-start gap-2.5"
               >
@@ -226,28 +258,28 @@ export function App() {
           </nav>
 
           {/* Hotkeys Legend */}
-          <Card font="normal" className="mx-1.5">
-            <CardHeader font="retro" className="pb-1 pt-3 px-3.5">
-              <CardTitle font="retro" className="text-[10px] text-[#e3c47a] flex items-center gap-1.5">
+          <Card gem="none">
+            <CardHeader className="px-4 pt-3.5 pb-2">
+              <CardTitle className="text-xs text-[var(--accent-bright)] flex items-center gap-1.5">
                 <Keyboard className="h-3.5 w-3.5 shrink-0" /> Hotkeys
               </CardTitle>
             </CardHeader>
-            <CardContent font="normal" className="px-3.5 pb-3 pt-1 space-y-2 text-[11px] text-[#c7b89e]">
+            <CardContent className="px-4 py-3 space-y-2 text-xs text-[var(--text-secondary)]">
               <div className="flex justify-between items-center">
                 <span>Toggle Overlay</span>
-                <Badge font="normal" variant="outline" className="font-mono text-[10px]">
+                <Badge variant="outline" className="font-mono">
                   F9
                 </Badge>
               </div>
               <div className="flex justify-between items-center">
                 <span>Show/Hide Boxes</span>
-                <Badge font="normal" variant="outline" className="font-mono text-[10px]">
+                <Badge variant="outline" className="font-mono">
                   F10
                 </Badge>
               </div>
               <div className="flex justify-between items-center">
                 <span>Test Single Scan</span>
-                <Badge font="normal" variant="outline" className="font-mono text-[10px]">
+                <Badge variant="outline" className="font-mono">
                   F8
                 </Badge>
               </div>
@@ -256,11 +288,10 @@ export function App() {
         </div>
 
         {/* Bottom Primary Overlay Controls */}
-        <div className="space-y-3 pt-4 border-t-2 border-[#4a3922] px-1.5">
+        <div className="space-y-2.5 pt-4 border-t border-[var(--obsidian-rim)]">
           <Button
             type="button"
-            font="normal"
-            variant={status.running ? 'destructive' : 'default'}
+            variant={status.running ? 'destructive' : 'primary'}
             onClick={() => void toggleRunning()}
             className="w-full"
           >
@@ -275,30 +306,26 @@ export function App() {
             )}
           </Button>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5">
             <Button
               type="button"
-              font="normal"
               size="sm"
-              variant="outline"
+              variant="default"
               onClick={() => void toggleBoxes()}
+              className="h-8"
             >
               {status.show_boxes ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               Boxes
             </Button>
             <Button
               type="button"
-              font="normal"
               size="sm"
-              variant="outline"
+              variant="default"
               disabled={scanningNow}
               onClick={() => void runTestScan()}
+              className="h-8"
             >
-              {scanningNow ? (
-                <Spinner variant="diamond" className="size-3.5" />
-              ) : (
-                <Wrench className="h-3.5 w-3.5" />
-              )}
+              {scanningNow ? <Spinner className="h-3.5 w-3.5" /> : <Wrench className="h-3.5 w-3.5" />}
               Scan
             </Button>
           </div>
@@ -306,59 +333,38 @@ export function App() {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto p-6 space-y-6">
+      <main className="flex-1 overflow-y-auto p-6 space-y-5">
         {tab === 'ocr' && (
-          <div className="space-y-6 max-w-4xl">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-1.5">
-              <h2 className="retro text-xs text-[#f4d78b]">
-                Desktop OCR &amp; Overlay Engine (Mode A)
+          <div className="space-y-5 max-w-4xl">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-base text-[var(--accent-bright)]">
+                Desktop OCR &amp; Overlay Engine
               </h2>
-              {saveToast && (
-                <Badge
-                  font="normal"
-                  className="bg-emerald-800 border-emerald-700 text-emerald-100 text-[11px]"
-                >
-                  {saveToast}
-                </Badge>
-              )}
+              {saveToast && <Badge variant="success">{saveToast}</Badge>}
             </div>
 
             {status.models_error && (
-              <div className="mx-1.5 rounded border-2 border-[#f87171]/60 bg-[#2a1010] p-3 text-[#f87171]">
+              <div className="rounded-[8px] border border-[var(--red-border)] bg-red-950/40 p-3.5 text-xs text-[var(--red)]">
                 <strong>ONNX Model Error:</strong> {status.models_error}
               </div>
             )}
 
             {/* Python Server Connection */}
-            <Card font="normal" className="mx-1.5">
-              <CardHeader font="retro" className="flex flex-row items-center justify-between gap-3 flex-wrap pb-2">
-                <CardTitle font="retro" className="text-[11px] text-[#e3c47a]">
-                  Python Engine Server
-                </CardTitle>
-                <Badge
-                  font="normal"
-                  variant={serverOk ? 'default' : 'destructive'}
-                  className={
-                    serverOk
-                      ? 'bg-emerald-800 border-emerald-700 text-emerald-100 text-[11px]'
-                      : 'text-[11px]'
-                  }
-                >
-                  {serverMsg}
-                </Badge>
+            <Card>
+              <CardHeader className="flex-row items-center justify-between gap-3 flex-wrap space-y-0">
+                <CardTitle>Python Engine Server</CardTitle>
+                <Badge variant={serverOk ? 'success' : 'destructive'}>{serverMsg}</Badge>
               </CardHeader>
-              <CardContent font="normal" className="flex flex-wrap items-center gap-3 pt-1">
+              <CardContent className="flex flex-wrap items-center gap-3">
                 <Input
-                  font="normal"
                   value={cfg.server_url}
                   onChange={(e) => setCfg({ ...cfg, server_url: e.target.value })}
                   placeholder="http://127.0.0.1:8080"
-                  className="flex-1 min-w-56 font-mono text-xs"
+                  className="flex-1 min-w-56 font-mono"
                 />
                 <Button
                   type="button"
-                  font="normal"
-                  size="sm"
+                  variant="primary"
                   onClick={() => {
                     void handleSave(cfg);
                     void handlePing(cfg.server_url);
@@ -370,12 +376,10 @@ export function App() {
             </Card>
 
             {/* Strategy & Budget */}
-            <Card font="normal" className="mx-1.5">
-              <CardContent font="normal" className="p-5 grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div className="space-y-2">
-                  <Label font="normal" htmlFor="desk-strategy" className="text-xs text-[#9c8d77]">
-                    Flip Strategy
-                  </Label>
+            <Card gem="alt">
+              <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-1.5">
+                  <Label htmlFor="desk-strategy">Flip Strategy</Label>
                   <Select
                     value={cfg.strategy}
                     onValueChange={(v) =>
@@ -385,10 +389,10 @@ export function App() {
                       })
                     }
                   >
-                    <SelectTrigger id="desk-strategy" font="normal" className="w-full text-xs">
-                      <SelectValue font="normal" />
+                    <SelectTrigger id="desk-strategy">
+                      <SelectValue />
                     </SelectTrigger>
-                    <SelectContent font="normal">
+                    <SelectContent>
                       {(Object.keys(STRATEGY_LABELS) as DesktopConfig['strategy'][]).map((k) => (
                         <SelectItem key={k} value={k}>
                           {STRATEGY_LABELS[k]}
@@ -398,13 +402,10 @@ export function App() {
                   </Select>
                 </div>
 
-                <div className="space-y-2">
-                  <Label font="normal" htmlFor="desk-budget" className="text-xs text-[#9c8d77]">
-                    Budget (Divine Orbs)
-                  </Label>
+                <div className="space-y-1.5">
+                  <Label htmlFor="desk-budget">Budget (Divine Orbs)</Label>
                   <Input
                     id="desk-budget"
-                    font="normal"
                     type="number"
                     min="1"
                     step="5"
@@ -415,17 +416,14 @@ export function App() {
                         budget_div: Math.max(1, Number(e.target.value) || 50),
                       })
                     }
-                    className="w-full font-mono text-xs"
+                    className="font-mono"
                   />
                 </div>
 
-                <div className="space-y-2">
-                  <Label font="normal" htmlFor="desk-interval" className="text-xs text-[#9c8d77]">
-                    Scan Interval (ms)
-                  </Label>
+                <div className="space-y-1.5">
+                  <Label htmlFor="desk-interval">Scan Interval (ms)</Label>
                   <Input
                     id="desk-interval"
-                    font="normal"
                     type="number"
                     min="150"
                     max="5000"
@@ -437,40 +435,36 @@ export function App() {
                         scan_interval_ms: Math.max(150, Number(e.target.value) || 450),
                       })
                     }
-                    className="w-full font-mono text-xs"
+                    className="font-mono"
                   />
                 </div>
 
-                <div className="space-y-2">
-                  <Label font="normal" htmlFor="desk-models" className="text-xs text-[#9c8d77]">
-                    ONNX Models Folder (optional override)
-                  </Label>
+                <div className="space-y-1.5">
+                  <Label htmlFor="desk-models">ONNX Models Folder (optional)</Label>
                   <Input
                     id="desk-models"
-                    font="normal"
                     value={cfg.models_dir}
                     onChange={(e) => setCfg({ ...cfg, models_dir: e.target.value })}
                     onBlur={() => void handleSave(cfg)}
                     placeholder={status.models_dir || 'Auto-detected'}
-                    className="w-full font-mono text-xs"
+                    className="font-mono"
                   />
                 </div>
               </CardContent>
             </Card>
 
             {/* QoL Toggles */}
-            <Card font="normal" className="mx-1.5">
-              <CardContent font="normal" className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Card gem="none">
+              <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="flex items-center gap-3">
                   <Checkbox
                     id="dchk-thin"
-                    font="normal"
                     checked={cfg.auto_skip_thin_walls}
                     onCheckedChange={(v) =>
                       void handleSave({ ...cfg, auto_skip_thin_walls: v === true })
                     }
                   />
-                  <Label htmlFor="dchk-thin" font="normal" className="text-xs cursor-pointer">
+                  <Label htmlFor="dchk-thin" className="cursor-pointer normal-case text-xs">
                     Auto-skip thin dust walls
                   </Label>
                 </div>
@@ -478,13 +472,12 @@ export function App() {
                 <div className="flex items-center gap-3">
                   <Checkbox
                     id="dchk-keep"
-                    font="normal"
                     checked={cfg.keep_ocr_running}
                     onCheckedChange={(v) =>
                       void handleSave({ ...cfg, keep_ocr_running: v === true })
                     }
                   />
-                  <Label htmlFor="dchk-keep" font="normal" className="text-xs cursor-pointer">
+                  <Label htmlFor="dchk-keep" className="cursor-pointer normal-case text-xs">
                     Keep OCR running (no Alt hold)
                   </Label>
                 </div>
@@ -492,7 +485,6 @@ export function App() {
                 <div className="flex items-center gap-3">
                   <Checkbox
                     id="dchk-push"
-                    font="normal"
                     checked={cfg.push_live_enabled}
                     onCheckedChange={(v) =>
                       void handleSave({ ...cfg, push_live_enabled: v === true })
@@ -500,23 +492,21 @@ export function App() {
                   />
                   <Label
                     htmlFor="dchk-push"
-                    font="normal"
-                    className="inline-flex items-center gap-1.5 text-xs cursor-pointer"
+                    className="inline-flex items-center gap-1.5 cursor-pointer normal-case text-xs"
                   >
-                    <Radio className="h-3.5 w-3.5 text-[#4ade80]" /> Push live OCR to Team Desk
+                    <Radio className="h-3.5 w-3.5 text-[var(--green)]" /> Push live OCR to Team Desk
                   </Label>
                 </div>
 
                 <div className="flex items-center gap-3">
                   <Checkbox
                     id="dchk-tray"
-                    font="normal"
                     checked={cfg.minimize_to_tray}
                     onCheckedChange={(v) =>
                       void handleSave({ ...cfg, minimize_to_tray: v === true })
                     }
                   />
-                  <Label htmlFor="dchk-tray" font="normal" className="text-xs cursor-pointer">
+                  <Label htmlFor="dchk-tray" className="cursor-pointer normal-case text-xs">
                     Minimize to System Tray on close
                   </Label>
                 </div>
@@ -525,32 +515,30 @@ export function App() {
 
             {/* Latest Live Result Summary */}
             {latestReport && (
-              <Card font="normal" className="mx-1.5">
-                <CardHeader font="retro" className="flex flex-row items-center justify-between pb-2">
-                  <CardTitle font="retro" className="text-[11px] text-[#e3c47a]">
-                    Latest OCR Result
-                  </CardTitle>
-                  <Badge font="normal" variant="secondary" className="font-mono text-[11px]">
-                    {latestReport.status} • {latestReport.ocr_ms.toFixed(1)} ms
+              <Card>
+                <CardHeader className="flex-row items-center justify-between space-y-0">
+                  <CardTitle>Latest OCR Result</CardTitle>
+                  <Badge variant="secondary" className="font-mono">
+                    {latestReport.status} &bull; {latestReport.ocr_ms.toFixed(1)} ms
                   </Badge>
                 </CardHeader>
-                <CardContent font="normal" className="space-y-2.5 text-xs">
-                  <div className="text-[#c7b89e]">
-                    Pair: <strong>{latestReport.want_name || '?'}</strong> &harr;{' '}
-                    <strong>{latestReport.have_name || '?'}</strong> • Tiers: Avail{' '}
+                <CardContent className="space-y-3 text-xs">
+                  <div className="text-[var(--text-secondary)]">
+                    Pair: <strong className="text-[var(--text-primary)]">{latestReport.want_name || '?'}</strong> &harr;{' '}
+                    <strong className="text-[var(--text-primary)]">{latestReport.have_name || '?'}</strong> &bull; Tiers: Avail{' '}
                     {latestReport.available_count} / Comp {latestReport.competing_count}
                   </div>
                   {latestReport.plan_response?.plan && (
-                    <div className="rounded border-2 border-[#4a3922] bg-[#120e0a] p-3 space-y-1 text-[#ebe0cc]">
-                      <div className="font-bold text-[#4ade80]">
-                        {latestReport.plan_response.plan.verdict} —{' '}
+                    <div className="obsidian-recess p-3.5 space-y-1 text-[var(--text-primary)]">
+                      <div className="font-bold text-[var(--green)]">
+                        {latestReport.plan_response.plan.verdict} &mdash;{' '}
                         {latestReport.plan_response.plan.verdict_reason}
                       </div>
-                      <div>• {latestReport.plan_response.plan.step1_text}</div>
-                      <div>• {latestReport.plan_response.plan.step2_text}</div>
+                      <div>&bull; {latestReport.plan_response.plan.step1_text}</div>
+                      <div>&bull; {latestReport.plan_response.plan.step2_text}</div>
                       {latestReport.plan_response.plan.alt_hop_text && (
-                        <div className="text-[#38bdf8]">
-                          • {latestReport.plan_response.plan.alt_hop_text}
+                        <div className="text-sky-300">
+                          &bull; {latestReport.plan_response.plan.alt_hop_text}
                         </div>
                       )}
                     </div>
@@ -562,21 +550,19 @@ export function App() {
         )}
 
         {tab === 'market' && (
-          <div className="h-[calc(100vh-3rem)] flex flex-col gap-3 px-1.5">
+          <div className="h-[calc(100vh-3rem)] flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="retro text-xs text-[#f4d78b]">
-                Market Desk (Compact — {cfg.server_url})
+              <h2 className="font-display text-base text-[var(--accent-bright)]">
+                Market Desk (Compact &mdash; {cfg.server_url})
               </h2>
-              <Badge font="normal" variant="outline" className="text-[11px]">
-                Opportunities &bull; Live Coverage &bull; Manual Book
-              </Badge>
+              <Badge variant="outline">Opportunities &bull; Live Coverage &bull; Manual Book</Badge>
             </div>
-            <Card font="normal" className="flex-1 overflow-hidden">
-              <CardContent font="normal" className="p-0 h-full">
+            <Card gem="none" className="flex-1 overflow-hidden">
+              <CardContent className="p-0 h-full">
                 <iframe
                   src={compactUrl}
                   title="Hideout Warrior Market Desk"
-                  className="w-full h-full border-0 bg-[#0d0b09]"
+                  className="w-full h-full border-0 bg-[var(--bg-base)]"
                 />
               </CardContent>
             </Card>
@@ -585,23 +571,20 @@ export function App() {
 
         {tab === 'calibration' && (
           <div className="space-y-5 max-w-3xl">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="retro text-xs text-[#f4d78b]">
+                <h2 className="font-display text-base text-[var(--accent-bright)]">
                   Capture Coordinates (Physical Pixels)
                 </h2>
-                <p className="text-[11px] text-[#9c8d77] mt-1">
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                   Set delay, click Draw Box, switch to PoE 2 &amp; hold Alt before screen freezes.
                 </p>
               </div>
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-2">
-                  <Label font="normal" htmlFor="cal-delay" className="text-[11px] text-[#c7b89e]">
-                    Delay (sec)
-                  </Label>
+                  <Label htmlFor="cal-delay">Delay (sec)</Label>
                   <Input
                     id="cal-delay"
-                    font="normal"
                     type="number"
                     min={0}
                     max={10}
@@ -609,40 +592,32 @@ export function App() {
                     onChange={(e) =>
                       setCalDelaySec(Math.max(0, Math.min(10, Number(e.target.value) || 0)))
                     }
-                    className="w-20 font-mono text-xs"
+                    className="w-20 font-mono"
                   />
                 </div>
-                <Button
-                  type="button"
-                  font="normal"
-                  size="sm"
-                  onClick={() => void toggleBoxes()}
-                >
+                <Button type="button" size="sm" onClick={() => void toggleBoxes()}>
                   {status.show_boxes ? 'Hide Boxes (F10)' : 'Show Boxes (F10)'}
                 </Button>
               </div>
             </div>
 
-            {([
-              ['alt_box', 'ALT Market Ratio Box (Available + Competing Trades)'],
-              ['want_box', 'I WANT Currency Label Box'],
-              ['have_box', 'I HAVE Currency Label Box'],
-            ] as const).map(([field, title]) => {
+            {(
+              [
+                ['alt_box', 'ALT Market Ratio Box (Available + Competing Trades)'],
+                ['want_box', 'I WANT Currency Label Box'],
+                ['have_box', 'I HAVE Currency Label Box'],
+              ] as const
+            ).map(([field, title]) => {
               const r = cfg[field];
               const isBusy = calibratingTarget === field;
               return (
-                <Card key={field} font="normal" className="mx-1.5">
-                  <CardHeader
-                    font="retro"
-                    className="flex flex-row items-center justify-between gap-2 pb-2"
-                  >
-                    <CardTitle font="retro" className="text-[11px] text-[#e3c47a]">
-                      {title}
-                    </CardTitle>
+                <Card key={field}>
+                  <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+                    <CardTitle>{title}</CardTitle>
                     <Button
                       type="button"
-                      font="normal"
                       size="sm"
+                      variant="primary"
                       disabled={calibratingTarget !== null}
                       onClick={() => {
                         setCalibratingTarget(field);
@@ -659,19 +634,12 @@ export function App() {
                       {isBusy ? 'Calibrating...' : 'Draw Box'}
                     </Button>
                   </CardHeader>
-                  <CardContent font="normal" className="grid grid-cols-4 gap-4">
+                  <CardContent className="grid grid-cols-4 gap-4">
                     {(['x', 'y', 'w', 'h'] as const).map((dim) => (
                       <div key={dim} className="space-y-1.5">
-                        <Label
-                          font="normal"
-                          htmlFor={`${field}-${dim}`}
-                          className="uppercase text-xs text-[#9c8d77]"
-                        >
-                          {dim}
-                        </Label>
+                        <Label htmlFor={`${field}-${dim}`}>{dim}</Label>
                         <Input
                           id={`${field}-${dim}`}
-                          font="normal"
                           type="number"
                           value={r[dim]}
                           onChange={(e) => {
@@ -681,7 +649,7 @@ export function App() {
                             };
                             void handleSave(updated);
                           }}
-                          className="w-full font-mono text-xs"
+                          className="font-mono"
                         />
                       </div>
                     ))}
@@ -694,38 +662,32 @@ export function App() {
 
         {tab === 'debug' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-1.5">
-              <h2 className="retro text-xs text-[#f4d78b]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-base text-[var(--accent-bright)]">
                 Rust ONNX OCR Debug Log
               </h2>
-              <div className="flex gap-3">
-                <Button type="button" font="normal" size="sm" onClick={() => void runTestScan()}>
+              <div className="flex gap-2.5">
+                <Button type="button" size="sm" variant="primary" onClick={() => void runTestScan()}>
                   Run Test Scan (F8)
                 </Button>
-                <Button
-                  type="button"
-                  font="normal"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setLogs([])}
-                >
+                <Button type="button" size="sm" variant="outline" onClick={() => setLogs([])}>
                   Clear
                 </Button>
               </div>
             </div>
 
             {logs.length === 0 ? (
-              <Card font="normal" className="mx-1.5">
-                <CardContent font="normal" className="p-6 text-center text-[#9c8d77]">
+              <Card gem="none">
+                <CardContent className="p-8 text-center text-xs text-[var(--text-secondary)]">
                   No OCR scans yet. Click <strong>Run Test Scan (F8)</strong> or start Overlay and hold Alt in PoE 2.
                 </CardContent>
               </Card>
             ) : (
-              <div className="space-y-3 px-1.5">
+              <div className="space-y-3">
                 {logs.map((rep, idx) => (
-                  <Card key={`${rep.timestamp_ms}-${idx}`} font="normal">
-                    <CardContent font="normal" className="p-3.5 space-y-1.5 font-mono text-[11px]">
-                      <div className="flex flex-wrap justify-between gap-2 text-[#e3c47a]">
+                  <Card key={`${rep.timestamp_ms}-${idx}`} gem="none">
+                    <CardContent className="p-4 space-y-1.5 font-mono text-xs">
+                      <div className="flex flex-wrap justify-between gap-2 text-[var(--accent-bright)]">
                         <span>
                           [{new Date(rep.timestamp_ms).toLocaleTimeString()}] Status: {rep.status} | AltHeld:{' '}
                           {rep.alt_held ? 'YES' : 'NO'}
@@ -734,13 +696,13 @@ export function App() {
                           Time: {rep.ocr_ms.toFixed(1)} ms | Boxes: {rep.raw_boxes.length}
                         </span>
                       </div>
-                      <div className="text-[#ebe0cc]">
+                      <div className="text-[var(--text-primary)]">
                         WANT: &apos;{rep.want_name}&apos; | HAVE: &apos;{rep.have_name}&apos; | Tiers: A=
                         {rep.available_count}, C={rep.competing_count}
                       </div>
-                      {rep.error && <div className="text-[#f87171]">Error: {rep.error}</div>}
+                      {rep.error && <div className="text-[var(--red)]">Error: {rep.error}</div>}
                       {rep.raw_boxes.length > 0 && (
-                        <div className="text-[#9c8d77] break-all">
+                        <div className="text-[var(--text-secondary)] break-all">
                           Raw: {rep.raw_boxes.map((b) => `[${b.confidence.toFixed(2)}] '${b.text}'`).join(' | ')}
                         </div>
                       )}
