@@ -112,3 +112,13 @@ export interface OverlayPayload {
   report: ScanReport | null;
   virtual_bounds: ScreenRect;
 }
+
+export type CalibrationTarget = 'alt_box' | 'want_box' | 'have_box';
+
+export interface CalibrationStatePayload {
+  phase: 'idle' | 'countdown' | 'snip';
+  target: string;
+  remaining_sec: number;
+  screenshot_data_url: string | null;
+  virtual_bounds: ScreenRect;
+}

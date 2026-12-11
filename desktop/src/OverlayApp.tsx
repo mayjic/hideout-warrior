@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Badge } from '@/components/ui/8bit/badge';
 import { Card, CardContent } from '@/components/ui/8bit/card';
-import type { OverlayPayload, ScreenRect } from './types';
+import type { CalibrationStatePayload, OverlayPayload, ScreenRect } from './types';
+
+const TARGET_META: Record<string, { label: string; color: string }> = {
+  alt_box: { label: 'ALT MARKET RATIO BOX', color: '#e3c47a' },
+  want_box: { label: 'I WANT CURRENCY BOX', color: '#4ade80' },
+  have_box: { label: 'I HAVE CURRENCY BOX', color: '#38bdf8' },
+};
 
 function toLogical(rect: ScreenRect, vb: ScreenRect, dpr: number) {
   const s = dpr > 0 ? dpr : 1;
@@ -16,6 +23,9 @@ function toLogical(rect: ScreenRect, vb: ScreenRect, dpr: number) {
 
 export function OverlayApp() {
   const [data, setData] = useState<OverlayPayload | null>(null);
+  const [calState, setCalState] = useState<CalibrationStatePayload | null>(null);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
+  const [dragEnd, setDragEnd] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
@@ -24,16 +34,161 @@ export function OverlayApp() {
     const unlisten = listen<OverlayPayload>('overlay-update', (evt) => {
       setData(evt.payload);
     });
+    const unlistenCal = listen<CalibrationStatePayload>('calibration-state', (evt) => {
+      setCalState(evt.payload);
+      if (evt.payload.phase !== 'snip') {
+        setDragStart(null);
+        setDragEnd(null);
+      }
+    });
     return () => {
       void unlisten.then((f) => f());
+      void unlistenCal.then((f) => f());
     };
   }, []);
+
+  useEffect(() => {
+    if (calState?.phase !== 'snip') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void invoke('finish_box_calibration', { target: calState.target, rect: null });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [calState]);
+
+  const dpr = window.devicePixelRatio || 1;
+
+  if (calState?.phase === 'countdown') {
+    const meta = TARGET_META[calState.target] ?? TARGET_META.alt_box;
+    return (
+      <div className="fixed inset-0 pointer-events-none select-none flex items-start justify-center pt-10">
+        <Card font="normal" className="bg-[#14100c]/95 shadow-2xl border-2 border-[#e3c47a]">
+          <CardContent font="normal" className="px-6 py-4 text-center space-y-2">
+            <div className="retro text-xs" style={{ color: meta.color }}>
+              CALIBRATING {meta.label}
+            </div>
+            <div className="text-sm font-mono text-[#ebe0cc]">
+              Switch to PoE 2 &amp; hold <strong className="text-[#f4d78b]">Alt</strong> on Market Ratio...{' '}
+              <span className="retro text-base text-[#4ade80]">{calState.remaining_sec}s</span>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (calState?.phase === 'snip' && calState.screenshot_data_url) {
+    const meta = TARGET_META[calState.target] ?? TARGET_META.alt_box;
+    const vb = calState.virtual_bounds;
+    const selBox =
+      dragStart && dragEnd
+        ? {
+            left: Math.min(dragStart.x, dragEnd.x),
+            top: Math.min(dragStart.y, dragEnd.y),
+            width: Math.abs(dragEnd.x - dragStart.x),
+            height: Math.abs(dragEnd.y - dragStart.y),
+          }
+        : null;
+
+    const cancelSnip = () => {
+      setDragStart(null);
+      setDragEnd(null);
+      void invoke('finish_box_calibration', { target: calState.target, rect: null });
+    };
+
+    const finishSnip = (endPt: { x: number; y: number }) => {
+      if (!dragStart) return;
+      const lx = Math.min(dragStart.x, endPt.x);
+      const ly = Math.min(dragStart.y, endPt.y);
+      const lw = Math.abs(endPt.x - dragStart.x);
+      const lh = Math.abs(endPt.y - dragStart.y);
+      setDragStart(null);
+      setDragEnd(null);
+      if (lw < 12 || lh < 12) {
+        return;
+      }
+      const rect: ScreenRect = {
+        x: Math.round(vb.x + lx * dpr),
+        y: Math.round(vb.y + ly * dpr),
+        w: Math.round(lw * dpr),
+        h: Math.round(lh * dpr),
+      };
+      void invoke('finish_box_calibration', { target: calState.target, rect });
+    };
+
+    return (
+      <div
+        className="fixed inset-0 pointer-events-auto cursor-crosshair select-none overflow-hidden"
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const pt = { x: e.clientX, y: e.clientY };
+          setDragStart(pt);
+          setDragEnd(pt);
+        }}
+        onMouseMove={(e) => {
+          if (!dragStart) return;
+          setDragEnd({ x: e.clientX, y: e.clientY });
+        }}
+        onMouseUp={(e) => {
+          if (e.button !== 0) return;
+          finishSnip({ x: e.clientX, y: e.clientY });
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          cancelSnip();
+        }}
+      >
+        <img
+          src={calState.screenshot_data_url}
+          alt=""
+          draggable={false}
+          className="absolute inset-0 w-full h-full object-fill pointer-events-none"
+        />
+        <div className="absolute inset-0 bg-black/45 pointer-events-none" />
+
+        <div className="absolute top-6 left-1/2 -translate-x-1/2 pointer-events-none">
+          <Card font="normal" className="bg-[#14100c]/95 border-2 border-[#e3c47a] shadow-2xl">
+            <CardContent font="normal" className="px-5 py-2.5 text-center space-y-1">
+              <div className="retro text-[11px]" style={{ color: meta.color }}>
+                SCREEN FROZEN — DRAG {meta.label}
+              </div>
+              <div className="text-[11px] font-mono text-[#c7b89e]">
+                Click &amp; drag box &bull; ESC or Right-Click to cancel
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {selBox && (
+          <div
+            style={{
+              left: selBox.left,
+              top: selBox.top,
+              width: selBox.width,
+              height: selBox.height,
+              borderColor: meta.color,
+            }}
+            className="absolute border-2 bg-white/10 pointer-events-none"
+          >
+            <Badge
+              font="normal"
+              variant="secondary"
+              className="absolute -top-6 left-0 font-mono text-[10px] px-1.5 py-0.5"
+            >
+              {Math.round(selBox.width * dpr)} &times; {Math.round(selBox.height * dpr)} px
+            </Badge>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (!data || !data.visible) {
     return null;
   }
 
-  const dpr = window.devicePixelRatio || 1;
   const vb = data.virtual_bounds;
   const altLog = toLogical(data.alt_box, vb, dpr);
   const wantLog = toLogical(data.want_box, vb, dpr);

@@ -54,6 +54,15 @@ pub struct RuntimeStatus {
     pub models_error: Option<String>,
 }
 
+#[derive(Clone, Serialize)]
+pub struct CalibrationStatePayload {
+    pub phase: String,
+    pub target: String,
+    pub remaining_sec: u64,
+    pub screenshot_data_url: Option<String>,
+    pub virtual_bounds: ScreenRect,
+}
+
 #[derive(Default)]
 struct LabelCache {
     want: Option<(u64, String)>,
@@ -64,6 +73,7 @@ struct SharedState {
     config: DesktopConfig,
     running: bool,
     show_boxes: bool,
+    calibrating: bool,
     models_ready: bool,
     models_dir: Option<String>,
     models_error: Option<String>,
@@ -136,7 +146,7 @@ fn runtime_status_snapshot(st: &SharedState) -> RuntimeStatus {
 }
 
 fn sync_overlay_window(app: &AppHandle, st: &mut SharedState) {
-    let should_show = st.running || st.show_boxes;
+    let should_show = st.running || st.show_boxes || st.calibrating;
     if let Some(win) = app.get_webview_window("overlay") {
         let vb = get_virtual_screen_bounds();
         let bounds_key = (vb.x, vb.y, vb.w, vb.h);
@@ -149,7 +159,9 @@ fn sync_overlay_window(app: &AppHandle, st: &mut SharedState) {
                 width: vb.w.max(1) as u32,
                 height: vb.h.max(1) as u32,
             }));
-            let _ = win.set_ignore_cursor_events(true);
+            if !st.calibrating {
+                let _ = win.set_ignore_cursor_events(true);
+            }
             #[cfg(windows)]
             if let Ok(hwnd) = win.hwnd() {
                 let _ = set_exclude_from_capture(hwnd.0 as isize);
@@ -158,7 +170,9 @@ fn sync_overlay_window(app: &AppHandle, st: &mut SharedState) {
         }
         if st.overlay_shown != should_show {
             if should_show {
-                let _ = win.set_ignore_cursor_events(true);
+                if !st.calibrating {
+                    let _ = win.set_ignore_cursor_events(true);
+                }
                 let _ = win.show();
             } else {
                 let _ = win.hide();
@@ -481,6 +495,164 @@ async fn trigger_test_scan(
     Ok(report)
 }
 
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn capture_fullscreen_jpeg_data_url(vb: &ScreenRect) -> Result<String, String> {
+    let rgb = capture_region_rgb(vb)?;
+    let mut buf: Vec<u8> = Vec::new();
+    image::DynamicImage::ImageRgb8(rgb)
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+        .map_err(|e| format!("Failed encoding calibration screenshot: {e}"))?;
+    Ok(format!("data:image/jpeg;base64,{}", encode_base64(&buf)))
+}
+
+#[tauri::command]
+async fn start_box_calibration(
+    app: AppHandle,
+    ctx: State<'_, Arc<AppContext>>,
+    target: String,
+    delay_sec: u64,
+) -> Result<(), String> {
+    if !matches!(target.as_str(), "alt_box" | "want_box" | "have_box") {
+        return Err(format!("Unknown calibration target: {target}"));
+    }
+
+    let vb = get_virtual_screen_bounds();
+    {
+        let mut st = ctx.state.lock().unwrap();
+        st.calibrating = true;
+        sync_overlay_window(&app, &mut st);
+    }
+
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.show();
+    }
+
+    if delay_sec > 0 {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.minimize();
+        }
+        for rem in (1..=delay_sec).rev() {
+            let _ = app.emit(
+                "calibration-state",
+                CalibrationStatePayload {
+                    phase: "countdown".to_string(),
+                    target: target.clone(),
+                    remaining_sec: rem,
+                    screenshot_data_url: None,
+                    virtual_bounds: vb.clone(),
+                },
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    let vb_cap = vb.clone();
+    let data_url = tokio::task::spawn_blocking(move || capture_fullscreen_jpeg_data_url(&vb_cap))
+        .await
+        .map_err(|e| format!("Calibration capture panic: {e}"))??;
+
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+            x: vb.x,
+            y: vb.y,
+        }));
+        let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+            width: vb.w.max(1) as u32,
+            height: vb.h.max(1) as u32,
+        }));
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+
+    let _ = app.emit(
+        "calibration-state",
+        CalibrationStatePayload {
+            phase: "snip".to_string(),
+            target,
+            remaining_sec: 0,
+            screenshot_data_url: Some(data_url),
+            virtual_bounds: vb,
+        },
+    );
+
+    Ok(())
+}
+
+#[tauri::command]
+fn finish_box_calibration(
+    app: AppHandle,
+    ctx: State<'_, Arc<AppContext>>,
+    target: String,
+    rect: Option<ScreenRect>,
+) -> Result<DesktopConfig, String> {
+    let updated_cfg = {
+        let mut st = ctx.state.lock().unwrap();
+        st.calibrating = false;
+        if let Some(r) = rect {
+            if r.is_valid() {
+                match target.as_str() {
+                    "alt_box" => st.config.alt_box = r,
+                    "want_box" => st.config.want_box = r,
+                    "have_box" => st.config.have_box = r,
+                    _ => return Err(format!("Unknown calibration target: {target}")),
+                }
+                save_config(&st.config)?;
+            }
+        }
+        emit_overlay_update(&app, &mut st);
+        st.config.clone()
+    };
+
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.set_ignore_cursor_events(true);
+    }
+
+    let _ = app.emit(
+        "calibration-state",
+        CalibrationStatePayload {
+            phase: "idle".to_string(),
+            target: String::new(),
+            remaining_sec: 0,
+            screenshot_data_url: None,
+            virtual_bounds: get_virtual_screen_bounds(),
+        },
+    );
+    let _ = app.emit("config-updated", updated_cfg.clone());
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+
+    Ok(updated_cfg)
+}
+
 #[tauri::command]
 async fn ping_server(
     ctx: State<'_, Arc<AppContext>>,
@@ -510,6 +682,7 @@ pub fn run() {
             config: cfg,
             running: false,
             show_boxes: false,
+            calibrating: false,
             models_ready: engine.is_some(),
             models_dir,
             models_error,
@@ -598,15 +771,16 @@ pub fn run() {
                 let loop_ctx = ctx.clone();
                 tauri::async_runtime::spawn(async move {
                     loop {
-                        let (is_running, keep_running, interval_ms) = {
+                        let (is_running, is_calibrating, keep_running, interval_ms) = {
                             let st = loop_ctx.state.lock().unwrap();
                             (
                                 st.running,
+                                st.calibrating,
                                 st.config.keep_ocr_running,
                                 st.config.scan_interval_ms.max(150),
                             )
                         };
-                        if is_running {
+                        if is_running && !is_calibrating {
                             let rep = run_single_scan(loop_ctx.clone(), false).await;
                             if rep.status == "WAITING_ALT" {
                                 let mut st = loop_ctx.state.lock().unwrap();
@@ -654,6 +828,8 @@ pub fn run() {
             set_show_boxes,
             trigger_test_scan,
             ping_server,
+            start_box_calibration,
+            finish_box_calibration,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hideout Warrior Desktop");
