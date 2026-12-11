@@ -19,6 +19,7 @@ pub struct PlanRequestPayload {
     pub competing_tiers: Vec<TierPayload>,
     pub strategy: String,
     pub budget_div: f64,
+    pub budget_currency: String,
     pub fallback_quote: String,
     pub auto_skip_thin_walls: bool,
     pub push_live: bool,
