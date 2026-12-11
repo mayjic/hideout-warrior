@@ -148,7 +148,7 @@ export function OverlayApp() {
           draggable={false}
           className="absolute inset-0 w-full h-full object-fill pointer-events-none"
         />
-        <div className="absolute inset-0 bg-black/45 pointer-events-none" />
+        <div className="absolute inset-0 bg-black/20 pointer-events-none" />
 
         <div className="absolute top-6 left-1/2 -translate-x-1/2 pointer-events-none">
           <Card hud gem="alt">
@@ -159,6 +159,11 @@ export function OverlayApp() {
               <div className="text-xs font-mono text-[var(--text-secondary)]">
                 Click &amp; drag box &bull; ESC or Right-Click to cancel
               </div>
+              {calState.is_black_frame && (
+                <div className="text-xs font-semibold text-[var(--red)] pt-1">
+                  Black screen detected &mdash; switch PoE 2 to Windowed Fullscreen (and disable HDR)
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>

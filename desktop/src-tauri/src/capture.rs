@@ -9,7 +9,7 @@ mod win {
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
         GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, SRCCOPY,
+        CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -72,7 +72,7 @@ mod win {
                 hdc_screen,
                 rect.x,
                 rect.y,
-                SRCCOPY,
+                SRCCOPY | CAPTUREBLT,
             );
 
             let mut bmi = BITMAPINFO::default();
@@ -151,3 +151,22 @@ mod win {
 pub use win::{
     capture_region_rgb, get_virtual_screen_bounds, is_alt_held, set_exclude_from_capture,
 };
+
+pub fn is_image_mostly_black(img: &RgbImage) -> bool {
+    let raw = img.as_raw();
+    if raw.is_empty() {
+        return true;
+    }
+    let step = (raw.len() / 1500).max(3);
+    let mut max_lum: u8 = 0;
+    for chunk in raw.chunks_exact(3).step_by(step / 3 + 1) {
+        let m = chunk[0].max(chunk[1]).max(chunk[2]);
+        if m > max_lum {
+            max_lum = m;
+            if max_lum >= 8 {
+                return false;
+            }
+        }
+    }
+    true
+}

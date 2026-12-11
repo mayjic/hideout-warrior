@@ -4,7 +4,8 @@ mod config;
 mod ocr;
 
 use crate::capture::{
-    capture_region_rgb, get_virtual_screen_bounds, is_alt_held, set_exclude_from_capture,
+    capture_region_rgb, get_virtual_screen_bounds, is_alt_held, is_image_mostly_black,
+    set_exclude_from_capture,
 };
 use crate::client::{build_http_client, check_server_me, post_ocr_plan, PlanRequestPayload};
 use crate::config::{load_config, save_config, DesktopConfig, ScreenRect};
@@ -61,6 +62,17 @@ pub struct CalibrationStatePayload {
     pub remaining_sec: u64,
     pub screenshot_data_url: Option<String>,
     pub virtual_bounds: ScreenRect,
+    pub is_black_frame: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct BoxPreviewsPayload {
+    pub alt_url: Option<String>,
+    pub want_url: Option<String>,
+    pub have_url: Option<String>,
+    pub want_text: String,
+    pub have_text: String,
+    pub is_black: bool,
 }
 
 #[derive(Default)]
@@ -376,6 +388,7 @@ async fn run_single_scan(ctx: Arc<AppContext>, force: bool) -> ScanReport {
                 competing_tiers: book.competing.clone(),
                 strategy: cfg.strategy.clone(),
                 budget_div: cfg.budget_div,
+                budget_currency: cfg.budget_currency.clone(),
                 fallback_quote: cfg.fallback_quote.clone(),
                 auto_skip_thin_walls: cfg.auto_skip_thin_walls,
                 push_live: cfg.push_live_enabled,
@@ -439,6 +452,7 @@ fn save_desktop_config(
     }
     let mut st = ctx.state.lock().unwrap();
     st.config = cfg.clone();
+    *ctx.label_cache.lock().unwrap() = LabelCache::default();
     emit_overlay_update(&app, &mut st);
     Ok(cfg)
 }
@@ -519,13 +533,96 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn capture_fullscreen_jpeg_data_url(vb: &ScreenRect) -> Result<String, String> {
-    let rgb = capture_region_rgb(vb)?;
+fn encode_rgb_jpeg_data_url(rgb: &RgbImage, quality: u8) -> Result<String, String> {
     let mut buf: Vec<u8> = Vec::new();
-    image::DynamicImage::ImageRgb8(rgb)
-        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Jpeg)
-        .map_err(|e| format!("Failed encoding calibration screenshot: {e}"))?;
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+    encoder
+        .encode_image(rgb)
+        .map_err(|e| format!("Failed encoding JPEG: {e}"))?;
     Ok(format!("data:image/jpeg;base64,{}", encode_base64(&buf)))
+}
+
+fn capture_fullscreen_jpeg_data_url(vb: &ScreenRect) -> Result<(String, bool), String> {
+    let rgb = capture_region_rgb(vb)?;
+    let is_black = is_image_mostly_black(&rgb);
+    let url = encode_rgb_jpeg_data_url(&rgb, 82)?;
+    Ok((url, is_black))
+}
+
+#[tauri::command]
+async fn capture_box_previews(
+    ctx: State<'_, Arc<AppContext>>,
+) -> Result<BoxPreviewsPayload, String> {
+    let cfg = ctx.state.lock().unwrap().config.clone();
+    let ctx_c = ctx.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<BoxPreviewsPayload, String> {
+        let mut alt_url = None;
+        let mut want_url = None;
+        let mut have_url = None;
+        let mut is_black = false;
+
+        if cfg.alt_box.is_valid() {
+            if let Ok(rgb) = capture_region_rgb(&cfg.alt_box) {
+                if is_image_mostly_black(&rgb) {
+                    is_black = true;
+                }
+                alt_url = encode_rgb_jpeg_data_url(&rgb, 85).ok();
+            }
+        }
+        let mut want_text = String::new();
+        let mut have_text = String::new();
+
+        let mut eng_guard = ctx_c.engine.lock().unwrap();
+        if eng_guard.is_none() {
+            let (eng, dir_str, err) = try_load_engine(&cfg);
+            let mut st = ctx_c.state.lock().unwrap();
+            st.models_ready = eng.is_some();
+            st.models_dir = dir_str;
+            st.models_error = err;
+            *eng_guard = eng;
+        }
+
+        if cfg.want_box.is_valid() {
+            if let Ok(rgb) = capture_region_rgb(&cfg.want_box) {
+                want_url = encode_rgb_jpeg_data_url(&rgb, 88).ok();
+                if let Some(eng) = eng_guard.as_mut() {
+                    want_text = eng
+                        .scan_rgb(&rgb, 1.5)
+                        .map(|bs| {
+                            let raw = bs.into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
+                            clean_currency_label(&raw)
+                        })
+                        .unwrap_or_default();
+                }
+            }
+        }
+
+        if cfg.have_box.is_valid() {
+            if let Ok(rgb) = capture_region_rgb(&cfg.have_box) {
+                have_url = encode_rgb_jpeg_data_url(&rgb, 88).ok();
+                if let Some(eng) = eng_guard.as_mut() {
+                    have_text = eng
+                        .scan_rgb(&rgb, 1.5)
+                        .map(|bs| {
+                            let raw = bs.into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
+                            clean_currency_label(&raw)
+                        })
+                        .unwrap_or_default();
+                }
+            }
+        }
+
+        Ok(BoxPreviewsPayload {
+            alt_url,
+            want_url,
+            have_url,
+            want_text,
+            have_text,
+            is_black,
+        })
+    })
+    .await
+    .map_err(|e| format!("Preview capture panic: {e}"))?
 }
 
 #[tauri::command]
@@ -564,16 +661,24 @@ async fn start_box_calibration(
                     remaining_sec: rem,
                     screenshot_data_url: None,
                     virtual_bounds: vb.clone(),
+                    is_black_frame: false,
                 },
             );
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
+    // Hide the transparent overlay before BitBlt so WebView2 never interferes with screen capture
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.hide();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
     let vb_cap = vb.clone();
-    let data_url = tokio::task::spawn_blocking(move || capture_fullscreen_jpeg_data_url(&vb_cap))
-        .await
-        .map_err(|e| format!("Calibration capture panic: {e}"))??;
+    let (data_url, is_black_frame) =
+        tokio::task::spawn_blocking(move || capture_fullscreen_jpeg_data_url(&vb_cap))
+            .await
+            .map_err(|e| format!("Calibration capture panic: {e}"))??;
 
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
@@ -597,6 +702,7 @@ async fn start_box_calibration(
             remaining_sec: 0,
             screenshot_data_url: Some(data_url),
             virtual_bounds: vb,
+            is_black_frame,
         },
     );
 
@@ -613,6 +719,7 @@ fn finish_box_calibration(
     let updated_cfg = {
         let mut st = ctx.state.lock().unwrap();
         st.calibrating = false;
+        *ctx.label_cache.lock().unwrap() = LabelCache::default();
         if let Some(r) = rect {
             if r.is_valid() {
                 match target.as_str() {
@@ -640,6 +747,7 @@ fn finish_box_calibration(
             remaining_sec: 0,
             screenshot_data_url: None,
             virtual_bounds: get_virtual_screen_bounds(),
+            is_black_frame: false,
         },
     );
     let _ = app.emit("config-updated", updated_cfg.clone());
@@ -830,6 +938,7 @@ pub fn run() {
             ping_server,
             start_box_calibration,
             finish_box_calibration,
+            capture_box_previews,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hideout Warrior Desktop");

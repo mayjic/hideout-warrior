@@ -30,9 +30,76 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { useObsidianTheme } from './lib/theme';
 import brandIcon from './assets/icon.jpg';
-import type { DesktopConfig, RuntimeStatus, ScanReport } from './types';
+import type { BoxPreviewsPayload, DesktopConfig, RuntimeStatus, ScanReport } from './types';
 
 type NavTab = 'ocr' | 'market' | 'calibration' | 'debug';
+type BudgetCurrency = DesktopConfig['budget_currency'];
+
+const BUDGET_PRESETS_BY_CURRENCY: Record<BudgetCurrency, number[]> = {
+  exalt: [20, 50, 100, 500],
+  chaos: [5, 20, 50, 100],
+  divine: [1, 5, 20, 50],
+};
+
+const BUDGET_CURRENCY_META: Record<
+  BudgetCurrency,
+  { label: string; short: string; suffix: string; iconFile: string; fallbackColor: string; fallbackChar: string }
+> = {
+  exalt: {
+    label: 'Exalted Orb',
+    short: 'Ex',
+    suffix: 'ex',
+    iconFile: 'exalted_orb.png',
+    fallbackColor: '#fbbf24',
+    fallbackChar: 'E',
+  },
+  chaos: {
+    label: 'Chaos Orb',
+    short: 'Chaos',
+    suffix: 'c',
+    iconFile: 'chaos_orb.png',
+    fallbackColor: '#38bdf8',
+    fallbackChar: 'C',
+  },
+  divine: {
+    label: 'Divine Orb',
+    short: 'Div',
+    suffix: 'd',
+    iconFile: 'divine_orb.png',
+    fallbackColor: '#e0b85c',
+    fallbackChar: 'D',
+  },
+};
+
+function CurrencyBadgeIcon({
+  serverUrl,
+  currency,
+}: {
+  serverUrl: string;
+  currency: BudgetCurrency;
+}) {
+  const [broken, setBroken] = useState(false);
+  const meta = BUDGET_CURRENCY_META[currency];
+  const base = serverUrl.trim().replace(/\/+$/, '');
+  if (base && !broken) {
+    return (
+      <img
+        src={`${base}/icons/${meta.iconFile}`}
+        alt={meta.short}
+        onError={() => setBroken(true)}
+        className="h-4 w-4 rounded-sm object-contain shrink-0"
+      />
+    );
+  }
+  return (
+    <span
+      style={{ color: meta.fallbackColor, borderColor: meta.fallbackColor }}
+      className="inline-flex h-4 w-4 items-center justify-center rounded-full border text-[9px] font-bold shrink-0"
+    >
+      {meta.fallbackChar}
+    </span>
+  );
+}
 
 const STRATEGY_LABELS: Record<DesktopConfig['strategy'], string> = {
   fast_undercut: 'Fast Undercut (Queue #1)',
@@ -45,6 +112,7 @@ const DEFAULT_CFG: DesktopConfig = {
   server_url: 'http://127.0.0.1:8080',
   strategy: 'fast_undercut',
   budget_div: 50,
+  budget_currency: 'exalt',
   fallback_quote: 'exalt',
   auto_skip_thin_walls: true,
   keep_ocr_running: false,
@@ -76,6 +144,20 @@ export function App() {
   const [scanningNow, setScanningNow] = useState<boolean>(false);
   const [calDelaySec, setCalDelaySec] = useState<number>(3);
   const [calibratingTarget, setCalibratingTarget] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<BoxPreviewsPayload | null>(null);
+  const [previewBusy, setPreviewBusy] = useState<boolean>(false);
+
+  const loadPreviews = async () => {
+    setPreviewBusy(true);
+    try {
+      const res = await invoke<BoxPreviewsPayload>('capture_box_previews');
+      setPreviews(res);
+    } catch {
+      // ignore preview errors
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
 
   useEffect(() => {
     invoke<DesktopConfig>('get_config')
@@ -101,6 +183,7 @@ export function App() {
       setCalibratingTarget(null);
       setSaveToast('Box Saved');
       window.setTimeout(() => setSaveToast(null), 1500);
+      void loadPreviews();
     });
 
     return () => {
@@ -119,7 +202,7 @@ export function App() {
       const name = res?.identity?.name || 'Trader';
       const ip = res?.identity?.ip ? ` (${res.identity.ip})` : '';
       setServerOk(true);
-      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.5'}`);
+      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.6'}`);
     } catch (err) {
       setServerOk(false);
       setServerMsg(err instanceof Error ? err.message : String(err));
@@ -402,22 +485,78 @@ export function App() {
                   </Select>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="desk-budget">Budget (Divine Orbs)</Label>
-                  <Input
-                    id="desk-budget"
-                    type="number"
-                    min="1"
-                    step="5"
-                    value={cfg.budget_div}
-                    onChange={(e) =>
-                      void handleSave({
-                        ...cfg,
-                        budget_div: Math.max(1, Number(e.target.value) || 50),
-                      })
-                    }
-                    className="font-mono"
-                  />
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label htmlFor="desk-budget">Your Budget</Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={cfg.budget_currency || 'exalt'}
+                      onValueChange={(v) => {
+                        const nextCur = v as BudgetCurrency;
+                        const preset = BUDGET_PRESETS_BY_CURRENCY[nextCur][1];
+                        void handleSave({
+                          ...cfg,
+                          budget_currency: nextCur,
+                          budget_div: preset,
+                        });
+                      }}
+                    >
+                      <SelectTrigger aria-label="Budget Currency" className="w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(['exalt', 'chaos', 'divine'] as BudgetCurrency[]).map((cur) => (
+                          <SelectItem key={cur} value={cur}>
+                            <span className="inline-flex items-center gap-2">
+                              <CurrencyBadgeIcon serverUrl={cfg.server_url} currency={cur} />
+                              <span>{BUDGET_CURRENCY_META[cur].label}</span>
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    <Input
+                      id="desk-budget"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={cfg.budget_div}
+                      onChange={(e) =>
+                        void handleSave({
+                          ...cfg,
+                          budget_div: Math.max(1, Number(e.target.value) || 50),
+                        })
+                      }
+                      className="w-24 font-mono"
+                    />
+
+                    <div
+                      role="group"
+                      aria-label="Budget presets"
+                      className="obsidian-recess inline-flex h-9 overflow-hidden"
+                    >
+                      {BUDGET_PRESETS_BY_CURRENCY[cfg.budget_currency || 'exalt'].map((preset) => {
+                        const cur = cfg.budget_currency || 'exalt';
+                        const active = Math.round(cfg.budget_div) === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => void handleSave({ ...cfg, budget_div: preset })}
+                            style={active ? { background: 'var(--seg-active-bg)' } : undefined}
+                            className={`border-r last:border-r-0 border-[var(--obsidian-rim)] px-2.5 font-mono text-xs cursor-pointer transition-colors ${
+                              active
+                                ? 'font-semibold text-white'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/5'
+                            }`}
+                          >
+                            {preset}
+                            {BUDGET_CURRENCY_META[cur].suffix}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
@@ -580,7 +719,7 @@ export function App() {
                   Set delay, click Draw Box, switch to PoE 2 &amp; hold Alt before screen freezes.
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <div className="flex items-center gap-2">
                   <Label htmlFor="cal-delay">Delay (sec)</Label>
                   <Input
@@ -595,11 +734,69 @@ export function App() {
                     className="w-20 font-mono"
                   />
                 </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={previewBusy}
+                  onClick={() => void loadPreviews()}
+                >
+                  {previewBusy ? <Spinner className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  Preview Crops
+                </Button>
                 <Button type="button" size="sm" onClick={() => void toggleBoxes()}>
                   {status.show_boxes ? 'Hide Boxes (F10)' : 'Show Boxes (F10)'}
                 </Button>
               </div>
             </div>
+
+            {previews && (
+              <Card gem="alt">
+                <CardHeader className="flex-row items-center justify-between space-y-0">
+                  <CardTitle>Live Box Crop Previews</CardTitle>
+                  {previews.is_black ? (
+                    <Badge variant="destructive">Black Frame — Switch PoE 2 to Windowed Fullscreen</Badge>
+                  ) : (
+                    <Badge variant="success">Capture Active</Badge>
+                  )}
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                  <div className="obsidian-recess p-3 space-y-2">
+                    <div className="font-semibold text-[var(--accent-bright)]">ALT Box</div>
+                    {previews.alt_url ? (
+                      <img src={previews.alt_url} alt="ALT crop" className="w-full max-h-40 object-contain rounded" />
+                    ) : (
+                      <div className="text-[var(--text-muted)]">No image</div>
+                    )}
+                  </div>
+                  <div className="obsidian-recess p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--green)]">I WANT</span>
+                      <span className="font-mono text-[var(--text-primary)] truncate">
+                        {previews.want_text || '—'}
+                      </span>
+                    </div>
+                    {previews.want_url ? (
+                      <img src={previews.want_url} alt="I WANT crop" className="w-full max-h-24 object-contain rounded" />
+                    ) : (
+                      <div className="text-[var(--text-muted)]">No image</div>
+                    )}
+                  </div>
+                  <div className="obsidian-recess p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sky-400">I HAVE</span>
+                      <span className="font-mono text-[var(--text-primary)] truncate">
+                        {previews.have_text || '—'}
+                      </span>
+                    </div>
+                    {previews.have_url ? (
+                      <img src={previews.have_url} alt="I HAVE crop" className="w-full max-h-24 object-contain rounded" />
+                    ) : (
+                      <div className="text-[var(--text-muted)]">No image</div>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
 
             {(
               [

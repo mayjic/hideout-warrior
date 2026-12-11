@@ -62,6 +62,7 @@ pub struct OcrEngine {
     det: Session,
     rec: Session,
     charset: Vec<String>,
+    allowed_tokens: Vec<bool>,
     pub models_dir: PathBuf,
 }
 
@@ -90,10 +91,12 @@ impl OcrEngine {
             .map_err(|e| format!("Failed loading {}: {e}", rec_path.display()))?;
 
         let charset = Self::load_charset(&rec, Some(models_dir))?;
+        let allowed_tokens = Self::build_allowed_mask(&charset);
         Ok(Self {
             det,
             rec,
             charset,
+            allowed_tokens,
             models_dir: models_dir.to_path_buf(),
         })
     }
@@ -120,10 +123,12 @@ impl OcrEngine {
             .map_err(|e| format!("Failed loading embedded rec model: {e}"))?;
 
         let charset = Self::load_charset(&rec, None)?;
+        let allowed_tokens = Self::build_allowed_mask(&charset);
         Ok(Self {
             det,
             rec,
             charset,
+            allowed_tokens,
             models_dir: PathBuf::from("embedded"),
         })
     }
@@ -161,6 +166,19 @@ impl OcrEngine {
         Ok(out)
     }
 
+    fn build_allowed_mask(charset: &[String]) -> Vec<bool> {
+        charset
+            .iter()
+            .enumerate()
+            .map(|(i, tok)| {
+                if i == 0 {
+                    return true; // CTC blank
+                }
+                !tok.is_empty() && tok.bytes().all(|b| (0x20..=0x7E).contains(&b))
+            })
+            .collect()
+    }
+
     /// Scan `img` using DBNet detection (at `limit_side_len = 480`) + batched CTC recognition.
     /// `scale` > 1.0 upscales only small single-line label regions when requested; for the full
     /// tooltip order book pass `scale = 1.0` so we avoid redundant double-upscaling.
@@ -173,7 +191,8 @@ impl OcrEngine {
         let work_img: &RgbImage = if s > 1.01 {
             let up_w = ((img.width() as f32) * s).round().max(16.0) as u32;
             let up_h = ((img.height() as f32) * s).round().max(16.0) as u32;
-            work_owned = image::imageops::resize(img, up_w, up_h, FilterType::Triangle);
+            let resized = image::imageops::resize(img, up_w, up_h, FilterType::Triangle);
+            work_owned = enhance_tooltip_contrast(&resized);
             &work_owned
         } else {
             img
@@ -463,6 +482,9 @@ impl OcrEngine {
                     let mut best_idx = 0usize;
                     let mut best_prob = f32::NEG_INFINITY;
                     for (c_idx, &val) in row.iter().enumerate() {
+                        if c_idx < self.allowed_tokens.len() && !self.allowed_tokens[c_idx] {
+                            continue;
+                        }
                         if val > best_prob {
                             best_prob = val;
                             best_idx = c_idx;
@@ -492,16 +514,130 @@ impl OcrEngine {
     }
 }
 
+fn enhance_tooltip_contrast(img: &RgbImage) -> RgbImage {
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        for ch in px.0.iter_mut() {
+            // Boost mid-high tooltip text while keeping dark background low
+            let v = ((*ch as f32 - 22.0) * 1.28).clamp(0.0, 255.0);
+            *ch = v.round() as u8;
+        }
+    }
+    out
+}
+
+const CANONICAL_CURRENCIES: &[&str] = &[
+    "Divine Orb",
+    "Exalted Orb",
+    "Chaos Orb",
+    "Mirror of Kalandra",
+    "Orb of Annulment",
+    "Orb of Chance",
+    "Orb of Alchemy",
+    "Regal Orb",
+    "Vaal Orb",
+    "Fracturing Orb",
+    "Hinekora's Lock",
+    "Perfect Jeweller's Orb",
+    "Greater Jeweller's Orb",
+    "Lesser Jeweller's Orb",
+    "Gemcutter's Prism",
+    "Glassblower's Bauble",
+    "Armourer's Scrap",
+    "Blacksmith's Whetstone",
+    "Arcanist's Etcher",
+    "Artificer's Orb",
+    "Orb of Augmentation",
+    "Orb of Transmutation",
+    "Chance Shard",
+    "Regal Shard",
+    "Breach Splinter",
+    "Simulacrum Splinter",
+    "An Audience with the King",
+    "Omen of Whittling",
+    "Omen of Dextral Erasure",
+    "Omen of Sinistral Erasure",
+    "Omen of Corruption",
+    "Omen of Amelioration",
+    "Soul Core of Azcapa",
+    "Soul Core of Citaqualotl",
+    "Soul Core of Zalatl",
+    "Adaptive Catalyst",
+    "Flesh Catalyst",
+    "Neural Catalyst",
+    "Carapace Catalyst",
+    "Reaver Catalyst",
+    "Sibilant Catalyst",
+    "Skittering Catalyst",
+    "Chayula's Catalyst",
+    "Esh's Catalyst",
+    "Tul's Catalyst",
+    "Uul-Netol's Catalyst",
+    "Xoph's Catalyst",
+];
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let ab: Vec<char> = a.chars().collect();
+    let bb: Vec<char> = b.chars().collect();
+    let n = bb.len();
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for (i, &ac) in ab.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in bb.iter().enumerate() {
+            let cost = if ac == bc { 0 } else { 1 };
+            curr[j + 1] = (curr[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
+fn fuzzy_match_currency(cleaned: &str) -> Option<&'static str> {
+    let norm = cleaned.to_ascii_lowercase();
+    if norm.len() < 4 {
+        return None;
+    }
+    let mut best: Option<(&'static str, f32)> = None;
+    for &cand in CANONICAL_CURRENCIES {
+        let cn = cand.to_ascii_lowercase();
+        if norm == cn {
+            return Some(cand);
+        }
+        let max_len = norm.len().max(cn.len()) as f32;
+        let dist = edit_distance(&norm, &cn) as f32;
+        let sim = 1.0 - (dist / max_len);
+        if sim >= 0.65 && best.map(|(_, bs)| sim > bs).unwrap_or(true) {
+            best = Some((cand, sim));
+        }
+    }
+    best.map(|(c, _)| c)
+}
+
 pub fn clean_currency_label(raw: &str) -> String {
     static SYMBOLS_RE: OnceLock<Regex> = OnceLock::new();
     static STACK_RE: OnceLock<Regex> = OnceLock::new();
+    static CAMEL_RE: OnceLock<Regex> = OnceLock::new();
     let sym = SYMBOLS_RE
         .get_or_init(|| Regex::new(r"[★☆✦✧●•·◆◇■□▸►▶✕✖×|\[\](){}]").unwrap());
     let stk = STACK_RE.get_or_init(|| Regex::new(r"^\s*\d[\d,.\s]*\s+").unwrap());
+    let camel = CAMEL_RE
+        .get_or_init(|| Regex::new(r"([a-z])(Orb|Shard|Splinter|Catalyst|Core|Lock|Prism|Bauble|Scrap|Etcher)\b").unwrap());
 
-    let no_sym = sym.replace_all(raw, " ");
+    // Strip non-ASCII CJK/garbage before symbol & stack cleanup
+    let ascii_only: String = raw
+        .chars()
+        .map(|c| if c.is_ascii() && !c.is_ascii_control() { c } else { ' ' })
+        .collect();
+    let no_sym = sym.replace_all(&ascii_only, " ");
     let no_stk = stk.replace(&no_sym, "");
-    no_stk.split_whitespace().collect::<Vec<_>>().join(" ")
+    let spaced = camel.replace_all(&no_stk, "$1 $2");
+    let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    if let Some(matched) = fuzzy_match_currency(&collapsed) {
+        return matched.to_string();
+    }
+    collapsed
 }
 
 fn parse_tier_row(row_text: &str, bbox: [i32; 4]) -> Option<TierPayload> {
@@ -614,9 +750,11 @@ pub fn parse_order_book(boxes: &[DetectedBox]) -> ParsedOrderBook {
             .chars()
             .filter(|c| c.is_ascii_alphabetic())
             .collect();
-        if compact.contains("AVAILABLE") && available_y.is_none() {
+        if (compact.contains("AVAIL") || compact.contains("VAILAB")) && available_y.is_none() {
             available_y = Some(yc);
-        } else if compact.contains("COMPETING") && competing_y.is_none() {
+        } else if (compact.contains("COMPET") || compact.contains("MPETIN"))
+            && competing_y.is_none()
+        {
             competing_y = Some(yc);
         }
     }
@@ -635,8 +773,10 @@ pub fn parse_order_book(boxes: &[DetectedBox]) -> ParsedOrderBook {
             .chars()
             .filter(|c| c.is_ascii_alphabetic())
             .collect();
-        if compact.contains("AVAILABLE")
-            || compact.contains("COMPETING")
+        if compact.contains("AVAIL")
+            || compact.contains("VAILAB")
+            || compact.contains("COMPET")
+            || compact.contains("MPETIN")
             || compact == "RATIO"
             || compact == "STOCK"
         {
@@ -657,22 +797,85 @@ pub fn parse_order_book(boxes: &[DetectedBox]) -> ParsedOrderBook {
                 continue;
             }
         }
-        if available_y.is_none() && competing_y.is_none() {
+        if available_y.is_none() || competing_y.is_none() {
             avail_items.push(b);
         }
     }
 
-    let available = group_rows(&avail_items, y_tol)
+    let mut available: Vec<TierPayload> = group_rows(&avail_items, y_tol)
         .into_iter()
         .filter_map(|(t, bb)| parse_tier_row(&t, bb))
         .collect();
-    let competing = group_rows(&comp_items, y_tol)
+    let mut competing: Vec<TierPayload> = group_rows(&comp_items, y_tol)
         .into_iter()
         .filter_map(|(t, bb)| parse_tier_row(&t, bb))
         .collect();
 
+    // Y-gap fallback if one or both section headers were misread
+    if (available.is_empty() || competing.is_empty()) && available.len() + competing.len() >= 2 {
+        let mut all_tiers: Vec<TierPayload> = Vec::new();
+        all_tiers.extend(available.drain(..));
+        all_tiers.extend(competing.drain(..));
+        all_tiers.sort_by_key(|t| t.bbox.map(|b| (b[1] + b[3]) / 2).unwrap_or(0));
+
+        let mut best_gap = 0i32;
+        let mut split_at = 0usize;
+        for i in 1..all_tiers.len() {
+            let y_prev = all_tiers[i - 1].bbox.map(|b| (b[1] + b[3]) / 2).unwrap_or(0);
+            let y_curr = all_tiers[i].bbox.map(|b| (b[1] + b[3]) / 2).unwrap_or(0);
+            let gap = y_curr - y_prev;
+            if gap > best_gap {
+                best_gap = gap;
+                split_at = i;
+            }
+        }
+        if best_gap as f32 > med_h * 1.7 && split_at > 0 && split_at < all_tiers.len() {
+            competing = all_tiers.split_off(split_at);
+            available = all_tiers;
+        } else {
+            available = all_tiers;
+        }
+    }
+
     ParsedOrderBook {
         available,
         competing,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_label_strips_cjk_and_fuzzy_matches() {
+        assert_eq!(clean_currency_label("福 DivineOrb"), "Divine Orb");
+        assert_eq!(clean_currency_label("12 ExaItedOrb"), "Exalted Orb");
+        assert_eq!(clean_currency_label("ChaosOrb"), "Chaos Orb");
+    }
+
+    #[test]
+    fn order_book_splits_by_y_gap_when_headers_missing() {
+        let boxes = vec![
+            DetectedBox {
+                bbox: [10, 40, 120, 58],
+                text: "1:100 500".into(),
+                confidence: 0.95,
+            },
+            DetectedBox {
+                bbox: [10, 62, 120, 80],
+                text: "1:102 300".into(),
+                confidence: 0.94,
+            },
+            // Large vertical gap (140px) where COMPETING header was missed
+            DetectedBox {
+                bbox: [10, 200, 120, 218],
+                text: "105:1 400".into(),
+                confidence: 0.93,
+            },
+        ];
+        let parsed = parse_order_book(&boxes);
+        assert_eq!(parsed.available.len(), 2);
+        assert_eq!(parsed.competing.len(), 1);
     }
 }

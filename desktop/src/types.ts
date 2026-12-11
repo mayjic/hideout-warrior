@@ -9,6 +9,7 @@ export interface DesktopConfig {
   server_url: string;
   strategy: 'fast_undercut' | 'match_top' | 'patient_wall' | 'instant_sweep';
   budget_div: number;
+  budget_currency: 'exalt' | 'chaos' | 'divine';
   fallback_quote: string;
   auto_skip_thin_walls: boolean;
   keep_ocr_running: boolean;
@@ -121,4 +122,14 @@ export interface CalibrationStatePayload {
   remaining_sec: number;
   screenshot_data_url: string | null;
   virtual_bounds: ScreenRect;
+  is_black_frame?: boolean;
+}
+
+export interface BoxPreviewsPayload {
+  alt_url: string | null;
+  want_url: string | null;
+  have_url: string | null;
+  want_text: string;
+  have_text: string;
+  is_black: boolean;
 }
