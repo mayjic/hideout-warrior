@@ -72,6 +72,8 @@ export function App() {
   const [logs, setLogs] = useState<ScanReport[]>([]);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [scanningNow, setScanningNow] = useState<boolean>(false);
+  const [calDelaySec, setCalDelaySec] = useState<number>(3);
+  const [calibratingTarget, setCalibratingTarget] = useState<string | null>(null);
 
   useEffect(() => {
     invoke<DesktopConfig>('get_config')
@@ -92,10 +94,17 @@ export function App() {
       if (e.payload.status === 'WAITING_ALT') return;
       setLogs((prev) => [e.payload, ...prev].slice(0, 40));
     });
+    const unlistenCfg = listen<DesktopConfig>('config-updated', (e) => {
+      setCfg(e.payload);
+      setCalibratingTarget(null);
+      setSaveToast('Box Saved');
+      window.setTimeout(() => setSaveToast(null), 1500);
+    });
 
     return () => {
       void unlistenStatus.then((f) => f());
       void unlistenScan.then((f) => f());
+      void unlistenCfg.then((f) => f());
     };
   }, []);
 
@@ -108,7 +117,7 @@ export function App() {
       const name = res?.identity?.name || 'Trader';
       const ip = res?.identity?.ip ? ` (${res.identity.ip})` : '';
       setServerOk(true);
-      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.1'}`);
+      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.2'}`);
     } catch (err) {
       setServerOk(false);
       setServerMsg(err instanceof Error ? err.message : String(err));
@@ -577,17 +586,41 @@ export function App() {
         {tab === 'calibration' && (
           <div className="space-y-5 max-w-3xl">
             <div className="flex flex-wrap items-center justify-between gap-3 px-1.5">
-              <h2 className="retro text-xs text-[#f4d78b]">
-                Capture Coordinates (Physical Pixels)
-              </h2>
-              <Button
-                type="button"
-                font="normal"
-                size="sm"
-                onClick={() => void toggleBoxes()}
-              >
-                {status.show_boxes ? 'Hide Boxes (F10)' : 'Show Boxes (F10)'}
-              </Button>
+              <div>
+                <h2 className="retro text-xs text-[#f4d78b]">
+                  Capture Coordinates (Physical Pixels)
+                </h2>
+                <p className="text-[11px] text-[#9c8d77] mt-1">
+                  Set delay, click Draw Box, switch to PoE 2 &amp; hold Alt before screen freezes.
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <Label font="normal" htmlFor="cal-delay" className="text-[11px] text-[#c7b89e]">
+                    Delay (sec)
+                  </Label>
+                  <Input
+                    id="cal-delay"
+                    font="normal"
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={calDelaySec}
+                    onChange={(e) =>
+                      setCalDelaySec(Math.max(0, Math.min(10, Number(e.target.value) || 0)))
+                    }
+                    className="w-20 font-mono text-xs"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  font="normal"
+                  size="sm"
+                  onClick={() => void toggleBoxes()}
+                >
+                  {status.show_boxes ? 'Hide Boxes (F10)' : 'Show Boxes (F10)'}
+                </Button>
+              </div>
             </div>
 
             {([
@@ -596,12 +629,35 @@ export function App() {
               ['have_box', 'I HAVE Currency Label Box'],
             ] as const).map(([field, title]) => {
               const r = cfg[field];
+              const isBusy = calibratingTarget === field;
               return (
                 <Card key={field} font="normal" className="mx-1.5">
-                  <CardHeader font="retro" className="pb-2">
+                  <CardHeader
+                    font="retro"
+                    className="flex flex-row items-center justify-between gap-2 pb-2"
+                  >
                     <CardTitle font="retro" className="text-[11px] text-[#e3c47a]">
                       {title}
                     </CardTitle>
+                    <Button
+                      type="button"
+                      font="normal"
+                      size="sm"
+                      disabled={calibratingTarget !== null}
+                      onClick={() => {
+                        setCalibratingTarget(field);
+                        void invoke('start_box_calibration', {
+                          target: field,
+                          delaySec: calDelaySec,
+                        }).catch((err) => {
+                          setCalibratingTarget(null);
+                          setSaveToast(err instanceof Error ? err.message : String(err));
+                        });
+                      }}
+                    >
+                      <Crosshair className="h-3.5 w-3.5" />
+                      {isBusy ? 'Calibrating...' : 'Draw Box'}
+                    </Button>
                   </CardHeader>
                   <CardContent font="normal" className="grid grid-cols-4 gap-4">
                     {(['x', 'y', 'w', 'h'] as const).map((dim) => (
