@@ -1,6 +1,6 @@
 [package]
 name = "hideout-warrior-desktop"
-version = "0.6.0"
+version = "0.6.1"
 description = "Hideout Warrior Rust OCR + WarcraftCN React Desktop Overlay (Mode A Thin Client)"
 authors = ["Hideout Warrior"]
 edition = "2021"
@@ -37,3 +37,7 @@ opt-level = 2
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+embed-models = []

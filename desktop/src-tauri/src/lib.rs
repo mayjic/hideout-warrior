@@ -91,6 +91,28 @@ fn fast_image_hash(img: &RgbImage) -> u64 {
 }
 
 fn try_load_engine(cfg: &DesktopConfig) -> (Option<OcrEngine>, Option<String>, Option<String>) {
+    if !cfg.models_dir.trim().is_empty() {
+        return match resolve_models_dir(&cfg.models_dir) {
+            Ok(dir) => match OcrEngine::load(&dir) {
+                Ok(eng) => {
+                    let path_str = eng.models_dir.display().to_string();
+                    (Some(eng), Some(path_str), None)
+                }
+                Err(e) => (None, None, Some(e)),
+            },
+            Err(e) => (None, None, Some(e)),
+        };
+    }
+
+    #[cfg(feature = "embed-models")]
+    {
+        match OcrEngine::load_embedded() {
+            Ok(eng) => return (Some(eng), Some("Embedded in executable".to_string()), None),
+            Err(e) => return (None, None, Some(e)),
+        }
+    }
+
+    #[cfg(not(feature = "embed-models"))]
     match resolve_models_dir(&cfg.models_dir) {
         Ok(dir) => match OcrEngine::load(&dir) {
             Ok(eng) => {

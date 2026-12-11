@@ -13,6 +13,11 @@ const DET_MODEL_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
 const REC_MODEL_NAME: &str = "ch_PP-OCRv4_rec_infer.onnx";
 const REC_BATCH_SIZE: usize = 8;
 
+#[cfg(feature = "embed-models")]
+const EMBEDDED_DET_MODEL: &[u8] = include_bytes!("../models/ch_PP-OCRv4_det_infer.onnx");
+#[cfg(feature = "embed-models")]
+const EMBEDDED_REC_MODEL: &[u8] = include_bytes!("../models/ch_PP-OCRv4_rec_infer.onnx");
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectedBox {
     pub bbox: [i32; 4], // [x1, y1, x2, y2] in original image pixels
@@ -40,30 +45,6 @@ pub fn resolve_models_dir(configured: &str) -> Result<PathBuf, String> {
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("models"));
         candidates.push(cwd.join("src-tauri").join("models"));
-        candidates.push(
-            cwd.join(".venv-ocr")
-                .join("Lib")
-                .join("site-packages")
-                .join("rapidocr_onnxruntime")
-                .join("models"),
-        );
-        candidates.push(
-            cwd.join("..")
-                .join(".venv-ocr")
-                .join("Lib")
-                .join("site-packages")
-                .join("rapidocr_onnxruntime")
-                .join("models"),
-        );
-        candidates.push(
-            cwd.join("..")
-                .join("..")
-                .join(".venv-ocr")
-                .join("Lib")
-                .join("site-packages")
-                .join("rapidocr_onnxruntime")
-                .join("models"),
-        );
     }
 
     for cand in &candidates {
@@ -73,7 +54,7 @@ pub fn resolve_models_dir(configured: &str) -> Result<PathBuf, String> {
     }
 
     Err(format!(
-        "Could not find {DET_MODEL_NAME} and {REC_MODEL_NAME}. Run run_ocr.bat once or set Models Dir."
+        "Could not find {DET_MODEL_NAME} and {REC_MODEL_NAME}. Set Models Dir or place them in a models/ folder next to the executable."
     ))
 }
 
@@ -108,7 +89,7 @@ impl OcrEngine {
             .commit_from_file(&rec_path)
             .map_err(|e| format!("Failed loading {}: {e}", rec_path.display()))?;
 
-        let charset = Self::load_charset(&rec, models_dir)?;
+        let charset = Self::load_charset(&rec, Some(models_dir))?;
         Ok(Self {
             det,
             rec,
@@ -117,7 +98,37 @@ impl OcrEngine {
         })
     }
 
-    fn load_charset(rec: &Session, models_dir: &Path) -> Result<Vec<String>, String> {
+    #[cfg(feature = "embed-models")]
+    pub fn load_embedded() -> Result<Self, String> {
+        let env = ort::init()
+            .with_name("hideout_warrior")
+            .build()
+            .map_err(|e| format!("ort init: {e}"))?;
+
+        let det = Session::builder(&env)
+            .map_err(|e| format!("ort det builder: {e}"))?
+            .with_intra_threads(4)
+            .map_err(|e| format!("ort det threads: {e}"))?
+            .commit_from_memory(EMBEDDED_DET_MODEL)
+            .map_err(|e| format!("Failed loading embedded det model: {e}"))?;
+
+        let rec = Session::builder(&env)
+            .map_err(|e| format!("ort rec builder: {e}"))?
+            .with_intra_threads(4)
+            .map_err(|e| format!("ort rec threads: {e}"))?
+            .commit_from_memory(EMBEDDED_REC_MODEL)
+            .map_err(|e| format!("Failed loading embedded rec model: {e}"))?;
+
+        let charset = Self::load_charset(&rec, None)?;
+        Ok(Self {
+            det,
+            rec,
+            charset,
+            models_dir: PathBuf::from("embedded"),
+        })
+    }
+
+    fn load_charset(rec: &Session, models_dir: Option<&Path>) -> Result<Vec<String>, String> {
         let mut chars: Vec<String> = Vec::new();
         if let Ok(meta) = rec.metadata() {
             if let Some(raw) = meta.custom("character") {
@@ -127,11 +138,13 @@ impl OcrEngine {
             }
         }
         if chars.is_empty() {
-            let dict_path = models_dir.join("ppocr_keys_v1.txt");
-            if dict_path.is_file() {
-                if let Ok(raw) = std::fs::read_to_string(&dict_path) {
-                    for line in raw.lines() {
-                        chars.push(line.trim_end_matches('\r').to_string());
+            if let Some(dir) = models_dir {
+                let dict_path = dir.join("ppocr_keys_v1.txt");
+                if dict_path.is_file() {
+                    if let Ok(raw) = std::fs::read_to_string(&dict_path) {
+                        for line in raw.lines() {
+                            chars.push(line.trim_end_matches('\r').to_string());
+                        }
                     }
                 }
             }
