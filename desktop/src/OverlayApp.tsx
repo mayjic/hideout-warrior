@@ -297,7 +297,7 @@ export function OverlayApp() {
                 className="absolute px-2"
               >
                 <Card font="normal" className="bg-[#14100c]/95 shadow-xl">
-                  <CardContent font="normal" className="px-3 py-2 text-xs space-y-1">
+                  <CardContent font="normal" className="px-3 py-2 text-[10px] leading-relaxed space-y-1">
                     <div className="flex items-center gap-2.5">
                       <Badge
                         font="normal"
@@ -334,7 +334,7 @@ export function OverlayApp() {
                 className="absolute px-2"
               >
                 <Card font="normal" className="bg-[#14100c]/95 shadow-xl">
-                  <CardContent font="normal" className="px-3 py-2 text-xs space-y-1">
+                  <CardContent font="normal" className="px-3 py-2 text-[10px] leading-relaxed space-y-1">
                     <div className="flex items-center gap-2.5">
                       <Badge font="normal" variant="secondary" className="text-[10px] text-[#f4d78b]">
                         SELL TARGET
@@ -359,7 +359,7 @@ export function OverlayApp() {
             className="absolute px-2"
           >
             <Card font="normal" className="bg-[#14100c]/95 shadow-2xl">
-              <CardContent font="normal" className="p-3.5 text-xs space-y-2">
+              <CardContent font="normal" className="p-3.5 text-[10px] leading-relaxed space-y-2">
                 <div className="flex items-center justify-between border-b-2 border-[#6e552c] pb-1.5">
                   <span className="retro text-[10px] text-[#f4d78b]">
                     PROFIT PATHWAY

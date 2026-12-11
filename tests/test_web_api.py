@@ -321,3 +321,57 @@ def test_web_profile_colored_claims_volume_surges_and_ocr_plan(tmp_path):
     assert pdata["status"] == "OK"
     assert pdata["plan"]["verdict"] == "FLIP"
     assert pdata["push_result"]["accepted"] is True
+
+
+def test_web_multi_currency_budget_and_beginner_fields(tmp_path):
+    store = MarketStore(tmp_path / "multicur.db")
+    snap = MarketSnapshot(
+        timestamp=1734001200,
+        league="Standard",
+        source="hybrid",
+        divine_to_exalt=1200.0,
+        chaos_to_exalt=200.0,
+        pairs=[
+            MarketPair(
+                base_id="greater-chaos-orb",
+                quote_id="exalted",
+                base_name="Greater Chaos Orb",
+                quote_name="Exalted Orb",
+                category="currency",
+                volume_base=1000.0,
+                volume_quote=75000.0,
+                vwap_rate=75.0,
+                low_rate=70.0,
+                high_rate=80.0,
+                source="hybrid",
+            )
+        ],
+        item_prices_exalt={"greater-chaos-orb": 75.0},
+    )
+    store.save_snapshot(snap)
+    app = create_web_app(
+        store=store,
+        provider=None,
+        scanner=MarketScanner(),
+        icon_manager=IconManager(tmp_path / "icons"),
+    )
+    client = TestClient(app)
+
+    resp = client.get("/api/board?budget=120&budget_currency=exalt")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["budget_currency"] == "exalt"
+    assert data["budget_amount"] == 120.0
+    assert abs(data["budget_div"] - 0.1) < 1e-6
+    assert len(data["currency_options"]) >= 2
+    assert len(data["opportunities"]) >= 1
+    opp = data["opportunities"][0]
+    assert opp["safety_grade"] in ("SAFE", "CAUTION", "RISKY")
+    assert opp["speed_label"] in ("FAST", "MED", "SLOW")
+    assert "est_profit_chaos" in opp
+
+    chaos_resp = client.get("/api/board?budget=6&budget_currency=chaos")
+    assert chaos_resp.status_code == 200
+    cdata = chaos_resp.json()
+    assert cdata["budget_currency"] == "chaos"
+    assert abs(cdata["budget_div"] - 1.0) < 1e-6

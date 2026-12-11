@@ -95,3 +95,62 @@ def test_parse_ggg_metadata_names_and_greater_exalt_not_anchor():
     names = {(p.base_name, p.quote_name) for p in snap.pairs}
     assert ("Divine Orb", "Exalted Orb") in names
     assert ("Perfect Exalted Orb", "Divine Orb") in names
+
+
+def test_fetch_digest_raw_caches_by_hour_ts(monkeypatch):
+    calls = {"count": 0}
+
+    class FakeResp:
+        status_code = 200
+        headers = {}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"markets": [{"league": "Standard", "market_id": "a|b"}]}
+
+    def fake_get(url, headers=None, timeout=None):
+        calls["count"] += 1
+        return FakeResp()
+
+    monkeypatch.setattr("hideout_warrior.market.ggg_provider.requests.get", fake_get)
+    provider = GGGCdnProvider()
+    first = provider.fetch_digest_raw(1734001200)
+    second = provider.fetch_digest_raw(1734001200)
+    assert first == second
+    assert calls["count"] == 1
+
+
+def test_fetch_digest_raw_retries_on_429(monkeypatch):
+    calls = {"count": 0}
+    sleeps = []
+
+    class Resp429:
+        status_code = 429
+        headers = {"Retry-After": "1"}
+
+        def raise_for_status(self):
+            raise RuntimeError("Should not raise on first 429")
+
+    class Resp200:
+        status_code = 200
+        headers = {}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"markets": [{"league": "Standard", "market_id": "x|y"}]}
+
+    def fake_get(url, headers=None, timeout=None):
+        calls["count"] += 1
+        return Resp429() if calls["count"] == 1 else Resp200()
+
+    monkeypatch.setattr("hideout_warrior.market.ggg_provider.requests.get", fake_get)
+    monkeypatch.setattr("hideout_warrior.market.ggg_provider.time.sleep", lambda s: sleeps.append(s))
+    provider = GGGCdnProvider()
+    data = provider.fetch_digest_raw(1734004800)
+    assert calls["count"] == 2
+    assert sleeps == [1.0]
+    assert "markets" in data

@@ -493,6 +493,7 @@ def create_web_app(
         strategy: str = Query(default="fast_undercut"),
         steps: int | None = Query(default=None, ge=2, le=5),
         budget: float | None = Query(default=None, gt=0),
+        budget_currency: str = Query(default="divine"),
         budget_check: bool = Query(default=False),
         skip_thin_walls: bool = Query(default=True),
         min_roi: float | None = Query(default=None, ge=0),
@@ -509,7 +510,8 @@ def create_web_app(
             if strategy in ("fast_undercut", "match_top", "patient_wall", "instant_sweep")
             else "fast_undercut"
         )
-        eff_budget = budget if budget is not None else cfg.budget_div
+        raw_bc = (budget_currency or "divine").strip().lower()
+        eff_budget_currency = raw_bc if raw_bc in ("exalt", "chaos", "divine") else "divine"
         history = store.get_recent_snapshots(eff_league, limit_hours=72)
         now_ts = int(time.time())
         raw_books = store.get_live_order_books(eff_league, include_quarantined=True)
@@ -537,13 +539,16 @@ def create_web_app(
                 "league": eff_league,
                 "source": eff_source,
                 "strategy": eff_strategy,
-                "budget_div": eff_budget,
+                "budget_div": cfg.budget_div,
+                "budget_currency": eff_budget_currency,
+                "budget_amount": budget if budget is not None else cfg.budget_div,
                 "budget_check": budget_check,
                 "skip_thin_walls": skip_thin_walls,
                 "updated_utc": "No snapshots yet",
                 "highlights": {
                     "divine_to_exalt": 100.0,
                     "chaos_to_exalt": 4.0,
+                    "div_ex_change_pct": None,
                     "divine_icon_src": _resolve_currency_icon_src(("divine", "divine-orb"), icon_manager, None),
                     "chaos_icon_src": _resolve_currency_icon_src(("chaos", "chaos-orb"), icon_manager, None),
                     "exalt_icon_src": _resolve_currency_icon_src(("exalted", "exalt", "exalted-orb"), icon_manager, None),
@@ -552,11 +557,24 @@ def create_web_app(
                     "dumping_watch": [],
                 },
                 "opportunities": [],
+                "currency_options": [],
                 "live_books": enriched_books,
                 "stale_wanted_legs": [],
                 "claims": active_claims,
                 "available_sources": ["hybrid", "ggg", "poe2scout"],
             }
+
+        div_ex = snap.divine_to_exalt if snap.divine_to_exalt > 0 else 100.0
+        chaos_ex = snap.chaos_to_exalt if snap.chaos_to_exalt > 0 else 4.0
+        if budget is not None:
+            if eff_budget_currency == "exalt":
+                eff_budget_div: float | None = float(budget) / div_ex
+            elif eff_budget_currency == "chaos":
+                eff_budget_div = (float(budget) * chaos_ex) / div_ex
+            else:
+                eff_budget_div = float(budget)
+        else:
+            eff_budget_div = cfg.budget_div
 
         prior = [h for h in history if h.timestamp < snap.timestamp]
         opps = scanner.find_top_opportunities(
@@ -565,7 +583,7 @@ def create_web_app(
             cfg=eff_cfg,
             mode=mode,
             max_steps=steps,
-            budget_div=eff_budget,
+            budget_div=eff_budget_div,
             strict_alert_gates=False,
             limit=60,
             live_books=raw_books,
@@ -584,6 +602,14 @@ def create_web_app(
 
         cat_by_id = {p.base_id.lower(): p.category for p in snap.pairs if p.category}
         highlights = scanner.compute_market_highlights(snap, prior)
+        div_series = highlights.get("div_ex_series") or []
+        if len(div_series) >= 2 and float(div_series[0]) > 0:
+            highlights["div_ex_change_pct"] = round(
+                ((float(div_series[-1]) - float(div_series[0])) / float(div_series[0])) * 100.0,
+                1,
+            )
+        else:
+            highlights["div_ex_change_pct"] = None
         highlights["divine_icon_src"] = _resolve_currency_icon_src(
             ("divine", "divine-orb", "divine orb"), icon_manager, snap
         )
@@ -593,6 +619,32 @@ def create_web_app(
         highlights["exalt_icon_src"] = _resolve_currency_icon_src(
             ("exalted", "exalt", "exalted-orb", "exalted orb"), icon_manager, snap
         )
+
+        # Build deduplicated currency options with icons for 8bitcn Combobox
+        currency_opts_map: dict[str, dict[str, Any]] = {}
+        for p in snap.pairs:
+            for item_id, item_name, cat in (
+                (p.base_id, p.base_name, p.category or "currency"),
+                (p.quote_id, p.quote_name, "currency"),
+            ):
+                key_low = item_name.strip().lower()
+                if not key_low or key_low in currency_opts_map:
+                    continue
+                icon_src = _resolve_currency_icon_src(
+                    (item_id.lower(), key_low, key_low.replace(" ", "-")),
+                    icon_manager,
+                    snap,
+                )
+                currency_opts_map[key_low] = {
+                    "id": item_id.lower(),
+                    "name": item_name.strip(),
+                    "category": cat,
+                    "icon_src": icon_src,
+                }
+        currency_options = sorted(
+            currency_opts_map.values(), key=lambda c: c["name"].lower()
+        )
+
         stale_wanted = scanner.compute_stale_wanted_legs(opps, limit=12)
         serialized: list[dict[str, Any]] = []
         for opp in opps:
@@ -604,6 +656,29 @@ def create_web_app(
                 row["icon_src"] = f"/icons/{cached.name}"
             else:
                 row["icon_src"] = opp.primary_icon_url
+
+            if "Dump" in opp.signals or opp.trend_winrate_pct < 50:
+                safety_grade = "RISKY"
+                safety_reason = "Price dropping or low winrate — wait"
+            elif opp.trend_winrate_pct >= 70 and opp.bottleneck_vol_div >= 25.0:
+                safety_grade = "SAFE"
+                safety_reason = f"High volume & steady ({opp.persistence_hits}/{opp.persistence_window} hrs)"
+            else:
+                safety_grade = "CAUTION"
+                safety_reason = "Moderate volume / verify Alt book in-game"
+
+            if opp.bottleneck_vol_div >= 100.0:
+                speed_label = "FAST"
+            elif opp.bottleneck_vol_div >= 20.0:
+                speed_label = "MED"
+            else:
+                speed_label = "SLOW"
+
+            row["safety_grade"] = safety_grade
+            row["safety_reason"] = safety_reason
+            row["speed_label"] = speed_label
+            row["est_profit_chaos"] = (opp.est_profit_exalt / chaos_ex) if chaos_ex > 0 else 0.0
+            row["profit_per_unit_in_budget_currency"] = opp.roi_pct / 100.0
             serialized.append(row)
 
         updated_utc = datetime.fromtimestamp(snap.timestamp, tz=timezone.utc).strftime(
@@ -613,12 +688,15 @@ def create_web_app(
             "league": eff_league,
             "source": eff_source,
             "strategy": eff_strategy,
-            "budget_div": eff_budget,
+            "budget_div": eff_budget_div,
+            "budget_currency": eff_budget_currency,
+            "budget_amount": budget if budget is not None else eff_budget_div,
             "budget_check": budget_check,
             "skip_thin_walls": skip_thin_walls,
             "updated_utc": updated_utc,
             "highlights": highlights,
             "opportunities": serialized,
+            "currency_options": currency_options,
             "live_books": enriched_books,
             "stale_wanted_legs": stale_wanted,
             "claims": active_claims,

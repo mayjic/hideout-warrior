@@ -48,16 +48,27 @@
   --color-ring: var(--ring);
 }
 
+@font-face {
+  font-family: "Press Start 2P";
+  src: url("/fonts/PressStart2P-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 @layer base {
   body {
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Press Start 2P", ui-monospace, monospace;
+    font-size: 10px;
+    line-height: 1.65;
+    letter-spacing: 0.02em;
     background: radial-gradient(ellipse at top, #1f1710 0%, #0d0b09 55%, #080605 100%);
     color: var(--foreground);
     margin: 0;
   }
 
   .font-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: "Press Start 2P", ui-monospace, monospace;
     font-variant-numeric: tabular-nums;
   }
 }

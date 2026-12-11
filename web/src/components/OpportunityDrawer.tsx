@@ -19,7 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/8bit/select';
-import type { FlipClaim, FlipStrategy, Opportunity } from '../types';
+import type { BudgetCurrency, FlipClaim, FlipStrategy, Opportunity } from '../types';
 import { PriceHistoryChart } from './PriceHistoryChart';
 
 interface OpportunityDrawerProps {
@@ -28,10 +28,19 @@ interface OpportunityDrawerProps {
   currentUser: string;
   strategy: FlipStrategy;
   budgetDiv: number | null;
+  budgetCurrency: BudgetCurrency;
+  divineToExalt: number;
+  chaosToExalt: number;
   onStrategyChange: (s: FlipStrategy) => void;
   onClose: () => void;
   onToggleClaim: (oppId: string) => void;
 }
+
+const CURRENCY_META: Record<BudgetCurrency, { label: string; short: string }> = {
+  exalt: { label: 'Exalted Orb', short: 'Ex' },
+  chaos: { label: 'Chaos Orb', short: 'Chaos' },
+  divine: { label: 'Divine Orb', short: 'Div' },
+};
 
 const STRATEGY_NAMES: Record<FlipStrategy, string> = {
   fast_undercut: 'Fast Undercut (Queue #1)',
@@ -46,23 +55,47 @@ export function OpportunityDrawer({
   currentUser,
   strategy,
   budgetDiv,
+  budgetCurrency,
+  divineToExalt,
+  chaosToExalt,
   onStrategyChange,
   onClose,
   onToggleClaim,
 }: OpportunityDrawerProps) {
-  const [simSizeDiv, setSimSizeDiv] = useState<number>(
-    budgetDiv && budgetDiv > 0 ? budgetDiv : opportunity?.deployable_cap_div || 20,
-  );
+  const toCurrencyUnits = (divAmt: number): number => {
+    if (budgetCurrency === 'exalt') return divAmt * (divineToExalt || 100);
+    if (budgetCurrency === 'chaos') {
+      const divToChaos = (divineToExalt || 100) / Math.max(0.01, chaosToExalt || 4);
+      return divAmt * divToChaos;
+    }
+    return divAmt;
+  };
+
+  const toDivUnits = (amt: number): number => {
+    if (budgetCurrency === 'exalt') return amt / Math.max(1, divineToExalt || 100);
+    if (budgetCurrency === 'chaos') {
+      const divToChaos = (divineToExalt || 100) / Math.max(0.01, chaosToExalt || 4);
+      return amt / Math.max(0.01, divToChaos);
+    }
+    return amt;
+  };
+
+  const defaultSimAmount = () => {
+    const baseDiv = budgetDiv && budgetDiv > 0 ? budgetDiv : opportunity?.deployable_cap_div || 1;
+    const raw = toCurrencyUnits(baseDiv);
+    return budgetCurrency === 'divine' ? Math.max(1, Number(raw.toFixed(2))) : Math.max(1, Math.round(raw));
+  };
+
+  const [simSizeUnits, setSimSizeUnits] = useState<number>(defaultSimAmount);
 
   useEffect(() => {
     if (opportunity) {
-      setSimSizeDiv(
-        budgetDiv && budgetDiv > 0
-          ? budgetDiv
-          : Math.max(1, Number((opportunity.deployable_cap_div || 20).toFixed(2))),
-      );
+      setSimSizeUnits(defaultSimAmount());
     }
-  }, [opportunity?.opportunity_id, budgetDiv]);
+  }, [opportunity?.opportunity_id, budgetDiv, budgetCurrency]);
+
+  const simSizeDiv = toDivUnits(simSizeUnits);
+  const cMeta = CURRENCY_META[budgetCurrency];
 
   const simLegs = useMemo(() => {
     if (!opportunity) return [];
@@ -86,7 +119,8 @@ export function OpportunityDrawer({
 
   const isClaimedByMe =
     claim?.claimed_by?.toLowerCase() === currentUser.trim().toLowerCase();
-  const estProfitSim = simSizeDiv * (opportunity.roi_pct / 100);
+  const estProfitSimUnits = simSizeUnits * (opportunity.roi_pct / 100);
+  const estProfitSimDiv = simSizeDiv * (opportunity.roi_pct / 100);
   const firstLeg = opportunity.legs[0];
   const anySubUnit = simLegs.some((l) => l.wholeWarning);
   const claimColor = claim?.claimed_by_color || '#fbbf24';
@@ -125,8 +159,8 @@ export function OpportunityDrawer({
         <Card font="normal" className="mx-1.5">
           <CardContent font="normal" className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 text-xs">
             <div className="space-y-1.5">
-              <Label font="normal" htmlFor="drawer-sim-size" className="text-xs text-[#9c8d77]">
-                Trade Size (Div)
+              <Label font="normal" htmlFor="drawer-sim-size" className="text-[9px] text-[#9c8d77]">
+                Trade Size ({cMeta.short})
               </Label>
               <Input
                 id="drawer-sim-size"
@@ -134,9 +168,9 @@ export function OpportunityDrawer({
                 type="number"
                 min="1"
                 step="1"
-                value={simSizeDiv}
-                onChange={(e) => setSimSizeDiv(Math.max(0.1, Number(e.target.value) || 1))}
-                className="w-full font-mono text-xs"
+                value={simSizeUnits}
+                onChange={(e) => setSimSizeUnits(Math.max(0.1, Number(e.target.value) || 1))}
+                className="w-full font-mono text-[10px]"
               />
             </div>
 
@@ -182,42 +216,49 @@ export function OpportunityDrawer({
         </Card>
 
         {/* Summary KPIs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[10px]">
           <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[#9c8d77]">ROI %</div>
-            <div className="text-sm font-bold text-[#4ade80] font-mono mt-0.5">
-              +{opportunity.roi_pct.toFixed(2)}%
+            <div className="text-[8px] text-[#9c8d77]">ROI %</div>
+            <div className="text-[11px] font-bold text-[#4ade80] font-mono mt-1">
+              +{opportunity.roi_pct.toFixed(1)}%
             </div>
           </div>
           <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[#9c8d77]">Est. Profit ({simSizeDiv} Div)</div>
-            <div className="text-sm font-bold text-[#e3c47a] font-mono mt-0.5">
-              +{estProfitSim.toFixed(2)} Div
+            <div className="text-[8px] text-[#9c8d77]">Est. Profit ({simSizeUnits} {cMeta.short})</div>
+            <div className="text-[11px] font-bold text-[#e3c47a] font-mono mt-1">
+              +{budgetCurrency === 'divine' ? estProfitSimUnits.toFixed(2) : estProfitSimUnits.toFixed(1)} {cMeta.short}
+            </div>
+            {budgetCurrency !== 'divine' && (
+              <div className="text-[8px] text-[#9c8d77] mt-1">
+                (~{estProfitSimDiv.toFixed(2)} Div)
+              </div>
+            )}
+          </div>
+          <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
+            <div className="text-[8px] text-[#9c8d77]">Speed / Vol</div>
+            <div className="text-[11px] font-bold text-[#ebe0cc] font-mono mt-1">
+              {opportunity.speed_label || 'MED'} ({opportunity.max_safe_cap_div.toFixed(0)} D/h)
             </div>
           </div>
           <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[#9c8d77]">Safe Cap</div>
-            <div className="text-sm font-bold text-[#ebe0cc] font-mono mt-0.5">
-              {opportunity.max_safe_cap_div.toFixed(1)} Div/h
+            <div className="text-[8px] text-[#9c8d77]">Safety</div>
+            <div className="text-[11px] font-bold text-[#ebe0cc] font-mono mt-1">
+              {opportunity.safety_grade || 'CAUTION'}
             </div>
-          </div>
-          <div className="rounded border-2 border-[#6e552c] bg-[#16120d] p-3">
-            <div className="text-[#9c8d77]">Min Whole-Unit</div>
-            <div className="text-sm font-bold text-[#ebe0cc] font-mono mt-0.5">
-              {opportunity.min_budget_div > 0
-                ? `${opportunity.min_budget_div.toFixed(2)} Div`
-                : 'Any'}
-            </div>
+            {opportunity.safety_reason && (
+              <div className="text-[8px] text-[#9c8d77] mt-1 leading-relaxed">
+                {opportunity.safety_reason}
+              </div>
+            )}
           </div>
         </div>
 
         {anySubUnit && (
-          <div className="flex items-start gap-2 rounded border-2 border-[#fbbf24]/70 bg-[#2a1d0c] p-3 text-xs text-[#fde68a]">
+          <div className="flex items-start gap-2 rounded border-2 border-[#fbbf24]/70 bg-[#2a1d0c] p-3 text-[9px] leading-relaxed text-[#fde68a]">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
             <span>
-              At <strong>{simSizeDiv} Div</strong>, at least one hop drops below <strong>1 whole unit</strong>.
-              Increase Trade Size above <strong>{opportunity.min_budget_div.toFixed(1)} Div</strong> or enable{' '}
-              <strong>Budget Check</strong> to filter sub-unit routes.
+              At <strong>{simSizeUnits} {cMeta.short}</strong>, at least one step drops below <strong>1 whole unit</strong>.
+              Increase trade size above <strong>{toCurrencyUnits(opportunity.min_budget_div).toFixed(1)} {cMeta.short}</strong>.
             </span>
           </div>
         )}
@@ -258,10 +299,10 @@ export function OpportunityDrawer({
                   )}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[#c7b89e]">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[9px] text-[#c7b89e] leading-relaxed">
                 <span>
-                  {leg.haveQty.toFixed(2)} {leg.have_name} &rarr;{' '}
-                  <strong className="text-[#ebe0cc]">{leg.wantQty.toFixed(2)}</strong> {leg.want_name}
+                  Put <strong className="text-[#ebe0cc]">{leg.haveQty.toFixed(2)} {leg.have_name}</strong> in I HAVE &rarr; Get{' '}
+                  <strong className="text-[#4ade80]">{leg.wantQty.toFixed(2)} {leg.want_name}</strong> in I WANT
                 </span>
                 <span>
                   Rate: {leg.effective_ratio.toPrecision(4)} &bull; Fill: {leg.fillable_pct.toFixed(0)}%
