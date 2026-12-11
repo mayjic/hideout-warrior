@@ -1,6 +1,7 @@
 """Unit tests for the gilded PNG market board renderer and icon sanitizer."""
 
 import io
+import time
 
 from PIL import Image
 
@@ -9,7 +10,7 @@ from hideout_warrior.bot.board_renderer import (
     render_scout_board_png,
 )
 from hideout_warrior.bot.icons import IconManager, sanitize_emoji_name
-from hideout_warrior.market.models import Opportunity
+from hideout_warrior.market.models import LiveOrderBook, Opportunity
 
 
 def test_sanitize_emoji_name():
@@ -42,6 +43,11 @@ def test_render_market_board_png_with_rows_and_empty(tmp_path):
         profit_per_div_exalt=85.7,
         signals=["Surge", "Persist"],
         sparkline=[1.0, 1.02, 1.05, 1.08],
+        opportunity_id="opp-1",
+        has_live_override=True,
+        live_leg_count=1,
+        fillable_pct=72.0,
+        min_budget_div=5.0,
     )
     arb_opp = Opportunity(
         kind="arb",
@@ -70,14 +76,58 @@ def test_render_market_board_png_with_rows_and_empty(tmp_path):
         profit_per_div_exalt=58.2,
         signals=["Persist"],
         sparkline=[1.01, 1.03, 1.04, 1.05],
+        opportunity_id="opp-2",
+        fillable_pct=96.0,
     )
     highlights = {
         "divine_to_exalt": 1200.0,
         "chaos_to_exalt": 200.0,
         "div_ex_series": [1150.0, 1180.0, 1200.0, 1220.0],
         "hottest_liquidity": [("Divine Orb/Exalted Orb", 5000.0)],
+        "volume_surges": [{"label": "Greater Chaos", "item": "Greater Chaos Orb", "surge_mult": 3.4, "vol_div": 500.0}],
         "dumping_watch": [("Volatile Omen", -12.4)],
     }
+    now_ts = int(time.time())
+    live_books = [
+        LiveOrderBook(
+            league="Standard",
+            have_id="exalted",
+            want_id="greater-chaos-orb",
+            have_name="Exalted Orb",
+            want_name="Greater Chaos Orb",
+            tiers=[{"have_amount": 70.0, "want_amount": 1.0, "stock_available": 250}],
+            best_ratio=0.0143,
+            total_visible_stock=250.0,
+            captured_at=now_ts - 45,
+            submitted_by="TraderA",
+            quarantined=False,
+        ),
+        LiveOrderBook(
+            league="Standard",
+            have_id="divine",
+            want_id="mirror",
+            have_name="Divine Orb",
+            want_name="Mirror of Kalandra",
+            tiers=[{"have_amount": 100.0, "want_amount": 1.0, "stock_available": 1}],
+            best_ratio=0.01,
+            total_visible_stock=1.0,
+            captured_at=now_ts - 120,
+            submitted_by="TraderB",
+            quarantined=True,
+            quarantine_reason="Outlier >30%",
+        ),
+    ]
+    stale_legs = [
+        {
+            "have_id": "divine",
+            "want_id": "omen-of-sinistral-erasure",
+            "have_name": "Divine Orb",
+            "want_name": "Omen of Sinistral Erasure",
+            "best_opp_roi_pct": 4.85,
+            "hourly_volume_div": 300.0,
+        }
+    ]
+    claims = {"opp-1": {"claimed_by": "TraderA", "color": "#4ade80"}}
 
     png_bytes = render_market_board_png(
         opportunities=[opp],
@@ -89,6 +139,8 @@ def test_render_market_board_png_with_rows_and_empty(tmp_path):
         hour_ts=1734001200,
         max_rows=10,
         vwap_opportunities=[arb_opp],
+        live_books=live_books,
+        claims=claims,
     )
     assert png_bytes.startswith(b"\x89PNG")
     assert len(png_bytes) > 5000
@@ -104,6 +156,9 @@ def test_render_market_board_png_with_rows_and_empty(tmp_path):
         icon_manager=icons,
         hour_ts=1734001200,
         max_rows=6,
+        live_books=live_books,
+        stale_wanted_legs=stale_legs,
+        claims=claims,
     )
     assert scout_bytes.startswith(b"\x89PNG")
     assert len(scout_bytes) > 5000

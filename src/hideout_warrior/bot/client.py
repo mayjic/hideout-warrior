@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -163,7 +164,21 @@ class HideoutWarriorBot(discord.Client):
         cfg: BotConfig,
         strict_gates: bool = True,
     ) -> tuple[discord.Message | None, discord.Message | None]:
-        """Update Board 1 (GGG Official Limit & VWAP) & Board 2 (poe2scout Pulse & Cycles)."""
+        """Update Board 1 (GGG Official Limit & VWAP) & Board 2 (poe2scout Pulse & Fact-Checker)."""
+        now_ts = int(time.time())
+        raw_books = self.store.get_live_order_books(
+            cfg.league, include_quarantined=True
+        )
+        active_claims = self.store.get_active_claims(now_ts=now_ts)
+        color_map = self.store.get_profile_color_map()
+        claims_map = {
+            c.opportunity_id: {
+                "claimed_by": c.claimed_by,
+                "color": color_map.get(c.claimed_by.lower(), "#f4d78b"),
+            }
+            for c in active_claims
+        }
+
         ggg_spread_opps = self.scanner.find_top_opportunities(
             snapshot=ggg_snap,
             history_snapshots=prior,
@@ -171,6 +186,8 @@ class HideoutWarriorBot(discord.Client):
             mode="spread",
             strict_alert_gates=strict_gates,
             limit=cfg.board_rows,
+            live_books=raw_books,
+            now_ts=now_ts,
         )
         ggg_vwap_opps = self.scanner.find_top_opportunities(
             snapshot=ggg_snap,
@@ -179,6 +196,8 @@ class HideoutWarriorBot(discord.Client):
             mode="vwap",
             strict_alert_gates=strict_gates,
             limit=4,
+            live_books=raw_books,
+            now_ts=now_ts,
         )
         highlights = self.scanner.compute_market_highlights(ggg_snap, prior)
 
@@ -217,6 +236,8 @@ class HideoutWarriorBot(discord.Client):
             ggg_snap.timestamp,
             cfg.board_rows,
             vwap_opportunities=ggg_vwap_opps,
+            live_books=raw_books,
+            claims=claims_map,
         )
         ggg_embed = build_live_board_embed(
             highlights=highlights,
@@ -256,6 +277,8 @@ class HideoutWarriorBot(discord.Client):
                 mode="vwap",
                 strict_alert_gates=False,
                 limit=min(6, cfg.board_rows),
+                live_books=raw_books,
+                now_ts=now_ts,
             )
             scout_hl = dict(highlights)
             scout_hl["divine_to_exalt"] = round(scout_snap.divine_to_exalt, 1)
@@ -263,6 +286,9 @@ class HideoutWarriorBot(discord.Client):
         else:
             scout_hl = highlights
 
+        stale_wanted = self.scanner.compute_stale_wanted_legs(
+            ggg_spread_opps + ggg_vwap_opps + scout_opps, limit=4
+        )
         scout_png = await asyncio.to_thread(
             render_scout_board_png,
             scout_opps,
@@ -272,6 +298,9 @@ class HideoutWarriorBot(discord.Client):
             self.icon_manager,
             scout_ts,
             min(6, cfg.board_rows),
+            live_books=raw_books,
+            stale_wanted_legs=stale_wanted,
+            claims=claims_map,
         )
         scout_embed = build_live_board_embed(
             highlights=scout_hl,
@@ -280,7 +309,7 @@ class HideoutWarriorBot(discord.Client):
             budget_div=cfg.budget_div,
             hour_ts=scout_ts,
             opp_count=len(scout_opps),
-            title_prefix="Board 2 — poe2scout Pulse & VWAP Cycles",
+            title_prefix="Board 2 — poe2scout Pulse & Live Fact-Checker",
             image_filename="scout_board.png",
         )
         view = LiveBoardView(self, web_url=self._effective_web_url(cfg))
