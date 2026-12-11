@@ -45,24 +45,27 @@ export function PriceHistoryChart({ haveName, wantName }: PriceHistoryChartProps
     const el = containerRef.current;
     if (!el || points.length === 0) return;
 
+    const accent =
+      getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#e0b85c';
+
     const chart = createChart(el, {
       layout: {
-        background: { type: ColorType.Solid, color: '#0d0b09' },
-        textColor: '#9c8d77',
+        background: { type: ColorType.Solid, color: '#080a0f' },
+        textColor: '#9ca5b5',
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: '#241c14' },
-        horzLines: { color: '#241c14' },
+        vertLines: { color: '#1a1d26' },
+        horzLines: { color: '#1a1d26' },
       },
       width: el.clientWidth,
       height: 190,
-      rightPriceScale: { borderColor: '#3b2d1c' },
-      timeScale: { borderColor: '#3b2d1c', timeVisible: true, secondsVisible: false },
+      rightPriceScale: { borderColor: '#262a36' },
+      timeScale: { borderColor: '#262a36', timeVisible: true, secondsVisible: false },
     });
 
     const vwapSeries = chart.addSeries(LineSeries, {
-      color: '#e3c47a',
+      color: accent,
       lineWidth: 2,
       title: 'Rate',
     });

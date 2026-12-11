@@ -1,74 +1,184 @@
-@layer ui-sdk;
-
 @import "tailwindcss";
-@import "@ui-sdk/core/layer.css";
 
 :root {
-  --background: #0d0b09;
-  --foreground: #ebe0cc;
-  --card: #15110d;
-  --card-foreground: #ebe0cc;
-  --popover: #15110d;
-  --popover-foreground: #ebe0cc;
-  --primary: #e3c47a;
-  --primary-foreground: #1a1208;
-  --secondary: #2b2117;
-  --secondary-foreground: #ebe0cc;
-  --muted: #1e1812;
-  --muted-foreground: #9c8d77;
-  --accent: #3a2b18;
-  --accent-foreground: #f4d78b;
-  --destructive: #991b1b;
-  --destructive-foreground: #fee2e2;
-  --border: #6e552c;
-  --input: #6e552c;
-  --ring: #c8a96e;
-  --font-press-start-2p: "Press Start 2P";
+  --font-display: "Marcellus", Georgia, serif;
+  --font-sans: "Alegreya Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --bg-void: #060709;
+  --bg-base: #0a0b0f;
+  --obsidian-top: #181a22;
+  --obsidian-mid: #11131a;
+  --obsidian-bot: #0b0d12;
+  --obsidian-recess: #07080c;
+  --obsidian-hover: #1e212b;
+
+  --obsidian-rim: #262a36;
+  --obsidian-rim-outer: #14161d;
+  --obsidian-edge: #383e4f;
+
+  --silver-bright: #e4ebf5;
+  --silver-mid: #9ba6b8;
+  --silver-dark: #4f586b;
+
+  --text-primary: #eceef4;
+  --text-secondary: #9ca5b5;
+  --text-muted: #61697a;
+
+  --green: #34d399;
+  --green-bg: rgba(16, 185, 129, 0.13);
+  --green-border: rgba(52, 211, 153, 0.34);
+
+  --red: #f87171;
+  --red-border: rgba(248, 113, 113, 0.36);
+
+  --stone-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
+:root,
+[data-theme="gold"] {
+  --ambient-a: rgba(217, 164, 65, 0.11);
+  --ambient-b: rgba(148, 163, 184, 0.08);
+  --accent: #e0b85c;
+  --accent-bright: #f5d88c;
+  --accent-dim: rgba(224, 184, 92, 0.25);
+  --accent-glow: rgba(224, 184, 92, 0.28);
+
+  --gem-core: #fde68a;
+  --gem-mid: #d99b26;
+  --gem-deep: #78350f;
+  --gem-bezel: #3b3022;
+
+  --gem-alt-core: #fde68a;
+  --gem-alt-mid: #d99b26;
+  --gem-alt-deep: #78350f;
+
+  --cta-bg: linear-gradient(135deg, #d9a441 0%, #a16207 100%);
+  --cta-border: #fde68a;
+  --cta-text: #140f06;
+
+  --seg-active-bg: linear-gradient(180deg, rgba(224, 184, 92, 0.28) 0%, rgba(161, 98, 7, 0.18) 100%);
+  --badge-med-color: #fde68a;
+  --badge-med-bg: rgba(217, 155, 38, 0.18);
+  --badge-med-border: rgba(245, 216, 140, 0.42);
 }
 
-@font-face {
-  font-family: "Press Start 2P";
-  src: url("/fonts/PressStart2P-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
+[data-theme="arcane"] {
+  --ambient-a: rgba(59, 130, 246, 0.13);
+  --ambient-b: rgba(168, 85, 247, 0.12);
+  --accent: #818cf8;
+  --accent-bright: #c4b5fd;
+  --accent-dim: rgba(168, 85, 247, 0.28);
+  --accent-glow: rgba(99, 102, 241, 0.35);
+
+  --gem-core: #e9d5ff;
+  --gem-mid: #9333ea;
+  --gem-deep: #3b0764;
+  --gem-bezel: #2e3446;
+
+  --gem-alt-core: #bae6fd;
+  --gem-alt-mid: #2563eb;
+  --gem-alt-deep: #172554;
+
+  --cta-bg: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
+  --cta-border: #bfdbfe;
+  --cta-text: #ffffff;
+
+  --seg-active-bg: linear-gradient(180deg, rgba(59, 130, 246, 0.32) 0%, rgba(168, 85, 247, 0.22) 100%);
+  --badge-med-color: #e9d5ff;
+  --badge-med-bg: rgba(168, 85, 247, 0.20);
+  --badge-med-border: rgba(216, 180, 254, 0.45);
 }
 
 @layer base {
   body {
-    font-family: "Press Start 2P", ui-monospace, monospace;
-    font-size: 10px;
-    line-height: 1.65;
-    letter-spacing: 0.02em;
-    background: radial-gradient(ellipse at top, #1f1710 0%, #0d0b09 55%, #080605 100%);
-    color: var(--foreground);
-    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 14.5px;
+    line-height: 1.45;
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
   }
 
-  .font-mono {
-    font-family: "Press Start 2P", ui-monospace, monospace;
-    font-variant-numeric: tabular-nums;
+  body:not(.overlay-body) {
+    background:
+      radial-gradient(ellipse 65% 38% at 25% 0%, var(--ambient-a) 0%, transparent 65%),
+      radial-gradient(ellipse 65% 38% at 75% 0%, var(--ambient-b) 0%, transparent 65%),
+      linear-gradient(180deg, #101218 0%, var(--bg-base) 50%, var(--bg-void) 100%);
+    min-height: 100vh;
   }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thick Sculpted Obsidian Panel with fixed 10px corner gems */
+.obsidian-panel {
+  position: relative;
+  border-radius: 10px;
+  border: 4px solid var(--obsidian-rim);
+  background:
+    var(--stone-grain),
+    linear-gradient(180deg, var(--obsidian-top) 0%, var(--obsidian-mid) 50%, var(--obsidian-bot) 100%);
+  box-shadow:
+    0 0 0 1px #060709,
+    0 0 0 3px var(--obsidian-rim-outer),
+    0 14px 30px rgba(0, 0, 0, 0.82),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.11),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.85);
+}
+
+.obsidian-hud {
+  position: relative;
+  border-radius: 10px;
+  border: 3px solid var(--obsidian-rim);
+  background: rgba(12, 14, 20, 0.92);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 0 0 1px #060709,
+    0 0 0 2px var(--obsidian-rim-outer),
+    0 12px 28px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.obsidian-panel-gems::before,
+.obsidian-panel-gems::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  height: 10px;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    radial-gradient(circle at 5px 5px, var(--gem-core) 0, var(--gem-mid) 2.2px, var(--gem-deep) 3.8px, var(--gem-bezel) 4.8px, transparent 5.2px) left center / 10px 10px no-repeat,
+    radial-gradient(circle at 5px 5px, var(--gem-core) 0, var(--gem-mid) 2.2px, var(--gem-deep) 3.8px, var(--gem-bezel) 4.8px, transparent 5.2px) right center / 10px 10px no-repeat;
+  filter: drop-shadow(0 0 4px var(--accent-glow));
+}
+
+.obsidian-panel-gems::before {
+  top: 7px;
+}
+
+.obsidian-panel-gems::after {
+  bottom: 7px;
+}
+
+.obsidian-panel-alt::before,
+.obsidian-panel-alt::after {
+  background:
+    radial-gradient(circle at 5px 5px, var(--gem-alt-core) 0, var(--gem-alt-mid) 2.2px, var(--gem-alt-deep) 3.8px, var(--gem-bezel) 4.8px, transparent 5.2px) left center / 10px 10px no-repeat,
+    radial-gradient(circle at 5px 5px, var(--gem-alt-core) 0, var(--gem-alt-mid) 2.2px, var(--gem-alt-deep) 3.8px, var(--gem-bezel) 4.8px, transparent 5.2px) right center / 10px 10px no-repeat;
+}
+
+.obsidian-recess {
+  background: var(--obsidian-recess);
+  border: 1.5px solid var(--obsidian-rim);
+  border-radius: 7px;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.85);
 }

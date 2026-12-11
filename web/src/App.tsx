@@ -17,21 +17,21 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { Avatar, AvatarFallback } from '@/components/ui/8bit/avatar';
-import { Badge } from '@/components/ui/8bit/badge';
-import { Button } from '@/components/ui/8bit/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/8bit/card';
-import { Checkbox } from '@/components/ui/8bit/checkbox';
-import { Combobox, type ComboboxOption } from '@/components/ui/8bit/combobox';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from '@/components/ui/8bit/dropdown-menu';
-import { Input } from '@/components/ui/8bit/input';
-import { Label } from '@/components/ui/8bit/label';
+} from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Pagination,
   PaginationContent,
@@ -39,15 +39,15 @@ import {
   PaginationLink,
   PaginationNext,
   PaginationPrevious,
-} from '@/components/ui/8bit/pagination';
+} from '@/components/ui/pagination';
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/8bit/select';
-import { Spinner } from '@/components/ui/8bit/spinner';
+} from '@/components/ui/select';
+import { Spinner } from '@/components/ui/spinner';
 import {
   Table,
   TableBody,
@@ -55,8 +55,8 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/8bit/table';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/8bit/tooltip';
+} from '@/components/ui/table';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { LiveCoveragePanel } from './components/LiveCoveragePanel';
 import { ManualBook } from './components/ManualBook';
 import { OpportunityDrawer } from './components/OpportunityDrawer';
@@ -72,6 +72,8 @@ import {
   updateProfile,
 } from './lib/api';
 import { formatCategoryLabel } from './lib/categories';
+import { useObsidianTheme } from './lib/theme';
+import brandIcon from './assets/icon.jpg';
 import type {
   BoardResponse,
   BudgetCurrency,
@@ -108,7 +110,7 @@ const BUDGET_CURRENCY_META: Record<
 > = {
   exalt: { label: 'Exalted Orb', short: 'Ex', suffix: 'ex', fallbackColor: '#fbbf24', fallbackChar: 'E' },
   chaos: { label: 'Chaos Orb', short: 'Chaos', suffix: 'c', fallbackColor: '#38bdf8', fallbackChar: 'C' },
-  divine: { label: 'Divine Orb', short: 'Div', suffix: 'd', fallbackColor: '#e3c47a', fallbackChar: 'D' },
+  divine: { label: 'Divine Orb', short: 'Div', suffix: 'd', fallbackColor: '#e0b85c', fallbackChar: 'D' },
 };
 
 const HOP_OPTIONS = [2, 3, 4, 5];
@@ -170,6 +172,8 @@ function CurrencyIcon({
 }
 
 export function App() {
+  const [theme, setTheme] = useObsidianTheme();
+
   const isCompact = useMemo(() => {
     try {
       return new URLSearchParams(window.location.search).get('compact') === '1';
@@ -456,9 +460,9 @@ export function App() {
       const l1 = o.legs[1];
       const buyRatio = l0.effective_ratio > 0 ? l0.effective_ratio.toPrecision(3) : '?';
       const sellRatio = l1.effective_ratio > 0 ? l1.effective_ratio.toPrecision(3) : '?';
-      return `${buyRatio} -> ${sellRatio}`;
+      return `${buyRatio} \u2192 ${sellRatio}`;
     }
-    return o.leg_summaries[0] || o.path.join(' -> ');
+    return o.leg_summaries[0] || o.path.join(' \u2192 ');
   };
 
   const formatProfitInSelectedCurrency = (o: Opportunity): string => {
@@ -492,7 +496,7 @@ export function App() {
       return;
     }
     const label =
-      o.kind === 'spread' && o.path.length >= 2 ? `${o.path[1]} / ${o.path[0]}` : o.path.join(' -> ');
+      o.kind === 'spread' && o.path.length >= 2 ? `${o.path[1]} / ${o.path[0]}` : o.path.join(' \u2192 ');
     const entry: PinnedFlip = {
       id: o.opportunity_id,
       label,
@@ -504,231 +508,271 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen text-[#ebe0cc]">
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b-4 border-[#6e552c] bg-[#14100c]/95 shadow-lg">
+    <div className="min-h-screen text-[var(--text-primary)]">
+      {/* Normal-flow Sticky Header (Zero overlap) */}
+      <header className="sticky top-0 z-30 border-b-[3px] border-[var(--obsidian-rim)] bg-[rgba(10,11,15,0.94)] backdrop-blur-md shadow-[0_8px_26px_rgba(0,0,0,0.78)]">
         <div
-          className={`mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 ${
-            isCompact ? 'px-3 py-2.5' : 'px-5 py-3'
+          className={`mx-auto flex max-w-[1360px] flex-col gap-2.5 ${
+            isCompact ? 'px-4 pt-2.5' : 'px-6 pt-3'
           }`}
         >
-          <div>
-            <div className="flex flex-wrap items-center gap-4">
-              <h1
-                className={`retro text-[#f4d78b] ${
-                  isCompact ? 'text-xs' : 'text-sm'
-                }`}
+          {/* Row 1: Silver Brand Icon + Status + Meta + Theme Switcher + Profile */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div
+                title="Hideout Warrior"
+                className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] border-[1.5px] border-[var(--obsidian-edge)] bg-[#090a0e] shadow-[0_2px_8px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.14)]"
               >
-                HIDEOUT WARRIOR
-              </h1>
-              <Badge
-                font="normal"
-                className={
-                  wsConnected
-                    ? 'bg-emerald-800 border-emerald-700 text-emerald-100 text-[11px]'
-                    : 'bg-stone-800 border-stone-700 text-stone-300 text-[11px]'
-                }
-              >
-                {wsConnected ? <Wifi className="h-3 w-3 mr-1" /> : <WifiOff className="h-3 w-3 mr-1" />}
+                <img
+                  src={brandIcon}
+                  alt="Hideout Warrior"
+                  className="h-9 w-9 object-contain grayscale brightness-125 contrast-125 mix-blend-lighten"
+                />
+              </div>
+
+              <Badge variant={wsConnected ? 'success' : 'secondary'}>
+                {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
                 {wsConnected ? 'Live' : 'Offline'}
               </Badge>
+
+              <p className="text-xs text-[var(--text-secondary)]">
+                {board ? (
+                  <>
+                    League: <strong className="text-[var(--silver-bright)]">{board.league}</strong> &bull;{' '}
+                    Source: <strong className="text-[var(--silver-bright)]">{board.source.toUpperCase()}</strong> &bull;{' '}
+                    <span className="font-mono">{board.updated_utc}</span>
+                  </>
+                ) : (
+                  'Loading market snapshot...'
+                )}
+              </p>
             </div>
-            <p className="text-xs text-[#9c8d77] mt-1">
-              {board
-                ? `League: ${board.league} \u2022 Source: ${board.source.toUpperCase()} \u2022 Updated: ${board.updated_utc} \u2022 ${filteredAndSorted.length}/${rawOpps.length} opps`
-                : 'Loading market snapshot...'}
-            </p>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Theme Switcher */}
+              <div
+                role="group"
+                aria-label="Color theme switcher"
+                className="obsidian-recess inline-flex items-center gap-1 p-1"
+              >
+                <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Theme:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTheme('gold')}
+                  className={`inline-flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-all ${
+                    theme === 'gold'
+                      ? 'border-[var(--accent-dim)] bg-[var(--obsidian-hover)] text-[var(--silver-bright)] shadow-[0_0_8px_var(--accent-glow)]'
+                      : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span className="h-2 w-2 rounded-full bg-[#f5d88c]" />
+                  Obsidian &amp; Gold
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme('arcane')}
+                  className={`inline-flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-all ${
+                    theme === 'arcane'
+                      ? 'border-[var(--accent-dim)] bg-[var(--obsidian-hover)] text-[var(--silver-bright)] shadow-[0_0_8px_var(--accent-glow)]'
+                      : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ background: 'linear-gradient(135deg, #60a5fa, #c084fc)' }}
+                  />
+                  Obsidian &amp; Arcane
+                </button>
+              </div>
+
+              {/* Trader Profile */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="gap-2 h-8"
+                    title="Customize your IP-bound trader name & claim badge color"
+                  >
+                    <Avatar className="h-5 w-5 border-none">
+                      <AvatarFallback
+                        style={{ backgroundColor: userColor, color: '#090a0e' }}
+                        className="text-[10px] font-bold"
+                      >
+                        {initials}
+                      </AvatarFallback>
+                    </Avatar>
+                    <span>{currentUser}</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-72 p-3">
+                  <DropdownMenuLabel className="font-display text-xs text-[var(--accent-bright)] flex items-center justify-between">
+                    <span>Trader Profile</span>
+                    <span className="font-mono text-[11px] font-normal text-[var(--text-secondary)]">
+                      {identity.ip ? `IP: ${identity.ip}` : 'Local'}
+                    </span>
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <form onSubmit={handleSaveProfile} className="space-y-3 p-1.5">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="prof-nick">Display Name (Claims &amp; OCR)</Label>
+                      <Input
+                        id="prof-nick"
+                        value={nickDraft}
+                        onChange={(e) => setNickDraft(e.target.value)}
+                        maxLength={28}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] block">
+                        Claim Badge Color
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {profileColors.map((col) => (
+                          <button
+                            key={col}
+                            type="button"
+                            onClick={() => setColorDraft(col)}
+                            style={{ backgroundColor: col }}
+                            className={`h-5 w-5 rounded-[4px] border-2 cursor-pointer transition-transform ${
+                              colorDraft === col
+                                ? 'border-white scale-110'
+                                : 'border-black/60 opacity-80 hover:opacity-100'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex justify-end pt-1">
+                      <Button type="submit" variant="primary" size="sm" disabled={savingProfile}>
+                        {savingProfile ? 'Saving...' : 'Save Profile'}
+                      </Button>
+                    </div>
+                  </form>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            <Badge
-              font="normal"
-              variant="secondary"
-              className="px-2.5 py-1 font-mono text-xs gap-1.5"
-            >
-              <CurrencyIcon
-                src={board?.highlights.divine_icon_src}
-                fallbackText="D"
-                fallbackColor="#e3c47a"
-              />
-              <span>1 Div =</span>
-              <strong className="text-[#e3c47a]">{board?.highlights.divine_to_exalt ?? '--'}</strong>
-              <CurrencyIcon
-                src={board?.highlights.exalt_icon_src}
-                fallbackText="E"
-                fallbackColor="#fbbf24"
-              />
-              <span className="text-[#9c8d77]">Ex</span>
-              {divExChange !== null && divExChange !== 0 && (
-                <span
-                  className={`text-[9px] ml-1 ${
-                    divExChange > 0 ? 'text-[#4ade80]' : 'text-[#f87171]'
-                  }`}
-                >
-                  ({divExChange > 0 ? '+' : ''}
-                  {divExChange}%)
-                </span>
-              )}
-            </Badge>
-
-            <Badge
-              font="normal"
-              variant="secondary"
-              className="px-2.5 py-1 font-mono text-xs gap-1.5"
-            >
-              <CurrencyIcon
-                src={board?.highlights.chaos_icon_src}
-                fallbackText="C"
-                fallbackColor="#38bdf8"
-              />
-              <span>1 Chaos =</span>
-              <strong className="text-[#e3c47a]">{board?.highlights.chaos_to_exalt ?? '--'}</strong>
-              <CurrencyIcon
-                src={board?.highlights.exalt_icon_src}
-                fallbackText="E"
-                fallbackColor="#fbbf24"
-              />
-              <span className="text-[#9c8d77]">Ex</span>
-              {divExChange !== null && divExChange !== 0 && (
-                <span
-                  className={`text-[9px] ml-1 ${
-                    divExChange > 0 ? 'text-[#4ade80]' : 'text-[#f87171]'
-                  }`}
-                >
-                  ({divExChange > 0 ? '+' : ''}
-                  {divExChange}%)
-                </span>
-              )}
-            </Badge>
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  font="normal"
-                  variant="outline"
-                  size="sm"
-                  className="gap-2"
-                  title="Customize your IP-bound trader name & claim badge color"
-                >
-                  <Avatar font="normal" className="size-5">
-                    <AvatarFallback
-                      style={{ backgroundColor: userColor, color: '#0d0b09' }}
-                      className="text-[10px] font-bold"
-                    >
-                      {initials}
-                    </AvatarFallback>
-                  </Avatar>
-                  <span className="font-semibold">{currentUser}</span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent font="normal" align="end" className="w-72 p-3">
-                <DropdownMenuLabel className="retro text-[10px] text-[#e3c47a] flex items-center justify-between">
-                  <span>Trader Profile</span>
-                  <span className="font-mono text-[10px] text-[#9c8d77] font-sans">
-                    {identity.ip ? `IP: ${identity.ip}` : 'Local'}
+          {/* Row 2: Recessed Ticker Bar */}
+          <div className="obsidian-recess flex flex-wrap items-center justify-between gap-3 px-3.5 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-5">
+              <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <CurrencyIcon
+                  src={board?.highlights.divine_icon_src}
+                  fallbackText="D"
+                  fallbackColor="#e0b85c"
+                />
+                <span>1 Div =</span>
+                <strong className="font-mono text-[var(--silver-bright)]">
+                  {board?.highlights.divine_to_exalt ?? '--'} Ex
+                </strong>
+                {divExChange !== null && divExChange !== 0 && (
+                  <span
+                    className={`font-mono text-[11px] ${
+                      divExChange > 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                    }`}
+                  >
+                    ({divExChange > 0 ? '+' : ''}
+                    {divExChange}%)
                   </span>
-                </DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <form onSubmit={handleSaveProfile} className="space-y-3 p-2">
-                  <div className="space-y-1.5">
-                    <Label font="normal" htmlFor="prof-nick" className="text-xs text-[#c7b89e]">
-                      Display Name (Claims &amp; OCR)
-                    </Label>
-                    <Input
-                      id="prof-nick"
-                      font="normal"
-                      value={nickDraft}
-                      onChange={(e) => setNickDraft(e.target.value)}
-                      maxLength={28}
-                      className="w-full text-xs"
+                )}
+              </span>
+
+              <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <CurrencyIcon
+                  src={board?.highlights.chaos_icon_src}
+                  fallbackText="C"
+                  fallbackColor="#38bdf8"
+                />
+                <span>1 Chaos =</span>
+                <strong className="font-mono text-[var(--silver-bright)]">
+                  {board?.highlights.chaos_to_exalt ?? '--'} Ex
+                </strong>
+                {divExChange !== null && divExChange !== 0 && (
+                  <span
+                    className={`font-mono text-[11px] ${
+                      divExChange > 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                    }`}
+                  >
+                    ({divExChange > 0 ? '+' : ''}
+                    {divExChange}%)
+                  </span>
+                )}
+              </span>
+            </div>
+
+            <span className="font-mono text-[var(--text-secondary)]">
+              {filteredAndSorted.length} / {rawOpps.length} opps
+            </span>
+          </div>
+
+          {/* Row 3: Tab Bar */}
+          <div className="flex items-center justify-between gap-3">
+            <nav className="flex items-center gap-1.5" aria-label="Primary sections">
+              {(
+                [
+                  ['opportunities', 'Opportunities', String(filteredAndSorted.length), Activity],
+                  ['coverage', 'Live Coverage', `${freshCount} fresh`, Radio],
+                  ['manual', 'Manual Book', null, BookOpen],
+                ] as const
+              ).map(([key, label, count, Icon]) => {
+                const active = tab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setTab(key)}
+                    className={`inline-flex items-center gap-2 rounded-t-[6px] border-b-[3px] px-3.5 py-2 text-sm font-semibold cursor-pointer transition-colors ${
+                      active
+                        ? 'border-b-[var(--accent)] bg-[rgba(255,255,255,0.05)] text-[var(--silver-bright)]'
+                        : 'border-b-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[rgba(255,255,255,0.03)]'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-3.5 w-3.5 ${
+                        key === 'coverage' ? 'text-[var(--green)]' : ''
+                      }`}
                     />
-                  </div>
-                  <div className="space-y-1.5">
-                    <span className="text-xs text-[#c7b89e] block">Claim Badge Color</span>
-                    <div className="flex flex-wrap gap-2">
-                      {profileColors.map((col) => (
-                        <button
-                          key={col}
-                          type="button"
-                          onClick={() => setColorDraft(col)}
-                          style={{ backgroundColor: col }}
-                          className={`h-5 w-5 rounded-none border-2 cursor-pointer transition-transform ${
-                            colorDraft === col
-                              ? 'border-white scale-110'
-                              : 'border-black/60 opacity-80 hover:opacity-100'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                  <div className="flex justify-end pt-1">
-                    <Button type="submit" font="normal" size="sm" disabled={savingProfile}>
-                      {savingProfile ? 'Saving...' : 'Save Profile'}
-                    </Button>
-                  </div>
-                </form>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                    <span>{label}</span>
+                    {count !== null && (
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[11px] ${
+                          active
+                            ? 'border-[var(--accent-dim)] bg-[var(--obsidian-recess)] text-[var(--accent-bright)]'
+                            : 'border-[var(--obsidian-edge)] bg-[var(--obsidian-recess)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {loading && (
+              <div className="flex items-center gap-2 text-xs text-[var(--accent-bright)] pb-1">
+                <Spinner />
+                <span>Scanning market...</span>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
-      <main className={`mx-auto max-w-[1440px] ${isCompact ? 'p-3 space-y-4' : 'p-5 space-y-5'}`}>
-        {/* Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-1.5">
-          <div className="flex flex-wrap gap-3 text-xs">
-            <Button
-              type="button"
-              font="normal"
-              size="sm"
-              variant={tab === 'opportunities' ? 'default' : 'secondary'}
-              onClick={() => setTab('opportunities')}
-            >
-              <Activity className="h-3.5 w-3.5" />
-              Opportunities ({filteredAndSorted.length})
-            </Button>
-            <Button
-              type="button"
-              font="normal"
-              size="sm"
-              variant={tab === 'coverage' ? 'default' : 'secondary'}
-              onClick={() => setTab('coverage')}
-            >
-              <Radio className="h-3.5 w-3.5 text-[#4ade80]" />
-              Live Coverage ({freshCount} fresh)
-            </Button>
-            <Button
-              type="button"
-              font="normal"
-              size="sm"
-              variant={tab === 'manual' ? 'default' : 'secondary'}
-              onClick={() => setTab('manual')}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              Manual Book
-            </Button>
-          </div>
-
-          {loading && (
-            <div className="flex items-center gap-2 text-xs text-[#e3c47a]">
-              <Spinner variant="diamond" className="size-4 text-[#e3c47a]" />
-              <span>Scanning market...</span>
-            </div>
-          )}
-        </div>
-
-        {/* Row 1 Controls Bar: 3 Beginner Controls + Collapsible Advanced */}
+      <main className={`mx-auto max-w-[1360px] ${isCompact ? 'p-4 space-y-4' : 'p-6 space-y-5'}`}>
+        {/* Controls Bar */}
         {tab !== 'manual' && (
-          <Card font="normal" className="mx-1.5">
-            <CardContent font="normal" className="p-4 space-y-4 text-[10px]">
-              <div className="flex flex-wrap items-end gap-x-5 gap-y-4">
-                {/* 1. Currency-Agnostic Budget Selector (with Icons) */}
-                <div className="flex flex-col gap-2">
-                  <Label font="normal" htmlFor="ctl-budget" className="text-[9px] text-[#9c8d77]">
-                    Your Budget
-                  </Label>
-                  <div className="flex flex-wrap items-center gap-3">
+          <Card>
+            <CardContent className="p-5 sm:px-6 space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                {/* 1. Budget Selector + Segmented Presets */}
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="ctl-budget">Your Budget</Label>
+                  <div className="flex flex-wrap items-center gap-2">
                     <Select
                       value={budgetCurrency}
                       onValueChange={(v) => {
@@ -737,10 +781,10 @@ export function App() {
                         setBudget(BUDGET_PRESETS_BY_CURRENCY[next][1]);
                       }}
                     >
-                      <SelectTrigger aria-label="Budget Currency" font="normal" className="w-48 text-[10px]">
-                        <SelectValue font="normal" />
+                      <SelectTrigger aria-label="Budget Currency" className="w-40">
+                        <SelectValue />
                       </SelectTrigger>
-                      <SelectContent font="normal">
+                      <SelectContent>
                         {(['exalt', 'chaos', 'divine'] as BudgetCurrency[]).map((cur) => {
                           const cm = BUDGET_CURRENCY_META[cur];
                           const iconSrc =
@@ -750,7 +794,7 @@ export function App() {
                                 ? board?.highlights.chaos_icon_src
                                 : board?.highlights.divine_icon_src;
                           return (
-                            <SelectItem key={cur} value={cur} className="text-[10px]">
+                            <SelectItem key={cur} value={cur}>
                               <span className="inline-flex items-center gap-2">
                                 <CurrencyIcon
                                   src={iconSrc}
@@ -767,51 +811,59 @@ export function App() {
 
                     <Input
                       id="ctl-budget"
-                      font="normal"
                       type="number"
                       min="0"
                       step="1"
                       placeholder={`Per 1 ${activeCurrencyMeta.short}`}
                       value={budget}
                       onChange={(e) => setBudget(e.target.value)}
-                      className="w-28 font-mono text-[10px]"
+                      className="w-24 font-mono"
                     />
 
-                    {budgetPresets.map((preset) => (
-                      <Button
-                        key={preset}
+                    <div
+                      role="group"
+                      aria-label="Budget presets"
+                      className="obsidian-recess inline-flex h-9 overflow-hidden"
+                    >
+                      {budgetPresets.map((preset) => {
+                        const active = budget === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setBudget(preset)}
+                            style={active ? { background: 'var(--seg-active-bg)' } : undefined}
+                            className={`border-r border-[var(--obsidian-rim)] px-2.5 font-mono text-xs cursor-pointer transition-colors ${
+                              active
+                                ? 'font-semibold text-white'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/5'
+                            }`}
+                          >
+                            {preset}
+                            {activeCurrencyMeta.suffix}
+                          </button>
+                        );
+                      })}
+                      <button
                         type="button"
-                        font="normal"
-                        size="sm"
-                        variant={budget === preset ? 'default' : 'outline'}
-                        onClick={() => setBudget(preset)}
-                        className="font-mono text-[9px] px-2.5"
-                      >
-                        {preset}
-                        {activeCurrencyMeta.suffix}
-                      </Button>
-                    ))}
-                    {budget && (
-                      <Button
-                        type="button"
-                        font="normal"
-                        size="sm"
-                        variant="ghost"
                         onClick={() => setBudget('')}
-                        className="text-[9px]"
+                        style={!budget ? { background: 'var(--seg-active-bg)' } : undefined}
+                        className={`px-2.5 font-mono text-xs cursor-pointer transition-colors ${
+                          !budget
+                            ? 'font-semibold text-white'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/5'
+                        }`}
                       >
                         All
-                      </Button>
-                    )}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                {/* 2. 8bitcn Currency Combobox */}
+                {/* 2. Currency Combobox */}
                 {tab === 'opportunities' && (
-                  <div className="flex flex-col gap-2 min-w-64 flex-1 max-w-sm">
-                    <Label font="normal" className="text-[9px] text-[#9c8d77]">
-                      Find Currency / Item
-                    </Label>
+                  <div className="flex flex-col gap-1.5 min-w-60 flex-1 max-w-md">
+                    <Label>Find Currency / Item</Label>
                     <Combobox
                       options={currencyComboboxOptions}
                       value={query}
@@ -822,26 +874,21 @@ export function App() {
                   </div>
                 )}
 
-                {/* 3. Simple / Advanced Mode Toggle + Refresh */}
-                <div className="flex items-center gap-3 ml-auto">
+                {/* 3. Advanced & Refresh */}
+                <div className="flex items-center gap-2.5 ml-auto">
                   <Button
                     type="button"
-                    font="normal"
-                    size="sm"
-                    variant={advancedMode ? 'default' : 'outline'}
+                    variant={advancedMode ? 'primary' : 'default'}
                     onClick={() => setAdvancedMode((v) => !v)}
-                    className="text-[9px]"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     {advancedMode ? 'Simple View' : 'Advanced'}
                   </Button>
                   <Button
                     type="button"
-                    font="normal"
-                    size="sm"
+                    variant="primary"
                     onClick={() => void load(true)}
                     disabled={loading}
-                    className="text-[9px]"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
                     Refresh
@@ -851,43 +898,42 @@ export function App() {
 
               {/* Collapsible Advanced Power-User Controls */}
               {advancedMode && (
-                <div className="pt-3 border-t-2 border-[#4a3922] flex flex-wrap items-end gap-x-5 gap-y-4">
-                  <div className="flex items-center gap-2.5 h-9 px-1">
+                <div className="pt-4 border-t border-[var(--obsidian-rim)] flex flex-wrap items-end gap-x-5 gap-y-4">
+                  <div className="flex items-center gap-2 h-9">
                     <Checkbox
                       id="chk-budget"
-                      font="normal"
                       checked={budgetCheck}
                       onCheckedChange={(v) => setBudgetCheck(v === true)}
                     />
-                    <Label font="normal" htmlFor="chk-budget" className="text-[9px] cursor-pointer">
+                    <Label htmlFor="chk-budget" className="cursor-pointer normal-case text-xs">
                       Budget Check
                     </Label>
                   </div>
 
-                  <div className="flex items-center gap-2.5 h-9 px-1">
+                  <div className="flex items-center gap-2 h-9">
                     <Checkbox
                       id="chk-thin-walls"
-                      font="normal"
                       checked={skipThinWalls}
                       onCheckedChange={(v) => setSkipThinWalls(v === true)}
                     />
-                    <Label font="normal" htmlFor="chk-thin-walls" className="text-[9px] cursor-pointer">
+                    <Label htmlFor="chk-thin-walls" className="cursor-pointer normal-case text-xs">
                       Skip Thin Walls
                     </Label>
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-[9px] text-[#9c8d77]">Max Hops</span>
-                    <div className="inline-flex gap-2.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Max Hops
+                    </span>
+                    <div className="inline-flex gap-1.5">
                       {HOP_OPTIONS.map((n) => (
                         <Button
                           key={n}
                           type="button"
-                          font="normal"
                           size="sm"
-                          variant={steps === n ? 'default' : 'outline'}
+                          variant={steps === n ? 'primary' : 'secondary'}
                           onClick={() => setSteps(n)}
-                          className="font-mono w-9 text-[9px]"
+                          className="font-mono w-8 h-9"
                         >
                           {n}
                         </Button>
@@ -896,32 +942,27 @@ export function App() {
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <Label font="normal" htmlFor="ctl-min-roi" className="text-[9px] text-[#9c8d77]">
-                      Min ROI %
-                    </Label>
+                    <Label htmlFor="ctl-min-roi">Min ROI %</Label>
                     <Input
                       id="ctl-min-roi"
-                      font="normal"
                       type="number"
                       min="0"
                       step="0.5"
                       value={minRoi}
                       onChange={(e) => setMinRoi(e.target.value)}
-                      className="w-20 font-mono text-[10px]"
+                      className="w-20 font-mono"
                     />
                   </div>
 
                   <div className="flex flex-col gap-1.5 min-w-44">
-                    <Label font="normal" htmlFor="ctl-source" className="text-[9px] text-[#9c8d77]">
-                      API Source
-                    </Label>
+                    <Label htmlFor="ctl-source">API Source</Label>
                     <Select value={source} onValueChange={(v) => setSource(v as MarketSource)}>
-                      <SelectTrigger id="ctl-source" font="normal" className="w-full text-[9px]">
-                        <SelectValue font="normal" />
+                      <SelectTrigger id="ctl-source">
+                        <SelectValue />
                       </SelectTrigger>
-                      <SelectContent font="normal">
+                      <SelectContent>
                         {(Object.keys(SOURCE_LABELS) as MarketSource[]).map((k) => (
-                          <SelectItem key={k} value={k} className="text-[9px]">
+                          <SelectItem key={k} value={k}>
                             {SOURCE_LABELS[k]}
                           </SelectItem>
                         ))}
@@ -930,16 +971,14 @@ export function App() {
                   </div>
 
                   <div className="flex flex-col gap-1.5 min-w-44">
-                    <Label font="normal" htmlFor="ctl-strategy" className="text-[9px] text-[#9c8d77]">
-                      Flip Strategy
-                    </Label>
+                    <Label htmlFor="ctl-strategy">Flip Strategy</Label>
                     <Select value={strategy} onValueChange={(v) => setStrategy(v as FlipStrategy)}>
-                      <SelectTrigger id="ctl-strategy" font="normal" className="w-full text-[9px]">
-                        <SelectValue font="normal" />
+                      <SelectTrigger id="ctl-strategy">
+                        <SelectValue />
                       </SelectTrigger>
-                      <SelectContent font="normal">
+                      <SelectContent>
                         {(Object.keys(STRATEGY_LABELS) as FlipStrategy[]).map((k) => (
-                          <SelectItem key={k} value={k} className="text-[9px]">
+                          <SelectItem key={k} value={k}>
                             {STRATEGY_LABELS[k]}
                           </SelectItem>
                         ))}
@@ -948,16 +987,14 @@ export function App() {
                   </div>
 
                   <div className="flex flex-col gap-1.5 min-w-40">
-                    <Label font="normal" htmlFor="ctl-mode" className="text-[9px] text-[#9c8d77]">
-                      Pricing Mode
-                    </Label>
+                    <Label htmlFor="ctl-mode">Pricing Mode</Label>
                     <Select value={mode} onValueChange={(v) => setMode(v as PricingModeFilter)}>
-                      <SelectTrigger id="ctl-mode" font="normal" className="w-full text-[9px]">
-                        <SelectValue font="normal" />
+                      <SelectTrigger id="ctl-mode">
+                        <SelectValue />
                       </SelectTrigger>
-                      <SelectContent font="normal">
+                      <SelectContent>
                         {(Object.keys(MODE_LABELS) as PricingModeFilter[]).map((k) => (
-                          <SelectItem key={k} value={k} className="text-[9px]">
+                          <SelectItem key={k} value={k}>
                             {MODE_LABELS[k]}
                           </SelectItem>
                         ))}
@@ -970,24 +1007,24 @@ export function App() {
           </Card>
         )}
 
-        {/* Row 2 Quick Filters (Only shown in Advanced mode, plus Pinned Flips strip) */}
+        {/* Row 2 Quick Filters (Advanced mode) */}
         {tab === 'opportunities' && advancedMode && (
-          <Card font="normal" className="mx-1.5">
-            <CardContent font="normal" className="px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-3 text-[9px]">
-              <div className="inline-flex gap-2.5">
-                {([
-                  ['ALL', 'All Types'],
-                  ['spread', 'Spread'],
-                  ['arb', 'Cycle Arb'],
-                ] as const).map(([k, lbl]) => (
+          <Card gem="none">
+            <CardContent className="px-5 py-3 flex flex-wrap items-center gap-x-5 gap-y-3">
+              <div className="inline-flex gap-2">
+                {(
+                  [
+                    ['ALL', 'All Types'],
+                    ['spread', 'Spread'],
+                    ['arb', 'Cycle Arb'],
+                  ] as const
+                ).map(([k, lbl]) => (
                   <Button
                     key={k}
                     type="button"
-                    font="normal"
                     size="sm"
-                    variant={kindFilter === k ? 'default' : 'outline'}
+                    variant={kindFilter === k ? 'primary' : 'secondary'}
                     onClick={() => setKindFilter(k)}
-                    className="text-[9px]"
                   >
                     {lbl}
                   </Button>
@@ -996,13 +1033,13 @@ export function App() {
 
               <div className="min-w-44">
                 <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                  <SelectTrigger aria-label="Category filter" font="normal" className="w-full text-[9px]">
-                    <SelectValue font="normal" />
+                  <SelectTrigger aria-label="Category filter">
+                    <SelectValue />
                   </SelectTrigger>
-                  <SelectContent font="normal">
-                    <SelectItem value="ALL" className="text-[9px]">All Categories</SelectItem>
+                  <SelectContent>
+                    <SelectItem value="ALL">All Categories</SelectItem>
                     {availableCategories.map((cat) => (
-                      <SelectItem key={cat} value={cat} className="text-[9px]">
+                      <SelectItem key={cat} value={cat}>
                         {formatCategoryLabel(cat)}
                       </SelectItem>
                     ))}
@@ -1010,52 +1047,50 @@ export function App() {
                 </Select>
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <Checkbox
                   id="chk-live-only"
-                  font="normal"
                   checked={liveOnly}
                   onCheckedChange={(v) => setLiveOnly(v === true)}
                 />
-                <Label htmlFor="chk-live-only" font="normal" className="inline-flex items-center gap-1.5 text-[9px] cursor-pointer">
-                  <Radio className="h-3.5 w-3.5 text-[#4ade80]" /> Live Only
+                <Label htmlFor="chk-live-only" className="inline-flex items-center gap-1.5 cursor-pointer normal-case text-xs">
+                  <Radio className="h-3.5 w-3.5 text-[var(--green)]" /> Live Only
                 </Label>
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <Checkbox
                   id="chk-hide-risky"
-                  font="normal"
                   checked={hideRisky}
                   onCheckedChange={(v) => setHideRisky(v === true)}
                 />
-                <Label htmlFor="chk-hide-risky" font="normal" className="inline-flex items-center gap-1.5 text-[9px] cursor-pointer">
-                  <ShieldAlert className="h-3.5 w-3.5 text-[#fbbf24]" /> Hide Risky / Dumps
+                <Label htmlFor="chk-hide-risky" className="inline-flex items-center gap-1.5 cursor-pointer normal-case text-xs">
+                  <ShieldAlert className="h-3.5 w-3.5 text-amber-400" /> Hide Risky / Dumps
                 </Label>
               </div>
             </CardContent>
           </Card>
         )}
 
-        {/* Pinned Active Flips Bar (League-Start QoL) */}
+        {/* Pinned Active Flips Bar */}
         {tab === 'opportunities' && pinnedFlips.length > 0 && (
-          <div className="mx-1.5 flex flex-wrap items-center gap-3 rounded border-2 border-[#c8a96e] bg-[#1a140d] px-4 py-2.5 text-[9px]">
-            <span className="text-[#f4d78b] inline-flex items-center gap-1.5 font-bold">
+          <div className="obsidian-recess flex flex-wrap items-center gap-3 px-4 py-2.5 text-xs border-[var(--accent-dim)]">
+            <span className="text-[var(--accent-bright)] inline-flex items-center gap-1.5 font-semibold">
               <Pin className="h-3.5 w-3.5" /> PINNED:
             </span>
             {pinnedFlips.map((pf) => (
               <div
                 key={pf.id}
-                className="inline-flex items-center gap-2 rounded border border-[#6e552c] bg-[#0e0b08] px-2.5 py-1.5"
+                className="inline-flex items-center gap-2 rounded-[6px] border border-[var(--obsidian-edge)] bg-[var(--obsidian-mid)] px-2.5 py-1"
               >
-                <span className="text-[#ebe0cc]">{pf.label}</span>
-                <span className="text-[#9c8d77]">({pf.buySell})</span>
-                <span className="text-[#4ade80]">{pf.profitText}</span>
+                <span className="text-[var(--text-primary)]">{pf.label}</span>
+                <span className="font-mono text-[var(--text-secondary)]">({pf.buySell})</span>
+                <span className="font-mono text-[var(--green)]">{pf.profitText}</span>
                 <button
                   type="button"
                   title="Unpin flip"
                   onClick={() => savePins(pinnedFlips.filter((p) => p.id !== pf.id))}
-                  className="text-[#9c8d77] hover:text-[#f87171] cursor-pointer"
+                  className="text-[var(--text-muted)] hover:text-[var(--red)] cursor-pointer"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -1065,7 +1100,7 @@ export function App() {
         )}
 
         {error && (
-          <div className="mx-1.5 rounded border-2 border-[#f87171]/60 bg-[#220e0e] px-4 py-2.5 text-xs text-[#f87171]">
+          <div className="rounded-[8px] border border-[var(--red-border)] bg-red-950/40 px-4 py-3 text-xs text-[var(--red)]">
             {error}
           </div>
         )}
@@ -1080,447 +1115,433 @@ export function App() {
           />
         ) : (
           <>
-            {/* Highlights */}
+            {/* Highlights: Volume Surges & Dumping Watch */}
             {!isCompact && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 px-1.5 text-xs">
-                <Card font="normal">
-                  <CardHeader font="retro" className="pb-2">
-                    <CardTitle font="retro" className="flex items-center gap-2 text-xs text-[#e3c47a]">
-                      <Flame className="h-4 w-4 text-[#4ade80] shrink-0" /> Volume Surges
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <Card gem="alt" className="min-w-0">
+                  <CardHeader className="flex-row items-center justify-between space-y-0">
+                    <CardTitle className="flex items-center gap-2">
+                      <Flame className="h-4 w-4 text-[var(--green)] shrink-0" /> Volume Surges
                     </CardTitle>
+                    <span className="text-xs text-[var(--text-muted)]">vs 24h avg</span>
                   </CardHeader>
-                  <CardContent font="normal" className="flex flex-wrap gap-2.5">
+                  <CardContent className="space-y-2">
                     {surges.length > 0 ? (
                       surges.map((s) => (
-                        <Button
+                        <button
                           key={s.label}
                           type="button"
-                          font="normal"
-                          size="sm"
-                          variant="outline"
                           onClick={() => setQuery(s.item)}
                           title={`Click to filter by ${s.item}`}
+                          className="obsidian-recess flex w-full items-center justify-between gap-3 px-3 py-2 text-left cursor-pointer transition-colors hover:bg-[var(--obsidian-hover)] min-w-0"
                         >
-                          <span>{s.label}</span>
-                          <strong className="font-mono text-[#4ade80]">{s.surge_mult}×</strong>
-                          <span className="font-mono text-[#9c8d77]">({s.vol_div} Div/h)</span>
-                        </Button>
+                          <span className="truncate text-[var(--text-primary)] font-medium min-w-0">
+                            {s.label}
+                          </span>
+                          <span className="shrink-0 inline-flex items-center gap-2 font-mono text-xs">
+                            <strong className="text-[var(--green)]">{s.surge_mult}x</strong>
+                            <span className="text-[var(--text-secondary)]">({s.vol_div} Div/h)</span>
+                          </span>
+                        </button>
                       ))
                     ) : (
-                      <span className="text-[#9c8d77]">
+                      <p className="text-xs text-[var(--text-muted)]">
                         Collecting hourly baselines for volume surges...
-                      </span>
+                      </p>
                     )}
                   </CardContent>
                 </Card>
 
-                <Card font="normal">
-                  <CardHeader font="retro" className="pb-2">
-                    <CardTitle font="retro" className="flex items-center gap-2 text-xs text-[#e3c47a]">
-                      <TrendingDown className="h-4 w-4 text-[#f87171] shrink-0" /> Dumping Watch (&gt;5% Drop)
+                <Card className="min-w-0">
+                  <CardHeader className="flex-row items-center justify-between space-y-0">
+                    <CardTitle className="flex items-center gap-2 text-[var(--red)]">
+                      <TrendingDown className="h-4 w-4 text-[var(--red)] shrink-0" /> Dumping Watch (&gt;5% Drop)
                     </CardTitle>
+                    <span className="text-xs text-[var(--text-muted)]">1h delta</span>
                   </CardHeader>
-                  <CardContent font="normal" className="flex flex-wrap gap-3">
+                  <CardContent className="space-y-2">
                     {(board?.highlights.dumping_watch ?? []).length > 0 ? (
                       board!.highlights.dumping_watch.map(([name, drop]) => (
-                        <Badge
+                        <button
                           key={name}
-                          font="normal"
-                          variant="destructive"
-                          className="cursor-pointer px-2.5 py-1 text-xs"
+                          type="button"
                           onClick={() => setQuery(name)}
+                          className="flex w-full items-center justify-between gap-3 rounded-[6px] border border-[var(--red-border)] bg-[linear-gradient(90deg,rgba(127,29,29,0.28)_0%,var(--obsidian-recess)_100%)] px-3 py-2 text-left cursor-pointer transition-colors hover:brightness-110 min-w-0"
                         >
-                          {name} <strong className="font-mono ml-1">{drop}%</strong>
-                        </Badge>
+                          <span className="truncate text-[var(--text-primary)] font-medium min-w-0">
+                            {name}
+                          </span>
+                          <strong className="shrink-0 font-mono text-xs text-[var(--red)]">
+                            {drop}%
+                          </strong>
+                        </button>
                       ))
                     ) : (
-                      <span className="text-[#9c8d77]">None dropping &gt;5%</span>
+                      <p className="text-xs text-[var(--text-muted)]">None dropping &gt;5%</p>
                     )}
                   </CardContent>
                 </Card>
               </div>
             )}
 
-            {/* Signal Legend (Advanced mode only) */}
+            {/* Signal Legend (Advanced mode) */}
             {advancedMode && <SignalLegend />}
 
-            {/* Opportunities Table inside full-width 8bit Card */}
-            <Card font="normal" className="mx-1.5">
-              <CardContent font="normal" className="p-3">
-                <div className="overflow-x-auto">
-                  <Table font="normal" variant="borderless" className="w-full text-[10px]">
-                    <TableHeader>
-                      <TableRow className="text-[#e3c47a] text-[9px]">
-                        {!advancedMode ? (
-                          <>
-                            <TableHead className="py-3 px-3">Item</TableHead>
-                            <TableHead className="py-3 px-3">Buy &rarr; Sell</TableHead>
-                            <TableHead className="py-3 px-3">
-                              <button
-                                type="button"
-                                onClick={() => handleSort('profit')}
-                                className={`inline-flex items-center gap-1 cursor-pointer ${sortKey === 'profit' ? 'text-[#fff1cc]' : ''}`}
-                              >
-                                Est. Profit <ArrowUpDown className="h-3 w-3 opacity-70" />
-                              </button>
-                            </TableHead>
-                            <TableHead className="py-3 px-3">Speed</TableHead>
-                            <TableHead className="py-3 px-3">Safety</TableHead>
-                            <TableHead className="py-3 px-3 text-right">Pin</TableHead>
-                          </>
-                        ) : (
-                          <>
-                            <TableHead className="w-10">#</TableHead>
-                            <TableHead>Pair / Route</TableHead>
-                            <TableHead>Data</TableHead>
-                            <TableHead>
-                              <button
-                                type="button"
-                                onClick={() => handleSort('roi_pct')}
-                                className={`inline-flex items-center gap-1 cursor-pointer ${sortKey === 'roi_pct' ? 'text-[#fff1cc]' : ''}`}
-                              >
-                                ROI % <ArrowUpDown className="h-3 w-3 opacity-70" />
-                              </button>
-                            </TableHead>
-                            <TableHead>
-                              <button
-                                type="button"
-                                onClick={() => handleSort('profit')}
-                                className={`inline-flex items-center gap-1 cursor-pointer ${sortKey === 'profit' ? 'text-[#fff1cc]' : ''}`}
-                              >
-                                {hasBudget ? `Est (${activeCurrencyMeta.short})` : 'Per Unit'}{' '}
-                                <ArrowUpDown className="h-3 w-3 opacity-70" />
-                              </button>
-                            </TableHead>
-                            <TableHead>
-                              <button
-                                type="button"
-                                onClick={() => handleSort('safe_cap')}
-                                className={`inline-flex items-center gap-1 cursor-pointer ${sortKey === 'safe_cap' ? 'text-[#fff1cc]' : ''}`}
-                              >
-                                Safe Cap <ArrowUpDown className="h-3 w-3 opacity-70" />
-                              </button>
-                            </TableHead>
-                            {!isCompact && <TableHead>24h</TableHead>}
-                            <TableHead>
-                              <button
-                                type="button"
-                                onClick={() => handleSort('persist')}
-                                className={`inline-flex items-center gap-1 cursor-pointer ${sortKey === 'persist' ? 'text-[#fff1cc]' : ''}`}
-                              >
-                                Persist <ArrowUpDown className="h-3 w-3 opacity-70" />
-                              </button>
-                            </TableHead>
-                            <TableHead>
-                              <button
-                                type="button"
-                                onClick={() => handleSort('winrate')}
-                                className={`inline-flex items-center gap-1 cursor-pointer ${sortKey === 'winrate' ? 'text-[#fff1cc]' : ''}`}
-                              >
-                                Winrate <ArrowUpDown className="h-3 w-3 opacity-70" />
-                              </button>
-                            </TableHead>
-                            <TableHead>Signals</TableHead>
-                            <TableHead className="text-right">Claim</TableHead>
-                          </>
-                        )}
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {pagedOpps.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={!advancedMode ? 6 : isCompact ? 10 : 11} className="py-8 text-center text-[#9c8d77]">
-                            No matching opportunities found. Try adjusting filters or budget.
-                          </TableCell>
-                        </TableRow>
+            {/* Opportunities Table (generous inner padding so nothing overlaps corner gems) */}
+            <Card>
+              <CardContent className="p-5 sm:px-6 sm:py-5">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      {!advancedMode ? (
+                        <>
+                          <TableHead>Item Pair</TableHead>
+                          <TableHead className="text-right">Buy &rarr; Sell</TableHead>
+                          <TableHead className="text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSort('profit')}
+                              className={`inline-flex items-center justify-end gap-1 cursor-pointer ${
+                                sortKey === 'profit' ? 'text-[var(--accent-bright)]' : ''
+                              }`}
+                            >
+                              Est. Profit <ArrowUpDown className="h-3 w-3 opacity-75" />
+                            </button>
+                          </TableHead>
+                          <TableHead className="text-center">Speed</TableHead>
+                          <TableHead className="text-center">Safety</TableHead>
+                          <TableHead className="text-right">Pin</TableHead>
+                        </>
                       ) : (
-                        pagedOpps.map((o, idx) => {
-                          const rowNum = (safePage - 1) * PAGE_SIZE + idx + 1;
-                          const label =
-                            o.kind === 'spread' && o.path.length >= 2
-                              ? `${o.path[1]} / ${o.path[0]}`
-                              : o.path.join(' \u2192 ');
-                          const claim = claimMap.get(o.opportunity_id);
-                          const isMine =
-                            claim?.claimed_by?.toLowerCase() === currentUser.trim().toLowerCase();
-                          const claimColor = claim?.claimed_by_color || '#fbbf24';
-                          const isPinned = pinnedFlips.some((p) => p.id === o.opportunity_id);
-                          const safetyGrade = o.safety_grade || 'CAUTION';
-                          const safetyClass =
-                            safetyGrade === 'SAFE'
-                              ? 'bg-emerald-900/80 border-emerald-600 text-emerald-200'
-                              : safetyGrade === 'RISKY'
-                                ? 'bg-red-900/80 border-red-600 text-red-200'
-                                : 'bg-amber-900/80 border-amber-600 text-amber-200';
-                          const speedLabel = o.speed_label || 'MED';
+                        <>
+                          <TableHead className="w-10">#</TableHead>
+                          <TableHead>Pair / Route</TableHead>
+                          <TableHead>Data</TableHead>
+                          <TableHead className="text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSort('roi_pct')}
+                              className={`inline-flex items-center gap-1 cursor-pointer ${
+                                sortKey === 'roi_pct' ? 'text-[var(--accent-bright)]' : ''
+                              }`}
+                            >
+                              ROI % <ArrowUpDown className="h-3 w-3 opacity-75" />
+                            </button>
+                          </TableHead>
+                          <TableHead className="text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSort('profit')}
+                              className={`inline-flex items-center gap-1 cursor-pointer ${
+                                sortKey === 'profit' ? 'text-[var(--accent-bright)]' : ''
+                              }`}
+                            >
+                              {hasBudget ? `Est (${activeCurrencyMeta.short})` : 'Per Unit'}{' '}
+                              <ArrowUpDown className="h-3 w-3 opacity-75" />
+                            </button>
+                          </TableHead>
+                          <TableHead className="text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSort('safe_cap')}
+                              className={`inline-flex items-center gap-1 cursor-pointer ${
+                                sortKey === 'safe_cap' ? 'text-[var(--accent-bright)]' : ''
+                              }`}
+                            >
+                              Safe Cap <ArrowUpDown className="h-3 w-3 opacity-75" />
+                            </button>
+                          </TableHead>
+                          {!isCompact && <TableHead>24h</TableHead>}
+                          <TableHead>
+                            <button
+                              type="button"
+                              onClick={() => handleSort('persist')}
+                              className={`inline-flex items-center gap-1 cursor-pointer ${
+                                sortKey === 'persist' ? 'text-[var(--accent-bright)]' : ''
+                              }`}
+                            >
+                              Persist <ArrowUpDown className="h-3 w-3 opacity-75" />
+                            </button>
+                          </TableHead>
+                          <TableHead className="text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSort('winrate')}
+                              className={`inline-flex items-center gap-1 cursor-pointer ${
+                                sortKey === 'winrate' ? 'text-[var(--accent-bright)]' : ''
+                              }`}
+                            >
+                              Winrate <ArrowUpDown className="h-3 w-3 opacity-75" />
+                            </button>
+                          </TableHead>
+                          <TableHead>Signals</TableHead>
+                          <TableHead className="text-right">Claim</TableHead>
+                        </>
+                      )}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pagedOpps.length === 0 ? (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell
+                          colSpan={!advancedMode ? 6 : isCompact ? 10 : 11}
+                          className="py-10 text-center text-[var(--text-secondary)]"
+                        >
+                          No matching opportunities found. Try adjusting filters or budget.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      pagedOpps.map((o, idx) => {
+                        const rowNum = (safePage - 1) * PAGE_SIZE + idx + 1;
+                        const label =
+                          o.kind === 'spread' && o.path.length >= 2
+                            ? `${o.path[1]} / ${o.path[0]}`
+                            : o.path.join(' \u2192 ');
+                        const claim = claimMap.get(o.opportunity_id);
+                        const isMine =
+                          claim?.claimed_by?.toLowerCase() === currentUser.trim().toLowerCase();
+                        const claimColor = claim?.claimed_by_color || '#fbbf24';
+                        const isPinned = pinnedFlips.some((p) => p.id === o.opportunity_id);
+                        const safetyGrade = o.safety_grade || 'CAUTION';
+                        const safetyVariant =
+                          safetyGrade === 'SAFE'
+                            ? 'success'
+                            : safetyGrade === 'RISKY'
+                              ? 'destructive'
+                              : 'accent';
+                        const speedLabel = o.speed_label || 'MED';
+                        const speedVariant =
+                          speedLabel === 'FAST' ? 'info' : speedLabel === 'SLOW' ? 'secondary' : 'accent';
 
-                          if (!advancedMode) {
-                            return (
-                              <TableRow
-                                key={`${o.opportunity_id}-${rowNum}`}
-                                onClick={() => setSelectedOppId(o.opportunity_id)}
-                                className="cursor-pointer hover:bg-[#231b13]/80"
-                              >
-                                <TableCell className="py-3 px-3">
-                                  <div className="flex items-center gap-2.5 font-semibold whitespace-nowrap">
-                                    {o.icon_src && (
-                                      <img
-                                        src={o.icon_src}
-                                        alt=""
-                                        className="h-6 w-6 rounded bg-[#0d0b09] border border-[#4a3922] shrink-0"
-                                      />
-                                    )}
-                                    <span>{label}</span>
-                                    {o.has_live_override && (
-                                      <Badge
-                                        font="normal"
-                                        className="bg-emerald-800 border-emerald-700 text-emerald-100 text-[8px] px-1.5 py-0.5"
-                                      >
-                                        LIVE
-                                      </Badge>
-                                    )}
-                                    {claim && (
-                                      <Badge
-                                        font="normal"
-                                        variant="secondary"
-                                        style={{ color: claimColor }}
-                                        className="text-[8px] px-1.5 py-0.5"
-                                      >
-                                        {claim.claimed_by}
-                                      </Badge>
-                                    )}
-                                  </div>
-                                </TableCell>
-                                <TableCell className="py-3 px-3 font-mono text-[#c7b89e] whitespace-nowrap">
-                                  {formatBuySell(o)}
-                                </TableCell>
-                                <TableCell className="py-3 px-3 font-mono whitespace-nowrap">
-                                  <span className="font-bold text-[#e3c47a]">
-                                    {formatProfitInSelectedCurrency(o)}
-                                  </span>{' '}
-                                  <span className="text-[#4ade80] text-[9px]">
-                                    (+{o.roi_pct.toFixed(1)}%)
-                                  </span>
-                                </TableCell>
-                                <TableCell className="py-3 px-3 whitespace-nowrap">
-                                  <Badge font="normal" variant="outline" className="text-[8px] px-1.5 py-0.5">
-                                    {speedLabel}
-                                  </Badge>
-                                </TableCell>
-                                <TableCell className="py-3 px-3 whitespace-nowrap">
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <span className="inline-flex">
-                                        <Badge
-                                          font="normal"
-                                          className={`text-[8px] px-1.5 py-0.5 border ${safetyClass}`}
-                                        >
-                                          {safetyGrade}
-                                        </Badge>
-                                      </span>
-                                    </TooltipTrigger>
-                                    {o.safety_reason && (
-                                      <TooltipContent font="normal" className="max-w-xs text-[9px]">
-                                        {o.safety_reason}
-                                      </TooltipContent>
-                                    )}
-                                  </Tooltip>
-                                </TableCell>
-                                <TableCell
-                                  className="py-3 px-3 text-right"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleTogglePin(o);
-                                  }}
-                                >
-                                  <Button
-                                    type="button"
-                                    font="normal"
-                                    size="sm"
-                                    variant={isPinned ? 'default' : 'outline'}
-                                    className="text-[8px] px-2"
-                                  >
-                                    <Pin className="h-3 w-3" />
-                                    {isPinned ? 'Pinned' : 'Pin'}
-                                  </Button>
-                                </TableCell>
-                              </TableRow>
-                            );
-                          }
-
-                          const winColor =
-                            o.trend_winrate_pct >= 75
-                              ? 'text-[#4ade80]'
-                              : o.trend_winrate_pct >= 55
-                                ? 'text-[#fbbf24]'
-                                : 'text-[#f87171]';
+                        if (!advancedMode) {
                           return (
                             <TableRow
                               key={`${o.opportunity_id}-${rowNum}`}
                               onClick={() => setSelectedOppId(o.opportunity_id)}
-                              className="cursor-pointer hover:bg-[#231b13]/80"
+                              className="cursor-pointer"
                             >
-                              <TableCell className="font-bold text-[#e3c47a] font-mono">
-                                {rowNum}
-                              </TableCell>
                               <TableCell>
-                                <div className="flex items-center gap-2 font-semibold whitespace-nowrap">
+                                <div className="flex items-center gap-2.5 min-w-[220px]">
                                   {o.icon_src && (
                                     <img
                                       src={o.icon_src}
                                       alt=""
-                                      className="h-6 w-6 rounded bg-[#0d0b09] border border-[#4a3922] shrink-0"
+                                      className="h-7 w-7 rounded-[6px] bg-[var(--obsidian-recess)] border border-[var(--obsidian-edge)] p-0.5 shrink-0 object-contain"
                                     />
                                   )}
-                                  <span>{label}</span>
-                                </div>
-                              </TableCell>
-                              <TableCell>
-                                {o.has_live_override ? (
-                                  <Badge
-                                    font="normal"
-                                    className="bg-emerald-800 border-emerald-700 text-emerald-100 text-[9px]"
-                                  >
-                                    <CheckCircle2 className="h-3 w-3 mr-1" /> LIVE
-                                  </Badge>
-                                ) : (
-                                  <Badge font="normal" variant="secondary" className="text-[9px]">
-                                    {o.kind === 'spread' ? 'Limit' : 'VWAP'}
-                                  </Badge>
-                                )}
-                              </TableCell>
-                              <TableCell className="font-bold text-[#4ade80] font-mono whitespace-nowrap">
-                                +{o.roi_pct.toFixed(2)}%
-                              </TableCell>
-                              <TableCell className="font-bold text-[#e3c47a] font-mono whitespace-nowrap">
-                                {formatProfitInSelectedCurrency(o)}
-                              </TableCell>
-                              <TableCell className="font-mono whitespace-nowrap">
-                                {o.max_safe_cap_div.toFixed(0)} Div/h
-                              </TableCell>
-                              {!isCompact && (
-                                <TableCell>
-                                  <Sparkline values={o.sparkline} />
-                                </TableCell>
-                              )}
-                              <TableCell className="whitespace-nowrap">
-                                {o.persistence_hits}/{o.persistence_window}{' '}
-                                <span className="text-[#9c8d77]">({o.spread_trend})</span>
-                              </TableCell>
-                              <TableCell className={`font-bold font-mono ${winColor}`}>
-                                {o.trend_winrate_pct.toFixed(0)}%
-                              </TableCell>
-                              <TableCell>
-                                <div className="flex flex-wrap gap-2.5">
-                                  {o.signals.map((sig) => {
-                                    const key = sig.toUpperCase();
-                                    const meta = SIGNAL_META[key];
-                                    return (
-                                      <Tooltip key={sig}>
-                                        <TooltipTrigger asChild>
-                                          <span className="inline-flex">
-                                            <Badge
-                                              font="normal"
-                                              variant={meta?.variant ?? 'default'}
-                                              className={`text-[9px] font-bold px-1.5 py-0.5 ${meta?.colorClass ?? ''}`}
-                                            >
-                                              {key}
-                                            </Badge>
-                                          </span>
-                                        </TooltipTrigger>
-                                        {meta && (
-                                          <TooltipContent font="normal" className="max-w-xs text-[9px]">
-                                            <strong>{key}:</strong> {meta.desc}
-                                          </TooltipContent>
-                                        )}
-                                      </Tooltip>
-                                    );
-                                  })}
-                                  {!o.whole_units_valid && (
-                                    <Tooltip>
-                                      <TooltipTrigger asChild>
-                                        <span className="inline-flex">
-                                          <Badge
-                                            font="normal"
-                                            variant="outline"
-                                            className="text-[9px] px-1.5 py-0.5 text-amber-300 border-amber-600"
-                                          >
-                                            &lt;1u
-                                          </Badge>
-                                        </span>
-                                      </TooltipTrigger>
-                                      <TooltipContent font="normal" className="max-w-xs text-[9px]">
-                                        <strong>&lt;1u:</strong> {SIGNAL_META['<1u'].desc}
-                                      </TooltipContent>
-                                    </Tooltip>
+                                  <span className="font-medium text-[var(--text-primary)] truncate">
+                                    {label}
+                                  </span>
+                                  {o.has_live_override && <Badge variant="success">LIVE</Badge>}
+                                  {claim && (
+                                    <Badge variant="secondary" style={{ color: claimColor }}>
+                                      {claim.claimed_by}
+                                    </Badge>
                                   )}
                                 </div>
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs text-[var(--text-secondary)] whitespace-nowrap">
+                                {formatBuySell(o)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                                <span className="font-semibold text-[var(--accent-bright)]">
+                                  {formatProfitInSelectedCurrency(o)}
+                                </span>{' '}
+                                <span className="text-[var(--green)]">
+                                  (+{o.roi_pct.toFixed(1)}%)
+                                </span>
+                              </TableCell>
+                              <TableCell className="text-center whitespace-nowrap">
+                                <Badge variant={speedVariant}>{speedLabel}</Badge>
+                              </TableCell>
+                              <TableCell className="text-center whitespace-nowrap">
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span className="inline-flex">
+                                      <Badge variant={safetyVariant}>{safetyGrade}</Badge>
+                                    </span>
+                                  </TooltipTrigger>
+                                  {o.safety_reason && (
+                                    <TooltipContent className="max-w-xs text-xs">
+                                      {o.safety_reason}
+                                    </TooltipContent>
+                                  )}
+                                </Tooltip>
                               </TableCell>
                               <TableCell
                                 className="text-right"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void handleToggleClaim(o.opportunity_id);
+                                  handleTogglePin(o);
                                 }}
                               >
                                 <Button
                                   type="button"
-                                  font="normal"
                                   size="sm"
-                                  variant={claim ? 'secondary' : 'outline'}
-                                  style={claim ? { color: claimColor } : undefined}
+                                  variant={isPinned ? 'primary' : 'default'}
                                 >
-                                  {claim ? (
-                                    <>
-                                      <span
-                                        style={{ backgroundColor: claimColor }}
-                                        className="h-2 w-2 rounded-none"
-                                      />
-                                      <Lock className="h-3 w-3" /> {claim.claimed_by}
-                                      {isMine ? ' (You)' : ''}
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Unlock className="h-3 w-3" /> Claim
-                                    </>
-                                  )}
+                                  <Pin className="h-3 w-3" />
+                                  {isPinned ? 'Pinned' : 'Pin'}
                                 </Button>
                               </TableCell>
                             </TableRow>
                           );
-                        })
-                      )}
-                    </TableBody>
-                  </Table>
-                </div>
+                        }
+
+                        const winColor =
+                          o.trend_winrate_pct >= 75
+                            ? 'text-[var(--green)]'
+                            : o.trend_winrate_pct >= 55
+                              ? 'text-amber-300'
+                              : 'text-[var(--red)]';
+                        return (
+                          <TableRow
+                            key={`${o.opportunity_id}-${rowNum}`}
+                            onClick={() => setSelectedOppId(o.opportunity_id)}
+                            className="cursor-pointer"
+                          >
+                            <TableCell className="font-mono font-semibold text-[var(--accent-bright)]">
+                              {rowNum}
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-2.5 font-medium whitespace-nowrap">
+                                {o.icon_src && (
+                                  <img
+                                    src={o.icon_src}
+                                    alt=""
+                                    className="h-7 w-7 rounded-[6px] bg-[var(--obsidian-recess)] border border-[var(--obsidian-edge)] p-0.5 shrink-0 object-contain"
+                                  />
+                                )}
+                                <span>{label}</span>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              {o.has_live_override ? (
+                                <Badge variant="success">
+                                  <CheckCircle2 className="h-3 w-3" /> LIVE
+                                </Badge>
+                              ) : (
+                                <Badge variant="secondary">
+                                  {o.kind === 'spread' ? 'Limit' : 'VWAP'}
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right font-mono font-semibold text-[var(--green)] whitespace-nowrap">
+                              +{o.roi_pct.toFixed(2)}%
+                            </TableCell>
+                            <TableCell className="text-right font-mono font-semibold text-[var(--accent-bright)] whitespace-nowrap">
+                              {formatProfitInSelectedCurrency(o)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                              {o.max_safe_cap_div.toFixed(0)} Div/h
+                            </TableCell>
+                            {!isCompact && (
+                              <TableCell>
+                                <Sparkline values={o.sparkline} />
+                              </TableCell>
+                            )}
+                            <TableCell className="whitespace-nowrap text-xs">
+                              <span className="font-mono">{o.persistence_hits}/{o.persistence_window}</span>{' '}
+                              <span className="text-[var(--text-secondary)]">({o.spread_trend})</span>
+                            </TableCell>
+                            <TableCell className={`text-right font-mono font-semibold ${winColor}`}>
+                              {o.trend_winrate_pct.toFixed(0)}%
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex flex-wrap gap-1.5">
+                                {o.signals.map((sig) => {
+                                  const key = sig.toUpperCase();
+                                  const meta = SIGNAL_META[key];
+                                  return (
+                                    <Tooltip key={sig}>
+                                      <TooltipTrigger asChild>
+                                        <span className="inline-flex">
+                                          <Badge variant={meta?.variant ?? 'default'}>
+                                            {key}
+                                          </Badge>
+                                        </span>
+                                      </TooltipTrigger>
+                                      {meta && (
+                                        <TooltipContent className="max-w-xs text-xs">
+                                          <strong>{key}:</strong> {meta.desc}
+                                        </TooltipContent>
+                                      )}
+                                    </Tooltip>
+                                  );
+                                })}
+                                {!o.whole_units_valid && (
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <span className="inline-flex">
+                                        <Badge variant="accent">&lt;1u</Badge>
+                                      </span>
+                                    </TooltipTrigger>
+                                    <TooltipContent className="max-w-xs text-xs">
+                                      <strong>&lt;1u:</strong> {SIGNAL_META['<1u'].desc}
+                                    </TooltipContent>
+                                  </Tooltip>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell
+                              className="text-right"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleClaim(o.opportunity_id);
+                              }}
+                            >
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={claim ? 'secondary' : 'default'}
+                                style={claim ? { color: claimColor } : undefined}
+                              >
+                                {claim ? (
+                                  <>
+                                    <span
+                                      style={{ backgroundColor: claimColor }}
+                                      className="h-2 w-2 rounded-full"
+                                    />
+                                    <Lock className="h-3 w-3" /> {claim.claimed_by}
+                                    {isMine ? ' (You)' : ''}
+                                  </>
+                                ) : (
+                                  <>
+                                    <Unlock className="h-3 w-3" /> Claim
+                                  </>
+                                )}
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
 
                 {/* Pagination */}
                 {totalPages > 1 && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t-2 border-[#4a3922] pt-3 mt-2 px-2 text-xs text-[#9c8d77]">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--obsidian-rim)] pt-3.5 mt-3 text-xs text-[var(--text-secondary)]">
                     <span>
-                      Page <strong className="text-[#ebe0cc]">{safePage}</strong> of{' '}
-                      <strong className="text-[#ebe0cc]">{totalPages}</strong> ({filteredAndSorted.length} total)
+                      Page <strong className="font-mono text-[var(--text-primary)]">{safePage}</strong> of{' '}
+                      <strong className="font-mono text-[var(--text-primary)]">{totalPages}</strong> ({filteredAndSorted.length} total)
                     </span>
                     <Pagination
-                      font="normal"
                       page={safePage}
                       pageCount={totalPages}
                       onPageChange={(nextPage) => setPage(nextPage)}
-                      className="w-auto mx-0"
                     >
-                      <PaginationContent font="normal">
-                        <PaginationItem font="normal">
-                          <PaginationPrevious font="normal" />
+                      <PaginationContent>
+                        <PaginationItem>
+                          <PaginationPrevious />
                         </PaginationItem>
                         {visiblePageNumbers.map((p) => (
-                          <PaginationItem key={p} font="normal">
-                            <PaginationLink font="normal" page={p}>
-                              {p}
-                            </PaginationLink>
+                          <PaginationItem key={p}>
+                            <PaginationLink page={p}>{p}</PaginationLink>
                           </PaginationItem>
                         ))}
-                        <PaginationItem font="normal">
-                          <PaginationNext font="normal" />
+                        <PaginationItem>
+                          <PaginationNext />
                         </PaginationItem>
                       </PaginationContent>
                     </Pagination>

@@ -1,4 +1,4 @@
-"""8bitcn retro obsidian-and-gold vertical card PNG board renderers with Live OCR & claims."""
+"""Obsidian & Gold vertical card PNG board renderers with Live OCR & claims."""
 
 from __future__ import annotations
 
@@ -12,20 +12,20 @@ from PIL import Image, ImageDraw, ImageFont
 
 from hideout_warrior.market.models import Opportunity
 
-# 8bitcn Obsidian & Gold Palette (matches web/src/index.css & desktop/src/index.css)
-BG_OBSIDIAN = (14, 11, 8)         # #0e0b08
-PANEL_DARK = (18, 14, 10)         # #120e0a
-ROW_DARK = (22, 17, 13)           # #16110d
-ROW_ALT = (28, 22, 16)            # #1c1610
-HEADER_BG = (26, 20, 14)          # #1a140e
-CARD_OUTLINE = (74, 57, 34)       # #4a3922
-GOLD_BRIGHT = (244, 215, 139)     # #f4d78b
-GOLD_MID = (200, 169, 110)        # #c8a96e
-GOLD_BORDER = (110, 85, 44)       # #6e552c
-TEXT_PRIMARY = (235, 224, 204)    # #ebe0cc
-TEXT_MUTED = (156, 141, 119)      # #9c8d77
-PROFIT_GREEN = (74, 222, 128)     # #4ade80
-LIVE_BG = (14, 42, 26)            # #0e2a1a
+# Obsidian & Gold Palette (matches web/src/index.css & desktop/src/index.css)
+BG_OBSIDIAN = (10, 11, 15)        # #0a0b0f
+PANEL_DARK = (17, 19, 26)         # #11131a
+ROW_DARK = (12, 14, 20)           # #0c0e14
+ROW_ALT = (18, 21, 29)            # #12151d
+HEADER_BG = (24, 26, 34)          # #181a22
+CARD_OUTLINE = (38, 42, 54)       # #262a36
+GOLD_BRIGHT = (245, 216, 140)     # #f5d88c
+GOLD_MID = (224, 184, 92)         # #e0b85c
+GOLD_BORDER = (56, 62, 79)        # #383e4f
+TEXT_PRIMARY = (236, 238, 244)    # #eceef4
+TEXT_MUTED = (156, 165, 181)      # #9ca5b5
+PROFIT_GREEN = (52, 211, 153)     # #34d399
+LIVE_BG = (16, 46, 34)            # #102e22
 WARN_AMBER = (251, 191, 36)       # #fbbf24
 DANGER_RED = (248, 113, 113)      # #f87171
 SPIKE_CYAN = (56, 189, 248)       # #38bdf8
@@ -47,12 +47,6 @@ _BUNDLED_PIXEL_FONT = (
 def _load_font(
     size: int, bold: bool = False
 ) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    if _BUNDLED_PIXEL_FONT.is_file():
-        try:
-            px_size = max(8, int(round(size * 0.72)))
-            return ImageFont.truetype(str(_BUNDLED_PIXEL_FONT), size=px_size)
-        except OSError:
-            pass
     candidates = (
         ["segoeuib.ttf", "DejaVuSans-Bold.ttf", "arialbd.ttf"]
         if bold
@@ -75,12 +69,6 @@ def _load_font(
 def _load_mono_font(
     size: int, bold: bool = False
 ) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    if _BUNDLED_PIXEL_FONT.is_file():
-        try:
-            px_size = max(8, int(round(size * 0.72)))
-            return ImageFont.truetype(str(_BUNDLED_PIXEL_FONT), size=px_size)
-        except OSError:
-            pass
     candidates = (
         ["consolab.ttf", "DejaVuSansMono-Bold.ttf", "lucon.ttf"]
         if bold
@@ -147,39 +135,40 @@ def _draw_pixel_box(
     inner_border: tuple[int, int, int] | None = None,
     notch: int = 3,
 ) -> None:
-    """Draw a crisp 8-bit stepped-corner pixel box with optional inner bezel."""
-    n = max(1, notch)
-    pts = [
-        (x1 + n, y1),
-        (x2 - n, y1),
-        (x2 - n, y1 + n),
-        (x2, y1 + n),
-        (x2, y2 - n),
-        (x2 - n, y2 - n),
-        (x2 - n, y2),
-        (x1 + n, y2),
-        (x1 + n, y2 - n),
-        (x1, y2 - n),
-        (x1, y1 + n),
-        (x1 + n, y1 + n),
-    ]
-    draw.polygon(pts, fill=fill)
-    # Top / Bottom / Left / Right stepped border lines
-    draw.line([(x1 + n, y1), (x2 - n, y1)], fill=border, width=2)
-    draw.line([(x1 + n, y2), (x2 - n, y2)], fill=border, width=2)
-    draw.line([(x1, y1 + n), (x1, y2 - n)], fill=border, width=2)
-    draw.line([(x2, y1 + n), (x2, y2 - n)], fill=border, width=2)
-    # Corner pixel blocks
-    for cx, cy in (
-        (x1 + n - 1, y1 + n - 1),
-        (x2 - n, y1 + n - 1),
-        (x1 + n - 1, y2 - n),
-        (x2 - n, y2 - n),
-    ):
-        draw.rectangle((cx, cy, cx + 1, cy + 1), fill=border)
-
-    if inner_border is not None and (x2 - x1) > 12 and (y2 - y1) > 12:
-        draw.rectangle((x1 + 4, y1 + 4, x2 - 4, y2 - 4), outline=inner_border, width=1)
+    """Draw a sculpted Obsidian rounded panel with subtle top bevel and small corner gems."""
+    del notch  # kept for signature compatibility
+    radius = 10 if (x2 - x1) >= 60 and (y2 - y1) >= 40 else 6
+    draw.rounded_rectangle(
+        (x1, y1, x2, y2),
+        radius=radius,
+        fill=fill,
+        outline=border,
+        width=3,
+    )
+    if (x2 - x1) > 24:
+        draw.line(
+            [(x1 + radius, y1 + 3), (x2 - radius, y1 + 3)],
+            fill=(72, 79, 98),
+            width=1,
+        )
+    if inner_border is not None and (x2 - x1) > 16 and (y2 - y1) > 16:
+        draw.rounded_rectangle(
+            (x1 + 4, y1 + 4, x2 - 4, y2 - 4),
+            radius=max(3, radius - 3),
+            outline=inner_border,
+            width=1,
+        )
+    # Small inlaid gold corner gems on panels large enough to keep clear of text
+    if (x2 - x1) >= 80 and (y2 - y1) >= 48:
+        for gx, gy in (
+            (x1 + 9, y1 + 9),
+            (x2 - 9, y1 + 9),
+            (x1 + 9, y2 - 9),
+            (x2 - 9, y2 - 9),
+        ):
+            draw.ellipse((gx - 4, gy - 4, gx + 4, gy + 4), fill=(120, 53, 15), outline=(59, 48, 34))
+            draw.ellipse((gx - 2, gy - 2, gx + 2, gy + 2), fill=GOLD_MID)
+            draw.point((gx - 1, gy - 1), fill=GOLD_BRIGHT)
 
 
 def _draw_pixel_pill(
@@ -190,19 +179,20 @@ def _draw_pixel_pill(
     bg: tuple[int, int, int],
     fg: tuple[int, int, int],
     font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    pad_x: int = 6,
-    height: int = 18,
+    pad_x: int = 8,
+    height: int = 20,
 ) -> int:
     tw = _text_width(draw, text, font)
     w = tw + pad_x * 2
-    draw.rectangle((x + 1, y, x + w - 1, y + height), fill=bg)
-    draw.rectangle((x, y + 1, x + w, y + height - 1), fill=bg)
-    draw.line([(x + 1, y), (x + w - 1, y)], fill=fg, width=1)
-    draw.line([(x + 1, y + height), (x + w - 1, y + height)], fill=fg, width=1)
-    draw.line([(x, y + 1), (x, y + height - 1)], fill=fg, width=1)
-    draw.line([(x + w, y + 1), (x + w, y + height - 1)], fill=fg, width=1)
-    draw.text((x + pad_x, y + 2), text, fill=fg, font=font)
-    return w + 5
+    draw.rounded_rectangle(
+        (x, y, x + w, y + height),
+        radius=height // 2,
+        fill=bg,
+        outline=fg,
+        width=1,
+    )
+    draw.text((x + pad_x, y + 3), text, fill=fg, font=font)
+    return w + 6
 
 
 def _pill_width(
