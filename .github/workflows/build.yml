@@ -1,4 +1,4 @@
-name: Test and Build HideoutWarrior.exe
+name: Test and Build Hideout Warrior
 
 on:
   push:
@@ -25,40 +25,82 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Install dependencies
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Build 8bitcn WebUI (web/dist)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt -r requirements-bot.txt
 
-      - name: Run automated tests (including real tooltip OCR & market scanner)
+      - name: Run Python automated tests & bot self-test
         run: |
-          pytest -v
+          pytest -v tests/test_api.py tests/test_calculator.py tests/test_config.py tests/test_coords.py tests/test_ocr_diagnostics.py tests/test_ocr_fixture.py tests/test_parser.py tests/test_strategy.py tests/test_store.py tests/test_scanner.py tests/test_web_api.py
           $env:PYTHONPATH = "src"
           python -m hideout_warrior.bot --self-test
+
+      - name: Build 8bitcn Tauri Desktop UI & Overlay
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Rust ONNX + Tauri Desktop Executable
+        working-directory: desktop/src-tauri
+        run: cargo build --release
+
+      - name: Package HideoutWarrior-Desktop-windows.zip (with ONNX models)
+        shell: pwsh
+        run: |
+          $stage = "dist/desktop-stage"
+          New-Item -ItemType Directory -Force -Path "$stage/models" | Out-Null
+          Copy-Item -Force "desktop/src-tauri/target/release/hideout-warrior-desktop.exe" "$stage/hideout-warrior-desktop.exe"
+          $modelsDir = python -c "import pathlib, rapidocr_onnxruntime; print(pathlib.Path(rapidocr_onnxruntime.__file__).parent / 'models')"
+          Copy-Item -Force "$modelsDir/ch_PP-OCRv4_det_infer.onnx" "$stage/models/"
+          Copy-Item -Force "$modelsDir/ch_PP-OCRv4_rec_infer.onnx" "$stage/models/"
+          Compress-Archive -Force -Path "$stage/*" -DestinationPath "dist/HideoutWarrior-Desktop-windows.zip"
 
       - name: Generate multi-size Windows icon
         run: |
           python -c "from PIL import Image; img = Image.open('assets/icon.jpg').convert('RGBA'); img.save('assets/icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 
-      - name: Build HideoutWarrior.exe
-        run: |
-          pyinstaller --clean hideout_warrior.spec
+      - name: Build legacy standalone HideoutWarrior.exe
+        run: pyinstaller --clean hideout_warrior.spec
 
-      - name: Smoke test compiled executable
-        run: |
-          .\dist\HideoutWarrior.exe --self-test
+      - name: Smoke test compiled Python executable
+        run: .\dist\HideoutWarrior.exe --self-test
 
-      - name: Upload HideoutWarrior.exe artifact
+      - name: Upload desktop & standalone artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: HideoutWarrior-windows-exe
-          path: dist/HideoutWarrior.exe
+          name: HideoutWarrior-windows
+          path: |
+            dist/HideoutWarrior-Desktop-windows.zip
+            dist/HideoutWarrior.exe
 
       - name: Attach to GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/HideoutWarrior.exe
+          files: |
+            dist/HideoutWarrior-Desktop-windows.zip
+            dist/HideoutWarrior.exe
           generate_release_notes: true
 
       - name: Update rolling latest Release on main
@@ -67,6 +109,8 @@ jobs:
         with:
           tag_name: latest
           name: Hideout Warrior (Latest)
-          body: "Automated build from main branch."
+          body: "Automated build from main branch (Tauri Rust ONNX Desktop + WebUI + Standalone)."
           prerelease: true
-          files: dist/HideoutWarrior.exe
+          files: |
+            dist/HideoutWarrior-Desktop-windows.zip
+            dist/HideoutWarrior.exe

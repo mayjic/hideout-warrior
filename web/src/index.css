@@ -1,0 +1,63 @@
+@layer ui-sdk;
+
+@import "tailwindcss";
+@import "@ui-sdk/core/layer.css";
+
+:root {
+  --background: #0d0b09;
+  --foreground: #ebe0cc;
+  --card: #15110d;
+  --card-foreground: #ebe0cc;
+  --popover: #15110d;
+  --popover-foreground: #ebe0cc;
+  --primary: #e3c47a;
+  --primary-foreground: #1a1208;
+  --secondary: #2b2117;
+  --secondary-foreground: #ebe0cc;
+  --muted: #1e1812;
+  --muted-foreground: #9c8d77;
+  --accent: #3a2b18;
+  --accent-foreground: #f4d78b;
+  --destructive: #991b1b;
+  --destructive-foreground: #fee2e2;
+  --border: #6e552c;
+  --input: #6e552c;
+  --ring: #c8a96e;
+  --font-press-start-2p: "Press Start 2P";
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+@layer base {
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: radial-gradient(ellipse at top, #1f1710 0%, #0d0b09 55%, #080605 100%);
+    color: var(--foreground);
+    min-height: 100vh;
+  }
+
+  .font-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}

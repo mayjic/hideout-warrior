@@ -43,6 +43,51 @@ class MarketSnapshot:
 
 
 @dataclass(frozen=True)
+class LiveOrderBook:
+    """Crowdsourced real-time order book tiers pushed from desktop OCR clients."""
+
+    league: str
+    have_id: str
+    want_id: str
+    have_name: str
+    want_name: str
+    tiers: list[dict]
+    best_ratio: float
+    total_visible_stock: float
+    captured_at: int
+    submitted_by: str
+    quarantined: bool = False
+    quarantine_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class FlipClaim:
+    """15-minute soft lock on an opportunity to avoid Tailscale team collisions."""
+
+    opportunity_id: str
+    claimed_by: str
+    claimed_at: int
+    expires_at: int
+
+
+@dataclass(frozen=True)
+class OpportunityLeg:
+    """Structured single hop along a spread or multi-hop arbitrage route."""
+
+    have_id: str
+    want_id: str
+    have_name: str
+    want_name: str
+    effective_ratio: float
+    hourly_vwap_ratio: float
+    hourly_volume_div: float
+    source: str = "HOURLY"  # "LIVE" or "HOURLY"
+    live_submitted_by: str | None = None
+    live_age_seconds: int | None = None
+    fillable_pct: float = 100.0
+
+
+@dataclass(frozen=True)
 class Opportunity:
     """A ranked spread flip or multi-hop arbitrage opportunity."""
 
@@ -70,6 +115,14 @@ class Opportunity:
     quote_icon_url: str | None = None
     sparkline: list[float] = field(default_factory=list)
     two_sided: bool = True
+    opportunity_id: str = ""
+    steps: int = 2
+    legs: list[OpportunityLeg] = field(default_factory=list)
+    has_live_override: bool = False
+    live_leg_count: int = 0
+    fillable_pct: float = 100.0
+    whole_units_valid: bool = True
+    min_budget_div: float = 0.0
 
 
 @dataclass

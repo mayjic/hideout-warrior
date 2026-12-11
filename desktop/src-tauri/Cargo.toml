@@ -1,0 +1,39 @@
+[package]
+name = "hideout-warrior-desktop"
+version = "0.6.0"
+description = "Hideout Warrior Rust OCR + WarcraftCN React Desktop Overlay (Mode A Thin Client)"
+authors = ["Hideout Warrior"]
+edition = "2021"
+
+[lib]
+name = "hideout_warrior_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+tokio = { version = "1", features = ["time", "rt-multi-thread", "sync"] }
+ort = { version = "2.0.0-rc.15", features = ["download-binaries", "ndarray"] }
+ndarray = "0.17"
+image = "0.25"
+regex = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
