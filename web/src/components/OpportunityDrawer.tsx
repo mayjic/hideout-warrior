@@ -26,6 +26,7 @@ interface OpportunityDrawerProps {
   opportunity: Opportunity | null;
   claim: FlipClaim | null;
   currentUser: string;
+  league?: string;
   strategy: FlipStrategy;
   budgetDiv: number | null;
   budgetCurrency: BudgetCurrency;
@@ -53,6 +54,7 @@ export function OpportunityDrawer({
   opportunity,
   claim,
   currentUser,
+  league,
   strategy,
   budgetDiv,
   budgetCurrency,
@@ -301,7 +303,11 @@ export function OpportunityDrawer({
 
         {/* Price History Chart */}
         {firstLeg && (
-          <PriceHistoryChart haveName={firstLeg.have_name} wantName={firstLeg.want_name} />
+          <PriceHistoryChart
+            haveName={firstLeg.have_name}
+            wantName={firstLeg.want_name}
+            league={league}
+          />
         )}
       </div>
     </div>

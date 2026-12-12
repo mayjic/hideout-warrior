@@ -437,6 +437,28 @@ def create_web_app(
             "version": __version__,
         }
 
+    @app.get("/api/leagues")
+    async def api_leagues() -> dict[str, Any]:
+        cfg = store.get_config()
+        default_league = (cfg.league or "Standard").strip() or "Standard"
+        leagues: list[str] = []
+        if provider is not None:
+            try:
+                raw_leagues = await asyncio.to_thread(provider.scout.client.fetch_leagues)
+                for entry in raw_leagues:
+                    name = str(getattr(entry, "name", "") or "").strip()
+                    if name and name not in leagues:
+                        leagues.append(name)
+            except Exception:
+                pass
+        for fallback in (default_league, "Standard"):
+            if fallback and fallback not in leagues:
+                leagues.append(fallback)
+        return {
+            "leagues": leagues,
+            "default_league": default_league,
+        }
+
     @app.post("/api/profile")
     async def api_profile(
         request: Request,

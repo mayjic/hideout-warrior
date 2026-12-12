@@ -110,6 +110,7 @@ const STRATEGY_LABELS: Record<DesktopConfig['strategy'], string> = {
 
 const DEFAULT_CFG: DesktopConfig = {
   server_url: 'http://127.0.0.1:8080',
+  league: 'Standard',
   strategy: 'fast_undercut',
   budget_div: 50,
   budget_currency: 'exalt',
@@ -130,6 +131,7 @@ export function App() {
   const [theme, setTheme] = useObsidianTheme();
   const [tab, setTab] = useState<NavTab>('ocr');
   const [cfg, setCfg] = useState<DesktopConfig>(DEFAULT_CFG);
+  const [leagues, setLeagues] = useState<string[]>(['Standard']);
   const [status, setStatus] = useState<RuntimeStatus>({
     running: false,
     show_boxes: false,
@@ -159,11 +161,25 @@ export function App() {
     }
   };
 
+  const loadLeagues = async (url: string, currentLeague?: string) => {
+    try {
+      const res = await invoke<{ leagues?: string[]; default_league?: string }>('get_leagues', {
+        serverUrl: url,
+      });
+      const list = res?.leagues?.length ? res.leagues : ['Standard'];
+      const active = currentLeague || res?.default_league || list[0] || 'Standard';
+      setLeagues(list.includes(active) ? list : [active, ...list]);
+    } catch {
+      // keep fallback list when server is offline
+    }
+  };
+
   useEffect(() => {
     invoke<DesktopConfig>('get_config')
       .then((c) => {
         setCfg(c);
         void handlePing(c.server_url);
+        void loadLeagues(c.server_url, c.league);
       })
       .catch(() => {});
 
@@ -202,7 +218,7 @@ export function App() {
       const name = res?.identity?.name || 'Trader';
       const ip = res?.identity?.ip ? ` (${res.identity.ip})` : '';
       setServerOk(true);
-      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.6'}`);
+      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.7'}`);
     } catch (err) {
       setServerOk(false);
       setServerMsg(err instanceof Error ? err.message : String(err));
@@ -247,7 +263,7 @@ export function App() {
     }
   };
 
-  const compactUrl = `${cfg.server_url.trim().replace(/\/+$/, '')}/?compact=1&theme=${theme}`;
+  const compactUrl = `${cfg.server_url.trim().replace(/\/+$/, '')}/?compact=1&theme=${theme}&league=${encodeURIComponent(cfg.league || 'Standard')}`;
   const latestReport = logs[0] ?? null;
 
   return (
@@ -451,6 +467,7 @@ export function App() {
                   onClick={() => {
                     void handleSave(cfg);
                     void handlePing(cfg.server_url);
+                    void loadLeagues(cfg.server_url, cfg.league);
                   }}
                 >
                   Save &amp; Ping
@@ -461,6 +478,30 @@ export function App() {
             {/* Strategy & Budget */}
             <Card gem="alt">
               <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-1.5">
+                  <Label htmlFor="desk-league">League</Label>
+                  <Select
+                    value={cfg.league || 'Standard'}
+                    onValueChange={(v) =>
+                      void handleSave({
+                        ...cfg,
+                        league: v,
+                      })
+                    }
+                  >
+                    <SelectTrigger id="desk-league">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {leagues.map((lg) => (
+                        <SelectItem key={lg} value={lg}>
+                          {lg}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
                 <div className="space-y-1.5">
                   <Label htmlFor="desk-strategy">Flip Strategy</Label>
                   <Select

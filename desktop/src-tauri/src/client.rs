@@ -13,6 +13,7 @@ pub struct TierPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanRequestPayload {
+    pub league: String,
     pub want_name: String,
     pub have_name: String,
     pub available_tiers: Vec<TierPayload>,
@@ -46,6 +47,25 @@ pub async fn check_server_me(client: &reqwest::Client, server_url: &str) -> Resu
     resp.json::<Value>()
         .await
         .map_err(|e| format!("Invalid JSON from server: {e}"))
+}
+
+pub async fn fetch_server_leagues(
+    client: &reqwest::Client,
+    server_url: &str,
+) -> Result<Value, String> {
+    let base = server_url.trim().trim_end_matches('/');
+    let url = format!("{base}/api/leagues");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed fetching leagues ({url}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Leagues HTTP {}", resp.status()));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("Invalid leagues JSON: {e}"))
 }
 
 pub async fn post_ocr_plan(

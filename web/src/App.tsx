@@ -64,6 +64,7 @@ import { SIGNAL_META, SignalLegend } from './components/SignalLegend';
 import { Sparkline } from './components/Sparkline';
 import {
   fetchBoard,
+  fetchLeagues,
   fetchMe,
   getSavedNickname,
   rejectLiveBook,
@@ -97,6 +98,7 @@ interface PinnedFlip {
 }
 
 const PINNED_KEY = 'hw_pinned_flips';
+const LEAGUE_KEY = 'hw_league';
 
 const BUDGET_PRESETS_BY_CURRENCY: Record<BudgetCurrency, string[]> = {
   exalt: ['20', '50', '100', '500'],
@@ -185,6 +187,16 @@ export function App() {
   const PAGE_SIZE = isCompact ? 10 : 15;
 
   const [tab, setTab] = useState<TabKey>('opportunities');
+  const [leagues, setLeagues] = useState<string[]>(['Standard']);
+  const [league, setLeague] = useState<string>(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('league');
+      if (fromUrl && fromUrl.trim()) return fromUrl.trim();
+      return localStorage.getItem(LEAGUE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [advancedMode, setAdvancedMode] = useState<boolean>(false);
   const [source, setSource] = useState<MarketSource>('hybrid');
   const [strategy, setStrategy] = useState<FlipStrategy>('fast_undercut');
@@ -232,6 +244,21 @@ export function App() {
   const [savingProfile, setSavingProfile] = useState(false);
 
   useEffect(() => {
+    fetchLeagues()
+      .then((res) => {
+        const list = res.leagues?.length ? res.leagues : ['Standard'];
+        setLeague((prev) => {
+          const next = prev || res.default_league || list[0] || 'Standard';
+          if (!list.includes(next)) {
+            setLeagues([next, ...list]);
+          } else {
+            setLeagues(list);
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+
     fetchMe()
       .then((res) => {
         if (res.profile_colors?.length) {
@@ -245,12 +272,22 @@ export function App() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!league) return;
+    try {
+      localStorage.setItem(LEAGUE_KEY, league);
+    } catch {
+      // ignore storage errors
+    }
+  }, [league]);
+
   const load = useCallback(
     async (refresh = false) => {
       setLoading(true);
       setError(null);
       try {
         const data = await fetchBoard({
+          league: league || undefined,
           source,
           strategy,
           mode,
@@ -270,7 +307,7 @@ export function App() {
         setLoading(false);
       }
     },
-    [source, strategy, mode, steps, budget, budgetCurrency, budgetCheck, skipThinWalls, minRoi, query],
+    [league, source, strategy, mode, steps, budget, budgetCurrency, budgetCheck, skipThinWalls, minRoi, query],
   );
 
   useEffect(() => {
@@ -535,10 +572,28 @@ export function App() {
                 {wsConnected ? 'Live' : 'Offline'}
               </Badge>
 
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-[var(--text-secondary)]">League:</span>
+                <Select
+                  value={league || board?.league || leagues[0] || 'Standard'}
+                  onValueChange={(v) => setLeague(v)}
+                >
+                  <SelectTrigger aria-label="Select League" className="h-7 w-auto min-w-32 px-2.5 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {leagues.map((lg) => (
+                      <SelectItem key={lg} value={lg}>
+                        {lg}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
               <p className="text-xs text-[var(--text-secondary)]">
                 {board ? (
                   <>
-                    League: <strong className="text-[var(--silver-bright)]">{board.league}</strong> &bull;{' '}
                     Source: <strong className="text-[var(--silver-bright)]">{board.source.toUpperCase()}</strong> &bull;{' '}
                     <span className="font-mono">{board.updated_utc}</span>
                   </>
@@ -1557,6 +1612,7 @@ export function App() {
         opportunity={selectedOpp}
         claim={selectedOpp ? (claimMap.get(selectedOpp.opportunity_id) ?? null) : null}
         currentUser={currentUser}
+        league={board?.league || league || 'Standard'}
         strategy={strategy}
         budgetDiv={board?.budget_div ?? null}
         budgetCurrency={budgetCurrency}

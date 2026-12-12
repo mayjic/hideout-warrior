@@ -7,7 +7,9 @@ use crate::capture::{
     capture_region_rgb, get_virtual_screen_bounds, is_alt_held, is_image_mostly_black,
     set_exclude_from_capture,
 };
-use crate::client::{build_http_client, check_server_me, post_ocr_plan, PlanRequestPayload};
+use crate::client::{
+    build_http_client, check_server_me, fetch_server_leagues, post_ocr_plan, PlanRequestPayload,
+};
 use crate::config::{load_config, save_config, DesktopConfig, ScreenRect};
 use crate::ocr::{clean_currency_label, parse_order_book, resolve_models_dir, DetectedBox, OcrEngine};
 use image::RgbImage;
@@ -382,6 +384,7 @@ async fn run_single_scan(ctx: Arc<AppContext>, force: bool) -> ScanReport {
             }
 
             let req = PlanRequestPayload {
+                league: cfg.league.clone(),
                 want_name: want_name.clone(),
                 have_name: have_name.clone(),
                 available_tiers: book.available.clone(),
@@ -769,6 +772,14 @@ async fn ping_server(
     check_server_me(&ctx.http, &server_url).await
 }
 
+#[tauri::command]
+async fn get_leagues(
+    ctx: State<'_, Arc<AppContext>>,
+    server_url: String,
+) -> Result<Value, String> {
+    fetch_server_leagues(&ctx.http, &server_url).await
+}
+
 fn toggle_overlay_state(app: &AppHandle, ctx: &Arc<AppContext>) {
     let mut st = ctx.state.lock().unwrap();
     st.running = !st.running;
@@ -936,6 +947,7 @@ pub fn run() {
             set_show_boxes,
             trigger_test_scan,
             ping_server,
+            get_leagues,
             start_box_calibration,
             finish_box_calibration,
             capture_box_previews,

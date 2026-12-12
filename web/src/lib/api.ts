@@ -32,6 +32,15 @@ function buildUrl(path: string, apiBase = ''): string {
   return cleanBase ? `${cleanBase}${path}` : path;
 }
 
+export async function fetchLeagues(apiBase = ''): Promise<{
+  leagues: string[];
+  default_league: string;
+}> {
+  const res = await fetch(buildUrl('/api/leagues', apiBase));
+  if (!res.ok) throw new Error('Failed to load leagues');
+  return res.json();
+}
+
 export async function fetchMe(apiBase = ''): Promise<{
   identity: UserIdentity;
   profile_colors?: string[];
@@ -57,6 +66,7 @@ export async function updateProfile(
 }
 
 export interface BoardQueryParams {
+  league?: string;
   source: MarketSource;
   strategy: FlipStrategy;
   mode: PricingModeFilter;
@@ -80,6 +90,9 @@ export async function fetchBoard(params: BoardQueryParams): Promise<BoardRespons
     budget_check: String(params.budgetCheck),
     skip_thin_walls: String(params.skipThinWalls),
   });
+  if (params.league && params.league.trim()) {
+    qs.set('league', params.league.trim());
+  }
   if (params.budgetCurrency) {
     qs.set('budget_currency', params.budgetCurrency);
   }
@@ -106,6 +119,7 @@ export async function fetchPairHistory(
   have: string,
   want: string,
   rangeHours = 168,
+  league = '',
   apiBase = '',
 ): Promise<{ points: HistoryPoint[] }> {
   const qs = new URLSearchParams({
@@ -113,6 +127,9 @@ export async function fetchPairHistory(
     want,
     range_hours: String(rangeHours),
   });
+  if (league.trim()) {
+    qs.set('league', league.trim());
+  }
   const res = await fetch(buildUrl(`/api/history?${qs.toString()}`, apiBase));
   if (!res.ok) throw new Error(`History request failed (${res.status})`);
   return res.json();
