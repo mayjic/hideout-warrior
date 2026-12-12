@@ -31,6 +31,7 @@ impl ScreenRect {
 #[serde(default)]
 pub struct DesktopConfig {
     pub server_url: String,
+    pub league: String,
     pub strategy: String,
     pub budget_div: f64,
     pub budget_currency: String,
@@ -51,6 +52,7 @@ impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
             server_url: "http://127.0.0.1:8080".to_string(),
+            league: "Standard".to_string(),
             strategy: "fast_undercut".to_string(),
             budget_div: 50.0,
             budget_currency: "exalt".to_string(),

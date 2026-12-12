@@ -12,9 +12,10 @@ import type { HistoryPoint } from '../types';
 interface PriceHistoryChartProps {
   haveName: string;
   wantName: string;
+  league?: string;
 }
 
-export function PriceHistoryChart({ haveName, wantName }: PriceHistoryChartProps) {
+export function PriceHistoryChart({ haveName, wantName, league = '' }: PriceHistoryChartProps) {
   const [rangeHours, setRangeHours] = useState<24 | 168 | 720>(168);
   const [points, setPoints] = useState<HistoryPoint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,7 +26,7 @@ export function PriceHistoryChart({ haveName, wantName }: PriceHistoryChartProps
     let active = true;
     setLoading(true);
     setError(null);
-    fetchPairHistory(haveName, wantName, rangeHours)
+    fetchPairHistory(haveName, wantName, rangeHours, league)
       .then((res) => {
         if (!active) return;
         setPoints(res.points || []);
@@ -39,7 +40,7 @@ export function PriceHistoryChart({ haveName, wantName }: PriceHistoryChartProps
     return () => {
       active = false;
     };
-  }, [haveName, wantName, rangeHours]);
+  }, [haveName, wantName, rangeHours, league]);
 
   useEffect(() => {
     const el = containerRef.current;

@@ -7,6 +7,7 @@ export interface ScreenRect {
 
 export interface DesktopConfig {
   server_url: string;
+  league: string;
   strategy: 'fast_undercut' | 'match_top' | 'patient_wall' | 'instant_sweep';
   budget_div: number;
   budget_currency: 'exalt' | 'chaos' | 'divine';
