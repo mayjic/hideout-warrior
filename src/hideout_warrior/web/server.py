@@ -624,6 +624,11 @@ def create_web_app(
 
         cat_by_id = {p.base_id.lower(): p.category for p in snap.pairs if p.category}
         highlights = scanner.compute_market_highlights(snap, prior)
+        recent_24 = history[-24:] if history else []
+        div_vals = [float(h.divine_to_exalt) for h in recent_24 if getattr(h, "divine_to_exalt", 0) > 0]
+        chaos_vals = [float(h.chaos_to_exalt) for h in recent_24 if getattr(h, "chaos_to_exalt", 0) > 0]
+        highlights["divine_to_exalt_24h_avg"] = round(sum(div_vals) / len(div_vals), 2) if div_vals else None
+        highlights["chaos_to_exalt_24h_avg"] = round(sum(chaos_vals) / len(chaos_vals), 2) if chaos_vals else None
         div_series = highlights.get("div_ex_series") or []
         if len(div_series) >= 2 and float(div_series[0]) > 0:
             highlights["div_ex_change_pct"] = round(
@@ -891,11 +896,86 @@ def create_web_app(
             and best_comp_first[0].left > best_comp_first[0].right
         )
         primary_item = have_name if is_rev else want_name
+        quote_cand = want_name if is_rev else have_name
         trend_info = (
             scanner.inspect_item(snap, history[:-1], primary_item, cfg)
             if (snap and primary_item)
             else None
         )
+
+        def _norm_anchor(s: str) -> str | None:
+            low = (s or "").strip().lower()
+            if "divine" in low or low in ("div", "d"):
+                return "divine"
+            if "chaos" in low or low == "c":
+                return "chaos"
+            if "exalt" in low or low == "ex":
+                return "exalt"
+            return None
+
+        def _resolve_bridge_info(from_a: str | None, to_a: str | None) -> dict[str, Any] | None:
+            if not from_a or not to_a or from_a == to_a:
+                return None
+
+            def _anchor_exalt(s_obj: Any, anchor: str) -> float:
+                if anchor == "divine":
+                    v = float(getattr(s_obj, "divine_to_exalt", 0.0) or 0.0)
+                    return v if v > 0 else 100.0
+                if anchor == "chaos":
+                    v = float(getattr(s_obj, "chaos_to_exalt", 0.0) or 0.0)
+                    return v if v > 0 else 4.0
+                return 1.0
+
+            rate_val: float | None = None
+            source_lbl = "Snapshot"
+            now_s = int(time.time())
+            try:
+                live_books = store.get_live_order_books(eff_league, include_quarantined=False)
+                for lb in live_books:
+                    if not isinstance(lb, dict):
+                        continue
+                    ts_u = int(lb.get("updated_ts", 0) or 0)
+                    if now_s - ts_u > 300:
+                        continue
+                    ha = _norm_anchor(str(lb.get("have_name") or lb.get("have_id") or ""))
+                    wa = _norm_anchor(str(lb.get("want_name") or lb.get("want_id") or ""))
+                    br = float(lb.get("best_ratio", 0.0) or 0.0)
+                    if br > 0 and ha == from_a and wa == to_a:
+                        rate_val = br
+                        source_lbl = "Live OCR"
+                        break
+            except Exception:
+                pass
+
+            if rate_val is None:
+                if snap is not None:
+                    rate_val = _anchor_exalt(snap, from_a) / max(1e-9, _anchor_exalt(snap, to_a))
+                    source_lbl = "Snapshot"
+                elif history:
+                    last_h = history[-1]
+                    rate_val = _anchor_exalt(last_h, from_a) / max(1e-9, _anchor_exalt(last_h, to_a))
+                    source_lbl = "72h History"
+                else:
+                    ex_from = div_rate if from_a == "divine" else (chaos_rate if from_a == "chaos" else 1.0)
+                    ex_to = div_rate if to_a == "divine" else (chaos_rate if to_a == "chaos" else 1.0)
+                    rate_val = ex_from / max(1e-9, ex_to)
+                    source_lbl = "Default"
+
+            avg_24h: float | None = None
+            recent = history[-24:] if history else []
+            if recent:
+                vals = [
+                    _anchor_exalt(h, from_a) / max(1e-9, _anchor_exalt(h, to_a))
+                    for h in recent
+                ]
+                if vals:
+                    avg_24h = sum(vals) / len(vals)
+
+            return {"rate": rate_val, "source": source_lbl, "avg_24h": avg_24h}
+
+        b_anchor = _norm_anchor(budget_currency)
+        q_anchor = _norm_anchor(quote_cand or fallback_quote)
+        bridge_info = _resolve_bridge_info(b_anchor, q_anchor)
 
         plan = build_trade_plan(
             book=book,
@@ -911,6 +991,7 @@ def create_web_app(
             budget_currency=budget_currency,
             auto_skip_thin_walls=auto_skip,
             trend_info=trend_info,
+            bridge_info=bridge_info,
         )
 
         push_result: dict[str, Any] | None = None

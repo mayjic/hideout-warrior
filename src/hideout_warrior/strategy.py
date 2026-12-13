@@ -23,6 +23,19 @@ _FALLBACK_QUOTE_DISPLAY: dict[str, str] = {
 }
 
 
+def _canonical_anchor(name: str) -> str | None:
+    low = name.strip().lower()
+    if not low:
+        return None
+    if "divine" in low or low in ("div", "d"):
+        return "divine"
+    if "chaos" in low or low == "c":
+        return "chaos"
+    if "exalt" in low or low == "ex":
+        return "exalt"
+    return None
+
+
 def _tier_price(tier: TradeTier, reversed_orientation: bool) -> float:
     if reversed_orientation:
         return (tier.left / tier.right) if tier.right > 0 else 0.0
@@ -79,6 +92,7 @@ def build_trade_plan(
     budget_currency: str = "exalt",
     auto_skip_thin_walls: bool = True,
     trend_info: dict | None = None,
+    bridge_info: dict | None = None,
 ) -> TradePlan | None:
     """Build an actionable, whole-unit TradePlan from a parsed OrderBook and strategy."""
     avail_tiers = [t for t in book.available if not t.is_tail] or list(book.available)
@@ -176,21 +190,74 @@ def build_trade_plan(
     profit_per_unit_exalt = spread_quote * quote_exalt
     profit_per_unit_divine = profit_per_unit_exalt / div_rate
 
-    budget_in_quote = (max(0.0, float(budget)) * budget_unit_exalt) / max(
-        1e-9, quote_exalt
-    )
+    budget_anchor = _canonical_anchor(budget_currency)
+    quote_anchor = _canonical_anchor(quote_name)
+    step0_text: str | None = None
+    conversion_rate: float | None = None
+    conversion_source: str | None = None
+    conversion_avg_24h: float | None = None
+
+    if budget_anchor and quote_anchor and budget_anchor != quote_anchor:
+        raw_rate = None
+        if bridge_info and isinstance(bridge_info.get("rate"), (int, float)):
+            r = float(bridge_info["rate"])
+            if r > 0:
+                raw_rate = r
+        if raw_rate is None:
+            raw_rate = budget_unit_exalt / max(1e-9, quote_exalt)
+        conversion_rate = round(raw_rate, 4)
+        conversion_source = str(bridge_info.get("source") or "Snapshot") if bridge_info else "Snapshot"
+        if bridge_info and isinstance(bridge_info.get("avg_24h"), (int, float)):
+            a24 = float(bridge_info["avg_24h"])
+            if a24 > 0:
+                conversion_avg_24h = round(a24, 4)
+
+        budget_int = max(1, int(math.floor(max(0.0, float(budget)) + 1e-9)))
+        converted_quote_int = int(math.floor(budget_int * raw_rate + 1e-9))
+        budget_in_quote = float(converted_quote_int)
+        budget_display = _FALLBACK_QUOTE_DISPLAY.get(budget_anchor, budget_currency)
+        hist_note = (
+            f" [{conversion_source}, 24h avg 1:{_fmt_num(conversion_avg_24h)}]"
+            if conversion_avg_24h
+            else f" [{conversion_source}]"
+        )
+        step0_text = (
+            f"Convert (Have: {budget_int} {budget_display} -> Want: {converted_quote_int} {quote_name}) "
+            f"@ 1:{_fmt_num(raw_rate)}{hist_note}"
+        )
+    else:
+        budget_in_quote = (max(0.0, float(budget)) * budget_unit_exalt) / max(
+            1e-9, quote_exalt
+        )
+
     whole_units = int(math.floor(budget_in_quote / rec_buy + 1e-9)) if rec_buy > 0 else 0
-    deployed_quote = whole_units * rec_buy
-    reserve_quote = max(0.0, budget_in_quote - deployed_quote)
-    gross_return_quote = whole_units * rec_sell
-    budget_profit_quote = gross_return_quote - deployed_quote
+    if whole_units >= 1:
+        raw_deployed = whole_units * rec_buy
+        deployed_int = max(1, int(math.floor(raw_deployed + 1e-9)))
+        if budget_in_quote >= 1.0:
+            deployed_int = min(deployed_int, int(math.floor(budget_in_quote + 1e-9)))
+        gross_int = max(1, int(round(whole_units * rec_sell)))
+        deployed_quote = float(deployed_int)
+        reserve_quote = max(0.0, budget_in_quote - deployed_quote)
+        gross_return_quote = float(gross_int)
+        budget_profit_quote = float(gross_int - deployed_int)
+        dep_s = str(deployed_int)
+        gross_s = str(gross_int)
+    else:
+        deployed_quote = 0.0
+        reserve_quote = max(0.0, budget_in_quote)
+        gross_return_quote = 0.0
+        budget_profit_quote = 0.0
+        min_buy_int = max(1, int(math.ceil(rec_buy)))
+        min_sell_int = max(1, int(round(rec_sell)))
+        dep_s = str(min_buy_int)
+        gross_s = str(min_sell_int)
+
     budget_profit_exalt = budget_profit_quote * quote_exalt
     budget_profit_divine = budget_profit_exalt / div_rate
 
     buy_s = _fmt_num(rec_buy)
     sell_s = _fmt_num(rec_sell)
-    dep_s = _fmt_num(deployed_quote)
-    gross_s = _fmt_num(gross_return_quote)
     units_disp = max(1, whole_units)
 
     if reversed_orientation:
@@ -217,7 +284,7 @@ def build_trade_plan(
         verdict_reason = "Negative / zero spread"
     elif whole_units < 1:
         verdict = "NO_BUDGET"
-        verdict_reason = f"Need >= {buy_s} {quote_name} for 1 whole unit"
+        verdict_reason = f"Need >= {dep_s} {quote_name} for 1 whole unit"
     elif roi_pct < 1.5:
         verdict = "TIGHT"
         verdict_reason = f"Tight margin (+{roi_pct:.2f}%)"
@@ -280,4 +347,8 @@ def build_trade_plan(
         verdict_reason=verdict_reason,
         alt_hop_text=alt_hop_text,
         alt_hop_roi_pct=alt_hop_roi_pct,
+        step0_text=step0_text,
+        conversion_rate=conversion_rate,
+        conversion_source=conversion_source,
+        conversion_avg_24h=conversion_avg_24h,
     )

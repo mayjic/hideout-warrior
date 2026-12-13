@@ -218,7 +218,7 @@ export function App() {
       const name = res?.identity?.name || 'Trader';
       const ip = res?.identity?.ip ? ` (${res.identity.ip})` : '';
       setServerOk(true);
-      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.7'}`);
+      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.8'}`);
     } catch (err) {
       setServerOk(false);
       setServerMsg(err instanceof Error ? err.message : String(err));
@@ -714,8 +714,13 @@ export function App() {
                         {latestReport.plan_response.plan.verdict} &mdash;{' '}
                         {latestReport.plan_response.plan.verdict_reason}
                       </div>
-                      <div>&bull; {latestReport.plan_response.plan.step1_text}</div>
-                      <div>&bull; {latestReport.plan_response.plan.step2_text}</div>
+                      {latestReport.plan_response.plan.step0_text && (
+                        <div className="text-sky-300">
+                          &bull; 0. {latestReport.plan_response.plan.step0_text}
+                        </div>
+                      )}
+                      <div>&bull; 1. {latestReport.plan_response.plan.step1_text}</div>
+                      <div>&bull; 2. {latestReport.plan_response.plan.step2_text}</div>
                       {latestReport.plan_response.plan.alt_hop_text && (
                         <div className="text-sky-300">
                           &bull; {latestReport.plan_response.plan.alt_hop_text}

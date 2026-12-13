@@ -352,6 +352,11 @@ export function OverlayApp() {
                     {plan.whole_units}u CYCLE
                   </Badge>
                 </div>
+                {plan.step0_text && (
+                  <div className="text-sky-300 leading-snug">
+                    <strong>0.</strong> {plan.step0_text}
+                  </div>
+                )}
                 <div className="text-[var(--text-primary)] leading-snug">
                   <strong className="text-[var(--green)]">1.</strong> {plan.step1_text}
                 </div>

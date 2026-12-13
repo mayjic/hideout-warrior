@@ -165,3 +165,28 @@ def test_cross_currency_alt_hop_populated_from_trend_info() -> None:
     assert plan.alt_hop_roi_pct == pytest.approx(8.57, abs=0.01)
     assert plan.alt_hop_text is not None
     assert "Exalted Orb -> Sell in Divine Orb (+8.6%)" in plan.alt_hop_text
+
+
+def test_step0_auto_converter_and_whole_integer_steps() -> None:
+    book = OrderBook(
+        available=[TradeTier(1.0, 21.3, 50)],
+        competing=[TradeTier(1.0, 17.7, 50)],
+    )
+    plan = build_trade_plan(
+        book=book,
+        strategy="fast_undercut",
+        want_name="Liquid Despair",
+        have_name="Exalted Orb",
+        divine_to_exalt=120.0,
+        chaos_to_exalt=20.0,
+        budget=8.0,
+        budget_currency="chaos",
+        bridge_info={"rate": 20.0, "source": "Live OCR", "avg_24h": 19.5},
+    )
+    assert plan is not None
+    assert plan.step0_text is not None
+    assert "8 Chaos Orb -> Want: 160 Exalted Orb" in plan.step0_text
+    assert "Live OCR, 24h avg 1:19.5" in plan.step0_text
+    assert plan.whole_units >= 1
+    assert plan.deployed_quote == float(int(plan.deployed_quote))
+    assert plan.gross_return_quote == float(int(plan.gross_return_quote))

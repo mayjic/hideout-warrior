@@ -115,6 +115,8 @@ export interface VolumeSurgeEntry {
 export interface BoardHighlights {
   divine_to_exalt: number;
   chaos_to_exalt: number;
+  divine_to_exalt_24h_avg?: number | null;
+  chaos_to_exalt_24h_avg?: number | null;
   divine_icon_src?: string | null;
   chaos_icon_src?: string | null;
   exalt_icon_src?: string | null;

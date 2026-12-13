@@ -1618,6 +1618,8 @@ export function App() {
         budgetCurrency={budgetCurrency}
         divineToExalt={divEx}
         chaosToExalt={chaosEx}
+        divineToExalt24h={board?.highlights.divine_to_exalt_24h_avg ?? null}
+        chaosToExalt24h={board?.highlights.chaos_to_exalt_24h_avg ?? null}
         onStrategyChange={setStrategy}
         onClose={() => setSelectedOppId(null)}
         onToggleClaim={(id) => void handleToggleClaim(id)}

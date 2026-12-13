@@ -71,6 +71,7 @@ export interface TradePlan {
   budget_profit_quote: number;
   budget_profit_exalt: number;
   budget_profit_divine: number;
+  step0_text?: string | null;
   step1_text: string;
   step2_text: string;
   verdict: string;

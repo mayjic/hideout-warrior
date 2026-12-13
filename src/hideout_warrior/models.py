@@ -132,3 +132,7 @@ class TradePlan:
     verdict_reason: str = ""
     alt_hop_text: str | None = None
     alt_hop_roi_pct: float = 0.0
+    step0_text: str | None = None
+    conversion_rate: float | None = None
+    conversion_source: str | None = None
+    conversion_avg_24h: float | None = None
