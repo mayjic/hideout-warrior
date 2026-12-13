@@ -71,7 +71,7 @@ if errorlevel 1 (
     goto :run_bot
 )
 
-echo Building 8bitcn React WebUI ^(web\dist^)...
+echo Building Obsidian React WebUI ^(web\dist^)...
 pushd web
 if not exist "node_modules" (
     call npm ci

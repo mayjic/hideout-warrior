@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from hideout_warrior.execution import solve_integer_spread
 from hideout_warrior.models import OrderBook, TradePlan, TradeTier
 from hideout_warrior.parser import clean_currency_label
 
@@ -230,35 +231,33 @@ def build_trade_plan(
             1e-9, quote_exalt
         )
 
-    whole_units = int(math.floor(budget_in_quote / rec_buy + 1e-9)) if rec_buy > 0 else 0
-    if whole_units >= 1:
-        raw_deployed = whole_units * rec_buy
-        deployed_int = max(1, int(math.floor(raw_deployed + 1e-9)))
-        if budget_in_quote >= 1.0:
-            deployed_int = min(deployed_int, int(math.floor(budget_in_quote + 1e-9)))
-        gross_int = max(1, int(round(whole_units * rec_sell)))
+    budget_int_cap = max(0, int(math.floor(budget_in_quote + 1e-9)))
+    solved = solve_integer_spread(rec_buy, rec_sell, budget_int_cap)
+    whole_units = solved["units"] if solved["executable"] else 0
+    if solved["executable"]:
+        deployed_int = solved["buy_quote"]
+        gross_int = solved["sell_quote"]
         deployed_quote = float(deployed_int)
         reserve_quote = max(0.0, budget_in_quote - deployed_quote)
         gross_return_quote = float(gross_int)
         budget_profit_quote = float(gross_int - deployed_int)
         dep_s = str(deployed_int)
         gross_s = str(gross_int)
+        units_disp = whole_units
     else:
         deployed_quote = 0.0
         reserve_quote = max(0.0, budget_in_quote)
         gross_return_quote = 0.0
         budget_profit_quote = 0.0
-        min_buy_int = max(1, int(math.ceil(rec_buy)))
-        min_sell_int = max(1, int(round(rec_sell)))
-        dep_s = str(min_buy_int)
-        gross_s = str(min_sell_int)
+        dep_s = str(solved["min_buy_quote"])
+        gross_s = str(solved["min_sell_quote"])
+        units_disp = solved["min_units"]
 
     budget_profit_exalt = budget_profit_quote * quote_exalt
     budget_profit_divine = budget_profit_exalt / div_rate
 
     buy_s = _fmt_num(rec_buy)
     sell_s = _fmt_num(rec_sell)
-    units_disp = max(1, whole_units)
 
     if reversed_orientation:
         step1_text = (

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -20,7 +20,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import type { BudgetCurrency, FlipClaim, FlipStrategy, Opportunity } from '../types';
+import { Spinner } from '@/components/ui/spinner';
+import { simulateExecution } from '../lib/api';
+import type { BudgetCurrency, ExecutionPlan, FlipClaim, FlipStrategy, Opportunity } from '../types';
 import { PriceHistoryChart } from './PriceHistoryChart';
 
 interface OpportunityDrawerProps {
@@ -33,8 +35,6 @@ interface OpportunityDrawerProps {
   budgetCurrency: BudgetCurrency;
   divineToExalt: number;
   chaosToExalt: number;
-  divineToExalt24h?: number | null;
-  chaosToExalt24h?: number | null;
   onStrategyChange: (s: FlipStrategy) => void;
   onClose: () => void;
   onToggleClaim: (oppId: string) => void;
@@ -53,15 +53,6 @@ const STRATEGY_NAMES: Record<FlipStrategy, string> = {
   instant_sweep: 'Instant Sweep',
 };
 
-function detectAnchor(name: string): BudgetCurrency | null {
-  const low = name.trim().toLowerCase();
-  if (!low) return null;
-  if (low.includes('divine') || low === 'div') return 'divine';
-  if (low.includes('chaos')) return 'chaos';
-  if (low.includes('exalt')) return 'exalt';
-  return null;
-}
-
 export function OpportunityDrawer({
   opportunity,
   claim,
@@ -72,8 +63,6 @@ export function OpportunityDrawer({
   budgetCurrency,
   divineToExalt,
   chaosToExalt,
-  divineToExalt24h,
-  chaosToExalt24h,
   onStrategyChange,
   onClose,
   onToggleClaim,
@@ -87,141 +76,52 @@ export function OpportunityDrawer({
     return divAmt;
   };
 
-  const toDivUnits = (amt: number): number => {
-    if (budgetCurrency === 'exalt') return amt / Math.max(1, divRate);
-    if (budgetCurrency === 'chaos') return amt / Math.max(0.01, divRate / Math.max(0.01, chaosRate));
-    return amt;
-  };
-
-  const anchorExalt = (cur: BudgetCurrency, use24h = false): number => {
-    if (cur === 'divine') return use24h && divineToExalt24h ? divineToExalt24h : divRate;
-    if (cur === 'chaos') return use24h && chaosToExalt24h ? chaosToExalt24h : chaosRate;
-    return 1;
-  };
-
   const defaultSimAmount = () => {
     const baseDiv = budgetDiv && budgetDiv > 0 ? budgetDiv : opportunity?.deployable_cap_div || 1;
-    const raw = toCurrencyUnits(baseDiv);
-    return Math.max(1, Math.round(raw));
+    return Math.max(1, Math.round(toCurrencyUnits(baseDiv)));
   };
 
   const [simSizeUnits, setSimSizeUnits] = useState<number>(defaultSimAmount);
+  const [execPlan, setExecPlan] = useState<ExecutionPlan | null>(null);
+  const [simLoading, setSimLoading] = useState<boolean>(false);
 
   useEffect(() => {
     if (opportunity) {
       setSimSizeUnits(defaultSimAmount());
+    } else {
+      setExecPlan(null);
     }
   }, [opportunity?.opportunity_id, budgetDiv, budgetCurrency]);
 
-  const simSizeDiv = toDivUnits(simSizeUnits);
-  const cMeta = CURRENCY_META[budgetCurrency];
-
-  const { step0, simLegs, minRequiredStart, anySubUnit } = useMemo(() => {
-    if (!opportunity || opportunity.legs.length === 0) {
-      return { step0: null, simLegs: [], minRequiredStart: 1, anySubUnit: false };
-    }
-
-    const first = opportunity.legs[0];
-    const startAnchor = detectAnchor(first.have_name);
-    const budgetInt = Math.max(1, Math.floor(Number.isFinite(simSizeUnits) ? simSizeUnits : 1));
-
-    let startAmtInt = budgetInt;
-    let step0Info: {
-      fromQty: number;
-      fromName: string;
-      toQty: number;
-      toName: string;
-      rate: number;
-      avg24h: number | null;
-    } | null = null;
-
-    if (startAnchor && startAnchor !== budgetCurrency) {
-      const rate = anchorExalt(budgetCurrency) / Math.max(1e-9, anchorExalt(startAnchor));
-      const rate24h =
-        divineToExalt24h || chaosToExalt24h
-          ? anchorExalt(budgetCurrency, true) / Math.max(1e-9, anchorExalt(startAnchor, true))
-          : null;
-      const converted = Math.floor(budgetInt * rate + 1e-9);
-      startAmtInt = converted;
-      step0Info = {
-        fromQty: budgetInt,
-        fromName: CURRENCY_META[budgetCurrency].label,
-        toQty: converted,
-        toName: first.have_name,
-        rate,
-        avg24h: rate24h,
-      };
-    }
-
-    // 2-leg spread: solve for exact whole integer item units and whole quote integers
-    if (opportunity.legs.length === 2) {
-      const leg0 = opportunity.legs[0];
-      const leg1 = opportunity.legs[1];
-      const wholeItems = Math.floor(startAmtInt * leg0.effective_ratio + 1e-9);
-      const minNeed = Math.max(1, Math.ceil(1 / Math.max(1e-9, leg0.effective_ratio)));
-
-      if (wholeItems >= 1) {
-        const buyQuoteInt = Math.min(
-          startAmtInt,
-          Math.max(1, Math.round(wholeItems / Math.max(1e-9, leg0.effective_ratio))),
-        );
-        const sellQuoteInt = Math.max(1, Math.round(wholeItems * leg1.effective_ratio));
-        return {
-          step0: step0Info,
-          minRequiredStart: minNeed,
-          anySubUnit: false,
-          simLegs: [
-            { ...leg0, step: 1, haveQty: buyQuoteInt, wantQty: wholeItems, wholeWarning: false },
-            { ...leg1, step: 2, haveQty: wholeItems, wantQty: sellQuoteInt, wholeWarning: false },
-          ],
-        };
-      }
-
-      // Budget cannot buy 1 whole unit: show 1-unit integer minimum preview + warning
-      const minSellInt = Math.max(1, Math.round(1 * leg1.effective_ratio));
-      return {
-        step0: step0Info,
-        minRequiredStart: minNeed,
-        anySubUnit: true,
-        simLegs: [
-          { ...leg0, step: 1, haveQty: minNeed, wantQty: 1, wholeWarning: true },
-          { ...leg1, step: 2, haveQty: 1, wantQty: minSellInt, wholeWarning: true },
-        ],
-      };
-    }
-
-    // Multi-hop (>2 legs): snap each step to whole integers
-    let running = startAmtInt;
-    let subUnit = running < 1;
-    const legsOut = opportunity.legs.map((leg, idx) => {
-      const haveQty = Math.max(0, Math.floor(running + 1e-9));
-      const wantQty = Math.max(0, Math.floor(haveQty * leg.effective_ratio + 1e-9));
-      running = wantQty;
-      const wholeWarning = haveQty < 1 || wantQty < 1;
-      if (wholeWarning) subUnit = true;
-      return {
-        ...leg,
-        step: idx + 1,
-        haveQty,
-        wantQty,
-        wholeWarning,
-      };
-    });
-
-    return {
-      step0: step0Info,
-      minRequiredStart: Math.max(1, Math.ceil(1 / Math.max(1e-9, first.effective_ratio))),
-      anySubUnit: subUnit,
-      simLegs: legsOut,
+  useEffect(() => {
+    if (!opportunity) return;
+    let cancelled = false;
+    setSimLoading(true);
+    simulateExecution({
+      legs: opportunity.legs,
+      budget_amount: simSizeUnits,
+      budget_currency: budgetCurrency,
+      league,
+    })
+      .then((res) => {
+        if (!cancelled) setExecPlan(res);
+      })
+      .catch(() => {
+        if (!cancelled) setExecPlan(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSimLoading(false);
+      });
+    return () => {
+      cancelled = true;
     };
-  }, [opportunity, simSizeUnits, budgetCurrency, divRate, chaosRate, divineToExalt24h, chaosToExalt24h]);
+  }, [opportunity, simSizeUnits, budgetCurrency, league]);
 
   if (!opportunity) return null;
 
+  const cMeta = CURRENCY_META[budgetCurrency];
   const isClaimedByMe =
     claim?.claimed_by?.toLowerCase() === currentUser.trim().toLowerCase();
-  const estProfitSimUnits = simSizeUnits * (opportunity.roi_pct / 100);
-  const estProfitSimDiv = simSizeDiv * (opportunity.roi_pct / 100);
   const firstLeg = opportunity.legs[0];
   const claimColor = claim?.claimed_by_color || '#fbbf24';
 
@@ -305,24 +205,26 @@ export function OpportunityDrawer({
           </CardContent>
         </Card>
 
-        {/* Summary KPIs */}
+        {/* Summary KPIs (sourced from Python ExecutionPlan) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="obsidian-recess p-3.5">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">ROI %</div>
+            <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">Integer ROI</div>
             <div className="text-sm font-bold text-[var(--green)] font-mono mt-1">
-              +{opportunity.roi_pct.toFixed(1)}%
+              +{execPlan ? execPlan.net_roi_pct.toFixed(1) : opportunity.roi_pct.toFixed(1)}%
             </div>
           </div>
           <div className="obsidian-recess p-3.5">
             <div className="text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
-              Est. Profit ({simSizeUnits} {cMeta.short})
+              Net Profit
             </div>
             <div className="text-sm font-bold text-[var(--accent-bright)] font-mono mt-1">
-              +{budgetCurrency === 'divine' ? estProfitSimUnits.toFixed(2) : estProfitSimUnits.toFixed(1)} {cMeta.short}
+              {execPlan
+                ? `+${execPlan.net_profit_quote_int} ${execPlan.start_currency || cMeta.short}`
+                : '...'}
             </div>
-            {budgetCurrency !== 'divine' && (
+            {execPlan && execPlan.executable && (
               <div className="text-[11px] text-[var(--text-muted)] font-mono mt-0.5">
-                (~{estProfitSimDiv.toFixed(2)} Div)
+                {execPlan.deployed_quote_int} &rarr; {execPlan.gross_return_quote_int}
               </div>
             )}
           </div>
@@ -345,81 +247,70 @@ export function OpportunityDrawer({
           </div>
         </div>
 
-        {anySubUnit && (
+        {execPlan?.warning && (
           <div className="flex items-start gap-2.5 rounded-[7px] border border-amber-500/50 bg-amber-950/35 p-3 text-xs leading-relaxed text-amber-200">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>
-              At <strong>{simSizeUnits} {cMeta.short}</strong>, you cannot buy 1 whole unit of{' '}
-              <strong>{firstLeg?.want_name}</strong>. You need at least{' '}
-              <strong>{minRequiredStart} {firstLeg?.have_name}</strong> (showing 1-unit minimum below).
-            </span>
+            <span>{execPlan.warning}</span>
           </div>
         )}
 
-        {/* Step-by-Step Route Legs (with Step 0 Auto-Converter) */}
+        {/* Step-by-Step Route Legs (100% Python-computed whole integers) */}
         <div className="space-y-2.5">
-          <h3 className="font-display text-sm text-[var(--silver-bright)]">
-            Route Execution Steps (Whole Integers)
-          </h3>
+          <div className="flex items-center justify-between">
+            <h3 className="font-display text-sm text-[var(--silver-bright)]">
+              Route Execution Steps
+            </h3>
+            {simLoading && <Spinner className="h-3.5 w-3.5" />}
+          </div>
 
-          {step0 && (
-            <div className="rounded-[7px] border border-sky-400/40 bg-sky-950/25 p-3.5 text-xs space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-semibold text-sky-200">
-                  <ArrowRightLeft className="h-3.5 w-3.5 text-sky-300" />
-                  <span>Step 0 (Auto-Convert Budget):</span>
-                  <span>{step0.fromName}</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                  <span>{step0.toName}</span>
-                </div>
-                <Badge variant="info">BRIDGE</Badge>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[var(--text-secondary)]">
-                <span>
-                  Put <strong className="text-[var(--text-primary)]">{step0.fromQty} {step0.fromName}</strong> in I HAVE &rarr; Get{' '}
-                  <strong className="text-sky-300">{step0.toQty} {step0.toName}</strong> in I WANT
-                </span>
-                <span>
-                  Rate: 1:{step0.rate.toFixed(2)}
-                  {step0.avg24h ? ` • 24h avg 1:${step0.avg24h.toFixed(2)}` : ''}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {simLegs.map((leg) => (
+          {(execPlan?.steps ?? []).map((s) => (
             <div
-              key={`${leg.step}-${leg.have_id}-${leg.want_id}`}
+              key={`${s.step}-${s.have_name}-${s.want_name}`}
               className={`rounded-[7px] border p-3.5 text-xs space-y-1.5 ${
-                leg.source === 'LIVE'
-                  ? 'border-[var(--green-border)] bg-emerald-950/25'
-                  : 'border-[var(--obsidian-rim)] bg-[var(--obsidian-mid)]'
+                s.kind === 'convert'
+                  ? 'border-sky-400/40 bg-sky-950/25'
+                  : s.source.startsWith('LIVE')
+                    ? 'border-[var(--green-border)] bg-emerald-950/25'
+                    : 'border-[var(--obsidian-rim)] bg-[var(--obsidian-mid)]'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                  <span className="text-[var(--accent-bright)]">Step {leg.step}:</span>
-                  <span>{leg.have_name}</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                  <span>{leg.want_name}</span>
-                </div>
-                <div>
-                  {leg.source === 'LIVE' ? (
-                    <Badge variant="success">
-                      LIVE ({leg.live_submitted_by || 'OCR'} &bull; {leg.live_age_seconds ?? 0}s ago)
-                    </Badge>
+                  {s.kind === 'convert' ? (
+                    <>
+                      <ArrowRightLeft className="h-3.5 w-3.5 text-sky-300" />
+                      <span className="text-sky-200">Step 0 (Auto-Convert):</span>
+                    </>
                   ) : (
-                    <Badge variant="outline">HOURLY EST</Badge>
+                    <span className="text-[var(--accent-bright)]">Step {s.step}:</span>
                   )}
+                  <span>{s.have_name}</span>
+                  <ArrowRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>{s.want_name}</span>
                 </div>
+                <Badge
+                  variant={
+                    s.kind === 'convert'
+                      ? 'info'
+                      : s.source.startsWith('LIVE')
+                        ? 'success'
+                        : 'outline'
+                  }
+                >
+                  {s.source}
+                </Badge>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[var(--text-secondary)]">
                 <span>
-                  Put <strong className="text-[var(--text-primary)]">{leg.haveQty} {leg.have_name}</strong> in I HAVE &rarr; Get{' '}
-                  <strong className="text-[var(--green)]">{leg.wantQty} {leg.want_name}</strong> in I WANT
+                  Put <strong className="text-[var(--text-primary)]">{s.have_qty} {s.have_name}</strong> in I HAVE &rarr; Get{' '}
+                  <strong className={s.kind === 'convert' ? 'text-sky-300' : 'text-[var(--green)]'}>
+                    {s.want_qty} {s.want_name}
+                  </strong>{' '}
+                  in I WANT
                 </span>
                 <span>
-                  Rate: {leg.effective_ratio.toPrecision(4)} &bull; Fill: {leg.fillable_pct.toFixed(0)}%
+                  Rate: {s.rate}
+                  {s.note ? ` \u2022 ${s.note}` : ''}
                 </span>
               </div>
             </div>

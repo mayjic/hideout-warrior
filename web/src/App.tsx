@@ -226,6 +226,7 @@ export function App() {
   const [page, setPage] = useState<number>(1);
 
   const [board, setBoard] = useState<BoardResponse | null>(null);
+  const [serverVersion, setServerVersion] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
@@ -261,6 +262,9 @@ export function App() {
 
     fetchMe()
       .then((res) => {
+        if (res.version) {
+          setServerVersion(res.version);
+        }
         if (res.profile_colors?.length) {
           setProfileColors(res.profile_colors);
         }
@@ -595,7 +599,8 @@ export function App() {
                 {board ? (
                   <>
                     Source: <strong className="text-[var(--silver-bright)]">{board.source.toUpperCase()}</strong> &bull;{' '}
-                    <span className="font-mono">{board.updated_utc}</span>
+                    <span className="font-mono">{board.updated_utc}</span> &bull;{' '}
+                    <span className="font-mono text-[var(--text-muted)]">v{__APP_VERSION__}</span>
                   </>
                 ) : (
                   'Loading market snapshot...'
@@ -819,6 +824,22 @@ export function App() {
       </header>
 
       <main className={`mx-auto max-w-[1360px] ${isCompact ? 'p-4 space-y-4' : 'p-6 space-y-5'}`}>
+        {serverVersion && serverVersion !== __APP_VERSION__ && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-amber-500/60 bg-amber-950/40 px-4 py-2.5 text-xs text-amber-200">
+            <span>
+              UI version mismatch (browser <strong>v{__APP_VERSION__}</strong> vs server{' '}
+              <strong>v{serverVersion}</strong>). Reload to load the latest frontend bundle.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => window.location.reload()}
+            >
+              Reload UI
+            </Button>
+          </div>
+        )}
         {/* Controls Bar */}
         {tab !== 'manual' && (
           <Card>
@@ -1618,8 +1639,6 @@ export function App() {
         budgetCurrency={budgetCurrency}
         divineToExalt={divEx}
         chaosToExalt={chaosEx}
-        divineToExalt24h={board?.highlights.divine_to_exalt_24h_avg ?? null}
-        chaosToExalt24h={board?.highlights.chaos_to_exalt_24h_avg ?? null}
         onStrategyChange={setStrategy}
         onClose={() => setSelectedOppId(null)}
         onToggleClaim={(id) => void handleToggleClaim(id)}

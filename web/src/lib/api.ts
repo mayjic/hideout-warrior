@@ -1,10 +1,12 @@
 import type {
   BoardResponse,
   BudgetCurrency,
+  ExecutionPlan,
   FlipClaim,
   FlipStrategy,
   HistoryPoint,
   MarketSource,
+  OpportunityLeg,
   PricingModeFilter,
   UserIdentity,
 } from '../types';
@@ -161,5 +163,23 @@ export async function rejectLiveBook(
     body: JSON.stringify({ have_id: haveId, want_id: wantId, league }),
   });
   if (!res.ok) throw new Error(`Reject failed (${res.status})`);
+  return res.json();
+}
+
+export async function simulateExecution(
+  params: {
+    legs: OpportunityLeg[];
+    budget_amount: number;
+    budget_currency: BudgetCurrency;
+    league?: string;
+  },
+  apiBase = '',
+): Promise<ExecutionPlan> {
+  const res = await fetch(buildUrl('/api/simulate', apiBase), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) throw new Error(`Simulate failed (${res.status})`);
   return res.json();
 }

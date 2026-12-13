@@ -25,6 +25,7 @@ from hideout_warrior.market.scanner import (
     validate_ocr_against_vwap,
 )
 from hideout_warrior.market.store import PROFILE_COLORS, MarketStore
+from hideout_warrior.execution import canonical_anchor, simulate_route_execution
 from hideout_warrior.models import OrderBook, TradeTier
 from hideout_warrior.parser import clean_currency_label
 from hideout_warrior.strategy import build_trade_plan
@@ -398,6 +399,72 @@ def _enrich_live_book(book: LiveOrderBook, now_ts: int) -> dict[str, Any]:
     return d
 
 
+def _resolve_bridge_info(
+    store: MarketStore,
+    snap: Any,
+    history: list[Any],
+    eff_league: str,
+    from_anchor: str | None,
+    to_anchor: str | None,
+) -> dict[str, Any] | None:
+    if not from_anchor or not to_anchor or from_anchor == to_anchor:
+        return None
+
+    def _anchor_exalt(s_obj: Any, anchor: str) -> float:
+        if anchor == "divine":
+            v = float(getattr(s_obj, "divine_to_exalt", 0.0) or 0.0)
+            return v if v > 0 else 100.0
+        if anchor == "chaos":
+            v = float(getattr(s_obj, "chaos_to_exalt", 0.0) or 0.0)
+            return v if v > 0 else 4.0
+        return 1.0
+
+    rate_val: float | None = None
+    source_lbl = "Snapshot"
+    now_s = int(time.time())
+    try:
+        live_books = store.get_live_order_books(eff_league, include_quarantined=False)
+        for lb in live_books:
+            ts_u = int(getattr(lb, "captured_at", 0) or 0)
+            if now_s - ts_u > 300:
+                continue
+            ha = canonical_anchor(str(getattr(lb, "have_name", "") or getattr(lb, "have_id", "")))
+            wa = canonical_anchor(str(getattr(lb, "want_name", "") or getattr(lb, "want_id", "")))
+            br = float(getattr(lb, "best_ratio", 0.0) or 0.0)
+            if br > 0 and ha == from_anchor and wa == to_anchor:
+                rate_val = br
+                source_lbl = "Live OCR"
+                break
+    except Exception:
+        pass
+
+    if rate_val is None:
+        if snap is not None:
+            rate_val = _anchor_exalt(snap, from_anchor) / max(1e-9, _anchor_exalt(snap, to_anchor))
+            source_lbl = "Snapshot"
+        elif history:
+            last_h = history[-1]
+            rate_val = _anchor_exalt(last_h, from_anchor) / max(1e-9, _anchor_exalt(last_h, to_anchor))
+            source_lbl = "72h History"
+        else:
+            ex_from = 100.0 if from_anchor == "divine" else (4.0 if from_anchor == "chaos" else 1.0)
+            ex_to = 100.0 if to_anchor == "divine" else (4.0 if to_anchor == "chaos" else 1.0)
+            rate_val = ex_from / max(1e-9, ex_to)
+            source_lbl = "Default"
+
+    avg_24h: float | None = None
+    recent = history[-24:] if history else []
+    if recent:
+        vals = [
+            _anchor_exalt(h, from_anchor) / max(1e-9, _anchor_exalt(h, to_anchor))
+            for h in recent
+        ]
+        if vals:
+            avg_24h = sum(vals) / len(vals)
+
+    return {"rate": rate_val, "source": source_lbl, "avg_24h": avg_24h}
+
+
 def create_web_app(
     store: MarketStore,
     provider: HybridProvider | None,
@@ -426,7 +493,14 @@ def create_web_app(
     @app.get("/", response_class=HTMLResponse)
     async def index():
         if web_dist is not None and (web_dist / "index.html").is_file():
-            return FileResponse(web_dist / "index.html", media_type="text/html")
+            return FileResponse(
+                web_dist / "index.html",
+                media_type="text/html",
+                headers={
+                    "Cache-Control": "no-store, no-cache, must-revalidate",
+                    "Pragma": "no-cache",
+                },
+            )
         return HTMLResponse(_DASHBOARD_HTML)
 
     @app.get("/api/me")
@@ -903,79 +977,9 @@ def create_web_app(
             else None
         )
 
-        def _norm_anchor(s: str) -> str | None:
-            low = (s or "").strip().lower()
-            if "divine" in low or low in ("div", "d"):
-                return "divine"
-            if "chaos" in low or low == "c":
-                return "chaos"
-            if "exalt" in low or low == "ex":
-                return "exalt"
-            return None
-
-        def _resolve_bridge_info(from_a: str | None, to_a: str | None) -> dict[str, Any] | None:
-            if not from_a or not to_a or from_a == to_a:
-                return None
-
-            def _anchor_exalt(s_obj: Any, anchor: str) -> float:
-                if anchor == "divine":
-                    v = float(getattr(s_obj, "divine_to_exalt", 0.0) or 0.0)
-                    return v if v > 0 else 100.0
-                if anchor == "chaos":
-                    v = float(getattr(s_obj, "chaos_to_exalt", 0.0) or 0.0)
-                    return v if v > 0 else 4.0
-                return 1.0
-
-            rate_val: float | None = None
-            source_lbl = "Snapshot"
-            now_s = int(time.time())
-            try:
-                live_books = store.get_live_order_books(eff_league, include_quarantined=False)
-                for lb in live_books:
-                    if not isinstance(lb, dict):
-                        continue
-                    ts_u = int(lb.get("updated_ts", 0) or 0)
-                    if now_s - ts_u > 300:
-                        continue
-                    ha = _norm_anchor(str(lb.get("have_name") or lb.get("have_id") or ""))
-                    wa = _norm_anchor(str(lb.get("want_name") or lb.get("want_id") or ""))
-                    br = float(lb.get("best_ratio", 0.0) or 0.0)
-                    if br > 0 and ha == from_a and wa == to_a:
-                        rate_val = br
-                        source_lbl = "Live OCR"
-                        break
-            except Exception:
-                pass
-
-            if rate_val is None:
-                if snap is not None:
-                    rate_val = _anchor_exalt(snap, from_a) / max(1e-9, _anchor_exalt(snap, to_a))
-                    source_lbl = "Snapshot"
-                elif history:
-                    last_h = history[-1]
-                    rate_val = _anchor_exalt(last_h, from_a) / max(1e-9, _anchor_exalt(last_h, to_a))
-                    source_lbl = "72h History"
-                else:
-                    ex_from = div_rate if from_a == "divine" else (chaos_rate if from_a == "chaos" else 1.0)
-                    ex_to = div_rate if to_a == "divine" else (chaos_rate if to_a == "chaos" else 1.0)
-                    rate_val = ex_from / max(1e-9, ex_to)
-                    source_lbl = "Default"
-
-            avg_24h: float | None = None
-            recent = history[-24:] if history else []
-            if recent:
-                vals = [
-                    _anchor_exalt(h, from_a) / max(1e-9, _anchor_exalt(h, to_a))
-                    for h in recent
-                ]
-                if vals:
-                    avg_24h = sum(vals) / len(vals)
-
-            return {"rate": rate_val, "source": source_lbl, "avg_24h": avg_24h}
-
-        b_anchor = _norm_anchor(budget_currency)
-        q_anchor = _norm_anchor(quote_cand or fallback_quote)
-        bridge_info = _resolve_bridge_info(b_anchor, q_anchor)
+        b_anchor = canonical_anchor(budget_currency)
+        q_anchor = canonical_anchor(quote_cand or fallback_quote)
+        bridge_info = _resolve_bridge_info(store, snap, history, eff_league, b_anchor, q_anchor)
 
         plan = build_trade_plan(
             book=book,
@@ -1052,6 +1056,42 @@ def create_web_app(
             "plan": asdict(plan) if plan is not None else None,
             "push_result": push_result,
         }
+
+    @app.post("/api/simulate")
+    async def api_simulate(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Single-source-of-truth whole-integer execution simulator for WebUI."""
+        cfg = store.get_config()
+        eff_league = str(payload.get("league") or cfg.league).strip() or "Standard"
+        legs = payload.get("legs") if isinstance(payload.get("legs"), list) else []
+        try:
+            budget_amount = float(payload.get("budget_amount", 50.0))
+        except (TypeError, ValueError):
+            budget_amount = 50.0
+        budget_currency = str(payload.get("budget_currency") or "exalt").strip()
+
+        history = store.get_recent_snapshots(eff_league, limit_hours=72)
+        snap = history[-1] if history else None
+        div_rate = snap.divine_to_exalt if (snap and snap.divine_to_exalt > 0) else 100.0
+        chaos_rate = snap.chaos_to_exalt if (snap and snap.chaos_to_exalt > 0) else 4.0
+
+        first_have = str(legs[0].get("have_name") or "") if legs else ""
+        bridge_info = _resolve_bridge_info(
+            store,
+            snap,
+            history,
+            eff_league,
+            canonical_anchor(budget_currency),
+            canonical_anchor(first_have),
+        )
+        plan = simulate_route_execution(
+            legs=legs,
+            budget_amount=budget_amount,
+            budget_currency=budget_currency,
+            divine_to_exalt=div_rate,
+            chaos_to_exalt=chaos_rate,
+            bridge_info=bridge_info,
+        )
+        return plan.to_dict()
 
     @app.get("/api/ocr/books")
     async def api_ocr_books(

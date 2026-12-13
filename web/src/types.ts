@@ -161,3 +161,28 @@ export interface HistoryPoint {
   high: number;
   volume_div: number;
 }
+
+export interface ExecutionStep {
+  step: number;
+  kind: 'convert' | 'trade';
+  have_name: string;
+  want_name: string;
+  have_qty: number;
+  want_qty: number;
+  rate: number;
+  source: string;
+  note: string;
+}
+
+export interface ExecutionPlan {
+  steps: ExecutionStep[];
+  executable: boolean;
+  warning: string | null;
+  start_currency: string;
+  start_budget_int: number;
+  deployed_quote_int: number;
+  gross_return_quote_int: number;
+  net_profit_quote_int: number;
+  net_roi_pct: number;
+  whole_units: number;
+}
