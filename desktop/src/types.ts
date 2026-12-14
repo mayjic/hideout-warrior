@@ -212,4 +212,7 @@ export interface BoxPreviewsPayload {
   want_text: string;
   have_text: string;
   is_black: boolean;
+  exchange_header_url: string | null;
+  exchange_header_text: string;
+  exchange_header_matched: boolean;
 }

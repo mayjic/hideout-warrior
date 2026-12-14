@@ -1,4 +1,4 @@
-use crate::capture::capture_region_rgb;
+use crate::capture::{capture_region_rgb, is_image_mostly_black};
 use crate::config::ScreenRect;
 use crate::ocr::{clean_currency_label, OcrEngine};
 use image::RgbImage;
@@ -152,7 +152,7 @@ pub fn sub_rect(base: &ScreenRect, rx: f64, ry: f64, rw: f64, rh: f64) -> Screen
 }
 
 pub fn header_rect(ex: &ScreenRect) -> ScreenRect {
-    sub_rect(ex, 0.28, 0.0, 0.44, 0.055)
+    sub_rect(ex, 0.24, 0.0, 0.52, 0.08)
 }
 
 pub fn top_want_name_rect(ex: &ScreenRect) -> ScreenRect {
@@ -355,6 +355,9 @@ impl SessionManager {
             last_alt_context: None,
             logs: Vec::new(),
         };
+        self.header_hash = None;
+        self.top_hash = None;
+        self.counter_hash = None;
         self.slot_hashes = [None; 10];
         self.push_log(
             now_ms,
@@ -419,6 +422,9 @@ impl SessionManager {
     }
 
     pub fn clear_hashes(&mut self) {
+        self.header_hash = None;
+        self.top_hash = None;
+        self.counter_hash = None;
         self.header_hash = None;
         self.top_hash = None;
         self.counter_hash = None;
@@ -804,6 +810,25 @@ impl SessionManager {
                             "Currency Exchange closed — Session watcher sleeping".into(),
                             text,
                         );
+                    }
+                } else if !next_awake && !self.state.awake {
+                    let trimmed = text.trim().to_string();
+                    let already_logged = self
+                        .state
+                        .logs
+                        .first()
+                        .map(|l| l.kind == "WAKE_MISS" && l.detail == trimmed)
+                        .unwrap_or(false);
+                    if !already_logged {
+                        let msg = if is_image_mostly_black(&hdr_rgb) {
+                            "Header crop is black — switch PoE 2 to Windowed Fullscreen".to_string()
+                        } else if trimmed.is_empty() {
+                            "Header crop had no readable text — check Exchange Window top edge".to_string()
+                        } else {
+                            "Header crop did not match 'Currency Exchange'".to_string()
+                        };
+                        self.push_log(now_ms, "WAKE_MISS", msg, trimmed);
+                        changed = true;
                     }
                 }
             }

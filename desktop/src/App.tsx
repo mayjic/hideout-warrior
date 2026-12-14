@@ -738,7 +738,7 @@ export function App() {
                       void handleSave({
                         ...cfg,
                         beta_enabled: on,
-                        ocr_mode: on ? cfg.ocr_mode : 'manual_alt',
+                        ocr_mode: on ? 'session_beta' : 'manual_alt',
                       });
                     }}
                   />
@@ -1057,6 +1057,15 @@ export function App() {
                   <Button
                     type="button"
                     size="sm"
+                    disabled={previewBusy}
+                    onClick={() => void loadPreviews()}
+                  >
+                    {previewBusy ? <Spinner className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    Preview Header Crop
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
                     variant="primary"
                     disabled={calibratingTarget !== null}
                     onClick={() => {
@@ -1115,6 +1124,33 @@ export function App() {
                     Top Bar: {session?.current_want || '?'} &larr; {session?.current_have || '?'} ({session?.slot_count_text || '0/10'})
                   </span>
                 </div>
+                {(cfg.alt_box.w <= 0 || cfg.alt_box.h <= 0) && (
+                  <div className="rounded border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-amber-200">
+                    ALT Market Ratio Box is not calibrated yet. Draw it in the <strong>Calibration</strong> tab so holding <strong>Alt</strong> can read order book tiers.
+                  </div>
+                )}
+                {previews?.exchange_header_url && (
+                  <div className="obsidian-recess p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--accent-bright)]">
+                        Exchange Header Wake Crop
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[11px] text-[var(--text-primary)]">
+                          OCR: &apos;{previews.exchange_header_text || '—'}&apos;
+                        </span>
+                        <Badge variant={previews.exchange_header_matched ? 'success' : 'destructive'}>
+                          {previews.exchange_header_matched ? 'MATCHED' : 'NO MATCH — Adjust top edge'}
+                        </Badge>
+                      </div>
+                    </div>
+                    <img
+                      src={previews.exchange_header_url}
+                      alt="Exchange header crop"
+                      className="w-full max-h-20 object-contain rounded"
+                    />
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -1147,12 +1183,19 @@ export function App() {
                     type="button"
                     size="sm"
                     variant="secondary"
-                    onClick={() =>
+                    onClick={() => {
+                      if (!cfg.beta_enabled || cfg.ocr_mode !== 'session_beta') {
+                        void handleSave({
+                          ...cfg,
+                          beta_enabled: true,
+                          ocr_mode: 'session_beta',
+                        });
+                      }
                       void invoke<SessionStateSnapshot>('reset_session', {
                         startingBankroll: resetAmount,
                         currency: resetCurrency,
-                      }).then(setSession)
-                    }
+                      }).then(setSession);
+                    }}
                   >
                     <RefreshCw className="h-3.5 w-3.5" /> Start / Reset Session
                   </Button>

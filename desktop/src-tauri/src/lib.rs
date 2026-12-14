@@ -91,6 +91,9 @@ pub struct BoxPreviewsPayload {
     pub want_text: String,
     pub have_text: String,
     pub is_black: bool,
+    pub exchange_header_url: Option<String>,
+    pub exchange_header_text: String,
+    pub exchange_header_matched: bool,
 }
 
 #[derive(Default)]
@@ -501,7 +504,7 @@ async fn run_single_scan(ctx: Arc<AppContext>, app: Option<AppHandle>, force: bo
             plan_response: None,
             error: Some(err),
         },
-        Ok((alt_boxes, want_name, have_name)) => {
+        Ok((alt_boxes, mut want_name, mut have_name)) => {
             let book = parse_order_book(&alt_boxes);
             if book.available.is_empty() || book.competing.is_empty() {
                 return ScanReport {
@@ -517,6 +520,16 @@ async fn run_single_scan(ctx: Arc<AppContext>, app: Option<AppHandle>, force: bo
                     plan_response: None,
                     error: None,
                 };
+            }
+
+            if is_session_mode && (want_name.is_empty() || have_name.is_empty()) {
+                let sm = ctx.session.lock().unwrap();
+                if want_name.is_empty() && !sm.state.current_want.is_empty() {
+                    want_name = sm.state.current_want.clone();
+                }
+                if have_name.is_empty() && !sm.state.current_have.is_empty() {
+                    have_name = sm.state.current_have.clone();
+                }
             }
 
             let mut eff_budget = cfg.budget_div;
@@ -785,6 +798,26 @@ async fn capture_box_previews(
             }
         }
 
+        let mut exchange_header_url = None;
+        let mut exchange_header_text = String::new();
+        let mut exchange_header_matched = false;
+        if cfg.exchange_box.is_valid() {
+            let hdr = session::header_rect(&cfg.exchange_box);
+            if let Ok(rgb) = capture_region_rgb(&hdr) {
+                if is_image_mostly_black(&rgb) {
+                    is_black = true;
+                }
+                exchange_header_url = encode_rgb_jpeg_data_url(&rgb, 88).ok();
+                if let Some(eng) = eng_guard.as_mut() {
+                    exchange_header_text = eng
+                        .scan_rgb(&rgb, 1.5)
+                        .map(|bs| bs.into_iter().map(|b| b.text).collect::<Vec<_>>().join(" "))
+                        .unwrap_or_default();
+                    exchange_header_matched = session::is_exchange_header_text(&exchange_header_text);
+                }
+            }
+        }
+
         Ok(BoxPreviewsPayload {
             alt_url,
             want_url,
@@ -792,6 +825,9 @@ async fn capture_box_previews(
             want_text,
             have_text,
             is_black,
+            exchange_header_url,
+            exchange_header_text,
+            exchange_header_matched,
         })
     })
     .await
