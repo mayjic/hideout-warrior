@@ -735,9 +735,6 @@ export function App() {
                     checked={cfg.beta_enabled}
                     onCheckedChange={(v) => {
                       const on = v === true;
-                      if (!on && (tab === 'beta' || tab === 'beta_log')) {
-                        setTab('ocr');
-                      }
                       void handleSave({
                         ...cfg,
                         beta_enabled: on,
