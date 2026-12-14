@@ -6,12 +6,17 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  FlaskConical,
   Keyboard,
   Play,
   Radio,
+  RefreshCw,
+  ScrollText,
   Server,
   Square,
+  Tag,
   Terminal,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -30,9 +35,16 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { useObsidianTheme } from './lib/theme';
 import brandIcon from './assets/icon.jpg';
-import type { BoxPreviewsPayload, DesktopConfig, RuntimeStatus, ScanReport } from './types';
+import type {
+  BoxPreviewsPayload,
+  DesktopConfig,
+  OcrMode,
+  RuntimeStatus,
+  ScanReport,
+  SessionStateSnapshot,
+} from './types';
 
-type NavTab = 'ocr' | 'market' | 'calibration' | 'debug';
+type NavTab = 'ocr' | 'market' | 'calibration' | 'debug' | 'beta' | 'beta_log';
 type BudgetCurrency = DesktopConfig['budget_currency'];
 
 const BUDGET_PRESETS_BY_CURRENCY: Record<BudgetCurrency, number[]> = {
@@ -125,6 +137,10 @@ const DEFAULT_CFG: DesktopConfig = {
   want_box: { x: 346, y: 275, w: 312, h: 95 },
   have_box: { x: 1021, y: 279, w: 306, h: 90 },
   models_dir: '',
+  beta_enabled: false,
+  ocr_mode: 'manual_alt',
+  exchange_box: { x: 260, y: 120, w: 720, h: 790 },
+  session_auto_budget: true,
 };
 
 export function App() {
@@ -148,6 +164,11 @@ export function App() {
   const [calibratingTarget, setCalibratingTarget] = useState<string | null>(null);
   const [previews, setPreviews] = useState<BoxPreviewsPayload | null>(null);
   const [previewBusy, setPreviewBusy] = useState<boolean>(false);
+  const [session, setSession] = useState<SessionStateSnapshot | null>(null);
+  const [resetAmount, setResetAmount] = useState<number>(200);
+  const [resetCurrency, setResetCurrency] = useState<BudgetCurrency>('exalt');
+  const [syncFreeAmount, setSyncFreeAmount] = useState<string>('');
+  const [slotTagDrafts, setSlotTagDrafts] = useState<Record<number, { want: string; have: string }>>({});
 
   const loadPreviews = async () => {
     setPreviewBusy(true);
@@ -187,8 +208,18 @@ export function App() {
       .then(setStatus)
       .catch(() => {});
 
+    invoke<SessionStateSnapshot>('get_session_state')
+      .then((s) => {
+        setSession(s);
+        setResetAmount(s.starting_bankroll);
+      })
+      .catch(() => {});
+
     const unlistenStatus = listen<RuntimeStatus>('runtime-status', (e) => {
       setStatus(e.payload);
+    });
+    const unlistenSession = listen<SessionStateSnapshot>('session-state-update', (e) => {
+      setSession(e.payload);
     });
     const unlistenScan = listen<ScanReport>('ocr-scan-result', (e) => {
       if (e.payload.status === 'WAITING_ALT') return;
@@ -204,6 +235,7 @@ export function App() {
 
     return () => {
       void unlistenStatus.then((f) => f());
+      void unlistenSession.then((f) => f());
       void unlistenScan.then((f) => f());
       void unlistenCfg.then((f) => f());
     };
@@ -218,7 +250,7 @@ export function App() {
       const name = res?.identity?.name || 'Trader';
       const ip = res?.identity?.ip ? ` (${res.identity.ip})` : '';
       setServerOk(true);
-      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.6.9'}`);
+      setServerMsg(`Connected • ${name}${ip} • v${res?.version || '0.7.0'}`);
     } catch (err) {
       setServerOk(false);
       setServerMsg(err instanceof Error ? err.message : String(err));
@@ -341,6 +373,12 @@ export function App() {
                 ['market', 'Market Desk', Server],
                 ['calibration', 'Calibration', Crosshair],
                 ['debug', 'Debug Log', Terminal],
+                ...(cfg.beta_enabled
+                  ? ([
+                      ['beta', 'BETA', FlaskConical],
+                      ['beta_log', 'BETA (LOG)', ScrollText],
+                    ] as const)
+                  : []),
               ] as const
             ).map(([key, label, Icon]) => (
               <Button
@@ -690,6 +728,47 @@ export function App() {
                     Minimize to System Tray on close
                   </Label>
                 </div>
+
+                <div className="flex items-center gap-3">
+                  <Checkbox
+                    id="dchk-beta"
+                    checked={cfg.beta_enabled}
+                    onCheckedChange={(v) => {
+                      const on = v === true;
+                      if (!on && (tab === 'beta' || tab === 'beta_log')) {
+                        setTab('ocr');
+                      }
+                      void handleSave({
+                        ...cfg,
+                        beta_enabled: on,
+                        ocr_mode: on ? cfg.ocr_mode : 'manual_alt',
+                      });
+                    }}
+                  />
+                  <Label htmlFor="dchk-beta" className="cursor-pointer normal-case text-xs text-[var(--accent-bright)]">
+                    Enable Beta Features (Session OCR)
+                  </Label>
+                </div>
+
+                {cfg.beta_enabled && (
+                  <div className="space-y-1.5 sm:col-span-2 pt-2 border-t border-[var(--obsidian-rim)]">
+                    <Label htmlFor="desk-ocr-mode">OCR Tracking Method</Label>
+                    <Select
+                      value={cfg.ocr_mode || 'manual_alt'}
+                      onValueChange={(v) =>
+                        void handleSave({ ...cfg, ocr_mode: v as OcrMode })
+                      }
+                    >
+                      <SelectTrigger id="desk-ocr-mode" className="max-w-sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="manual_alt">Manual Alt (Classic 3-Box)</SelectItem>
+                        <SelectItem value="session_beta">Session Based (Beta — Auto Ledger &amp; Partial Fills)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -947,6 +1026,370 @@ export function App() {
                       {rep.raw_boxes.length > 0 && (
                         <div className="text-[var(--text-secondary)] break-all">
                           Raw: {rep.raw_boxes.map((b) => `[${b.confidence.toFixed(2)}] '${b.text}'`).join(' | ')}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'beta' && cfg.beta_enabled && (
+          <div className="space-y-5 max-w-4xl">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base text-[var(--accent-bright)]">
+                  BETA &mdash; Full Currency Exchange Session
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Auto-wakes when Currency Exchange opens, tracks partial fills, and compounds realized profit into your Free Budget.
+                </p>
+              </div>
+              <Badge variant={session?.awake ? 'success' : 'secondary'}>
+                {session?.awake ? 'EXCHANGE AWAKE' : 'SLEEPING (WAITING WINDOW)'}
+              </Badge>
+            </div>
+
+            {/* Session Method & Single Window Calibration */}
+            <Card gem="alt">
+              <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+                <CardTitle>Session Setup &amp; Calibration</CardTitle>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    disabled={calibratingTarget !== null}
+                    onClick={() => {
+                      setCalibratingTarget('exchange_box');
+                      void invoke('start_box_calibration', {
+                        target: 'exchange_box',
+                        delaySec: calDelaySec,
+                      }).catch((err) => {
+                        setCalibratingTarget(null);
+                        setSaveToast(err instanceof Error ? err.message : String(err));
+                      });
+                    }}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    {calibratingTarget === 'exchange_box' ? 'Calibrating...' : 'Draw Exchange Window'}
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="beta-ocr-mode">Active OCR Method</Label>
+                    <Select
+                      value={cfg.ocr_mode || 'manual_alt'}
+                      onValueChange={(v) => void handleSave({ ...cfg, ocr_mode: v as OcrMode })}
+                    >
+                      <SelectTrigger id="beta-ocr-mode">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="manual_alt">Manual Alt (Classic)</SelectItem>
+                        <SelectItem value="session_beta">Session Based (Beta)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-end pb-2">
+                    <div className="flex items-center gap-2.5">
+                      <Checkbox
+                        id="beta-auto-budget"
+                        checked={cfg.session_auto_budget}
+                        onCheckedChange={(v) =>
+                          void handleSave({ ...cfg, session_auto_budget: v === true })
+                        }
+                      />
+                      <Label htmlFor="beta-auto-budget" className="cursor-pointer normal-case text-xs">
+                        Auto-feed Free Budget into Alt scans (Compounding)
+                      </Label>
+                    </div>
+                  </div>
+                </div>
+                <div className="obsidian-recess px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--text-secondary)]">
+                  <span>
+                    Exchange Box: x={cfg.exchange_box.x}, y={cfg.exchange_box.y}, w={cfg.exchange_box.w}, h={cfg.exchange_box.h}
+                  </span>
+                  <span>
+                    Top Bar: {session?.current_want || '?'} &larr; {session?.current_have || '?'} ({session?.slot_count_text || '0/10'})
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Live Session Ledger */}
+            <Card>
+              <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+                <CardTitle>Session Capital Ledger ({session?.bankroll_currency?.toUpperCase() || 'EXALT'})</CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="number"
+                    min={1}
+                    value={resetAmount}
+                    onChange={(e) => setResetAmount(Math.max(1, Number(e.target.value) || 100))}
+                    className="w-24 font-mono"
+                  />
+                  <Select
+                    value={resetCurrency}
+                    onValueChange={(v) => setResetCurrency(v as BudgetCurrency)}
+                  >
+                    <SelectTrigger className="w-28">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="exalt">Exalt</SelectItem>
+                      <SelectItem value="chaos">Chaos</SelectItem>
+                      <SelectItem value="divine">Divine</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      void invoke<SessionStateSnapshot>('reset_session', {
+                        startingBankroll: resetAmount,
+                        currency: resetCurrency,
+                      }).then(setSession)
+                    }
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" /> Start / Reset Session
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="obsidian-recess p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">Starting Bankroll</div>
+                    <div className="font-mono text-sm font-bold text-[var(--text-primary)] mt-1">
+                      {(session?.starting_bankroll ?? 0).toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="obsidian-recess p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">Available Free</div>
+                    <div className="font-mono text-sm font-bold text-[var(--green)] mt-1">
+                      {(session?.available_budget ?? 0).toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="obsidian-recess p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">Locked / Inventory</div>
+                    <div className="font-mono text-sm font-bold text-[#fbbf24] mt-1">
+                      {((session?.locked_capital ?? 0) + (session?.inventory_cost ?? 0)).toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="obsidian-recess p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">Realized Profit</div>
+                    <div
+                      className={`font-mono text-sm font-bold mt-1 ${
+                        (session?.realized_profit ?? 0) >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                      }`}
+                    >
+                      {(session?.realized_profit ?? 0) >= 0 ? '+' : ''}
+                      {(session?.realized_profit ?? 0).toFixed(1)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Input
+                    type="number"
+                    min={0}
+                    placeholder="Manual Free Budget override..."
+                    value={syncFreeAmount}
+                    onChange={(e) => setSyncFreeAmount(e.target.value)}
+                    className="w-56 font-mono"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const v = Number(syncFreeAmount);
+                      if (!Number.isFinite(v) || v < 0) return;
+                      void invoke<SessionStateSnapshot>('sync_session_free_budget', {
+                        freeBudget: v,
+                      }).then((s) => {
+                        setSession(s);
+                        setSyncFreeAmount('');
+                      });
+                    }}
+                  >
+                    Sync Free Budget
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Held Inventory (Ready to Resell) */}
+            {(session?.inventory?.length ?? 0) > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Held Inventory (Partial / Full Fills Ready to Sell)</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 text-xs">
+                  {session!.inventory.map((it) => (
+                    <div
+                      key={it.item_name}
+                      className="obsidian-recess px-3.5 py-2 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="font-semibold text-[var(--text-primary)]">{it.item_name}</span>
+                      <span className="font-mono text-[var(--accent-bright)]">
+                        {it.units.toFixed(0)}u &bull; Avg Cost: {it.avg_unit_cost.toFixed(2)} {it.quote_currency}/u &bull; Total: {it.total_cost.toFixed(1)}
+                      </span>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 10-Slot Order Grid Mirror */}
+            <Card>
+              <CardHeader>
+                <CardTitle>10-Slot Order Grid Mirror</CardTitle>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                {(session?.slots ?? []).map((sl) => {
+                  const draft = slotTagDrafts[sl.slot_index] ?? {
+                    want: sl.want_name,
+                    have: sl.have_name,
+                  };
+                  return (
+                    <div key={sl.slot_index} className="obsidian-recess p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-[var(--accent-bright)]">
+                          Slot #{sl.slot_index + 1}
+                        </span>
+                        <Badge
+                          variant={
+                            sl.status === 'COMPLETED'
+                              ? sl.is_partial
+                                ? 'accent'
+                                : 'success'
+                              : sl.status === 'LISTED'
+                                ? 'secondary'
+                                : 'outline'
+                          }
+                        >
+                          {sl.is_partial && sl.status === 'COMPLETED' ? 'PARTIAL COMPLETED' : sl.status}
+                        </Badge>
+                      </div>
+                      {sl.status !== 'EMPTY' ? (
+                        <>
+                          <div className="text-[var(--text-primary)] truncate">
+                            {sl.want_name || 'Unbound'} &larr; {sl.have_name || 'Unbound'}
+                          </div>
+                          <div className="font-mono text-[11px] text-[var(--text-secondary)]">
+                            Order: {sl.want_total} &harr; {sl.have_total} | Recv: {sl.received_qty} | Refund: {sl.leftover_qty}
+                          </div>
+                          {(!sl.want_name || !sl.have_name) && (
+                            <div className="flex items-center gap-1.5 pt-1">
+                              <Input
+                                placeholder="Want item"
+                                value={draft.want}
+                                onChange={(e) =>
+                                  setSlotTagDrafts((prev) => ({
+                                    ...prev,
+                                    [sl.slot_index]: { ...draft, want: e.target.value },
+                                  }))
+                                }
+                                className="h-7 text-[11px]"
+                              />
+                              <Input
+                                placeholder="Have item"
+                                value={draft.have}
+                                onChange={(e) =>
+                                  setSlotTagDrafts((prev) => ({
+                                    ...prev,
+                                    [sl.slot_index]: { ...draft, have: e.target.value },
+                                  }))
+                                }
+                                className="h-7 text-[11px]"
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  void invoke<SessionStateSnapshot>('tag_session_slot', {
+                                    slotIndex: sl.slot_index,
+                                    wantName: draft.want,
+                                    haveName: draft.have,
+                                  }).then(setSession)
+                                }
+                              >
+                                <Tag className="h-3 w-3" />
+                              </Button>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="text-[var(--text-muted)] font-mono text-[11px]">Empty Slot</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {tab === 'beta_log' && cfg.beta_enabled && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-base text-[var(--accent-bright)]">
+                BETA (LOG) &mdash; Session Watcher Event Stream
+              </h2>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void invoke<SessionStateSnapshot>('clear_session_logs').then(setSession)
+                  }
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Clear Log
+                </Button>
+              </div>
+            </div>
+
+            {(session?.logs?.length ?? 0) === 0 ? (
+              <Card gem="none">
+                <CardContent className="p-8 text-center text-xs text-[var(--text-secondary)]">
+                  No session events yet. Enable <strong>Session Based (Beta)</strong>, draw your <strong>Exchange Window</strong>, and start the Overlay (F9).
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="space-y-2.5">
+                {session!.logs.map((entry, idx) => (
+                  <Card key={`${entry.timestamp_ms}-${idx}`} gem="none">
+                    <CardContent className="p-3.5 space-y-1 font-mono text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge
+                            variant={
+                              entry.kind === 'PROFIT' || entry.kind === 'WAKE'
+                                ? 'success'
+                                : entry.kind === 'PARTIAL_FILL' || entry.kind === 'ALT_CONTEXT'
+                                  ? 'accent'
+                                  : 'secondary'
+                            }
+                          >
+                            {entry.kind}
+                          </Badge>
+                          <span className="text-[var(--text-primary)]">{entry.message}</span>
+                        </div>
+                        <span className="text-[var(--text-secondary)] text-[11px]">
+                          {new Date(entry.timestamp_ms).toLocaleTimeString()}
+                        </span>
+                      </div>
+                      {entry.detail && (
+                        <div className="text-[11px] text-[var(--text-secondary)] break-all">
+                          {entry.detail}
                         </div>
                       )}
                     </CardContent>

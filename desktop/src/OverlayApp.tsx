@@ -10,6 +10,7 @@ const TARGET_META: Record<string, { label: string; color: string }> = {
   alt_box: { label: 'ALT MARKET RATIO BOX', color: '#f5d88c' },
   want_box: { label: 'I WANT CURRENCY BOX', color: '#34d399' },
   have_box: { label: 'I HAVE CURRENCY BOX', color: '#60a5fa' },
+  exchange_box: { label: 'CURRENCY EXCHANGE WINDOW', color: '#fbbf24' },
 };
 
 function toLogical(rect: ScreenRect, vb: ScreenRect, dpr: number) {
@@ -196,7 +197,10 @@ export function OverlayApp() {
   const altLog = toLogical(data.alt_box, vb, dpr);
   const wantLog = toLogical(data.want_box, vb, dpr);
   const haveLog = toLogical(data.have_box, vb, dpr);
+  const exchangeLog = toLogical(data.exchange_box, vb, dpr);
   const plan = data.report?.plan_response?.plan ?? null;
+  const sess = data.session_summary ?? null;
+  const altCtx = sess?.alt_context ?? null;
 
   const tierRect = (bbox?: [number, number, number, number] | null) => {
     if (!bbox) return null;
@@ -223,6 +227,9 @@ export function OverlayApp() {
             { r: altLog, label: 'ALT BOX', border: '#f5d88c' },
             { r: wantLog, label: 'I WANT', border: '#34d399' },
             { r: haveLog, label: 'I HAVE', border: '#60a5fa' },
+            ...(data.beta_enabled && data.ocr_mode === 'session_beta'
+              ? [{ r: exchangeLog, label: 'EXCHANGE WINDOW', border: '#fbbf24' }]
+              : []),
           ].map(({ r, label, border }) => (
             <div
               key={label}
@@ -348,10 +355,36 @@ export function OverlayApp() {
                   <span className="font-display text-xs tracking-wider text-[var(--accent-bright)]">
                     PROFIT PATHWAY
                   </span>
-                  <Badge variant="secondary" className="font-mono">
-                    {plan.whole_units}u CYCLE
-                  </Badge>
+                  <div className="flex items-center gap-1.5">
+                    {altCtx && (
+                      <Badge
+                        variant={
+                          altCtx.mode === 'EXIT'
+                            ? 'success'
+                            : altCtx.mode === 'QUEUE_CHECK'
+                              ? 'accent'
+                              : 'secondary'
+                        }
+                        className="font-mono"
+                      >
+                        {altCtx.mode}
+                      </Badge>
+                    )}
+                    <Badge variant="secondary" className="font-mono">
+                      {plan.whole_units}u CYCLE
+                    </Badge>
+                  </div>
                 </div>
+                {altCtx && altCtx.mode !== 'BUY' && (
+                  <div className="rounded border border-[#fbbf24]/50 bg-[#261a0c] px-2.5 py-1.5 text-[11px] text-[#fde68a]">
+                    <div className="font-semibold">{altCtx.headline}</div>
+                    {altCtx.mode === 'EXIT' && (
+                      <div className="font-mono text-[10px] text-[#bef264]">
+                        Sell 1 &rarr; {plan.recommended_sell_price} {plan.quote_name} (Cost: {altCtx.avg_unit_cost.toFixed(2)})
+                      </div>
+                    )}
+                  </div>
+                )}
                 {plan.step0_text && (
                   <div className="text-sky-300 leading-snug">
                     <strong>0.</strong> {plan.step0_text}
@@ -363,12 +396,29 @@ export function OverlayApp() {
                 <div className="text-[var(--text-primary)] leading-snug">
                   <strong className="text-[var(--accent-bright)]">2.</strong> {plan.step2_text}
                 </div>
+                {plan.whole_units > 1 && (
+                  <div className="text-[11px] font-mono text-[#c7b89e] border-t border-dashed border-[var(--obsidian-rim)] pt-1.5">
+                    <span className="text-[var(--accent)]">Partial (1u):</span> Sell 1 &rarr; ~{plan.recommended_sell_price} {plan.quote_name}
+                  </div>
+                )}
                 <div className="font-mono text-[var(--green)] font-bold pt-0.5">
                   NET: +{plan.budget_profit_divine.toFixed(2)} Div (+{plan.budget_profit_exalt.toFixed(0)} Ex)
                 </div>
                 {plan.alt_hop_text && (
                   <div className="text-sky-300 border-t border-[var(--obsidian-rim)] pt-2 leading-snug">
                     {plan.alt_hop_text}
+                  </div>
+                )}
+                {sess && (
+                  <div className="flex items-center justify-between border-t border-[var(--obsidian-rim)] pt-2 font-mono text-[10px] text-[#c7b89e]">
+                    <span>FREE: <strong className="text-[#ebe0cc]">{sess.available_budget.toFixed(0)}</strong></span>
+                    <span>LOCKED: <strong className="text-[#fbbf24]">{sess.locked_capital.toFixed(0)}</strong></span>
+                    <span>
+                      P&amp;L:{' '}
+                      <strong className={sess.realized_profit >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'}>
+                        {sess.realized_profit >= 0 ? '+' : ''}{sess.realized_profit.toFixed(1)}
+                      </strong>
+                    </span>
                   </div>
                 )}
               </CardContent>

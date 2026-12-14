@@ -5,6 +5,8 @@ export interface ScreenRect {
   h: number;
 }
 
+export type OcrMode = 'manual_alt' | 'session_beta';
+
 export interface DesktopConfig {
   server_url: string;
   league: string;
@@ -22,6 +24,10 @@ export interface DesktopConfig {
   want_box: ScreenRect;
   have_box: ScreenRect;
   models_dir: string;
+  beta_enabled: boolean;
+  ocr_mode: OcrMode;
+  exchange_box: ScreenRect;
+  session_auto_budget: boolean;
 }
 
 export interface RuntimeStatus {
@@ -106,6 +112,73 @@ export interface ScanReport {
   error: string | null;
 }
 
+export interface TrackedOrderSlot {
+  slot_index: number;
+  status: 'EMPTY' | 'LISTED' | 'COMPLETED';
+  want_name: string;
+  have_name: string;
+  want_total: number;
+  have_total: number;
+  received_qty: number;
+  leftover_qty: number;
+  actual_spent: number;
+  is_partial: boolean;
+  settled: boolean;
+  raw_ocr: string;
+}
+
+export interface InventoryHolding {
+  item_name: string;
+  quote_currency: string;
+  units: number;
+  avg_unit_cost: number;
+  total_cost: number;
+}
+
+export interface SessionLogEntry {
+  timestamp_ms: number;
+  kind: string;
+  message: string;
+  detail: string;
+}
+
+export interface AltSessionContext {
+  mode: 'BUY' | 'EXIT' | 'QUEUE_CHECK';
+  effective_budget: number;
+  budget_currency: string;
+  held_units: number;
+  avg_unit_cost: number;
+  headline: string;
+  detail: string;
+}
+
+export interface SessionStateSnapshot {
+  awake: boolean;
+  bankroll_currency: string;
+  starting_bankroll: number;
+  available_budget: number;
+  locked_capital: number;
+  inventory_cost: number;
+  realized_profit: number;
+  current_want: string;
+  current_have: string;
+  current_want_qty: number;
+  current_have_qty: number;
+  slot_count_text: string;
+  slots: TrackedOrderSlot[];
+  inventory: InventoryHolding[];
+  last_alt_context: AltSessionContext | null;
+  logs: SessionLogEntry[];
+}
+
+export interface SessionOverlaySummary {
+  available_budget: number;
+  locked_capital: number;
+  realized_profit: number;
+  bankroll_currency: string;
+  alt_context: AltSessionContext | null;
+}
+
 export interface OverlayPayload {
   visible: boolean;
   show_boxes: boolean;
@@ -114,9 +187,14 @@ export interface OverlayPayload {
   have_box: ScreenRect;
   report: ScanReport | null;
   virtual_bounds: ScreenRect;
+  beta_enabled: boolean;
+  ocr_mode: string;
+  exchange_box: ScreenRect;
+  session_awake: boolean;
+  session_summary?: SessionOverlaySummary | null;
 }
 
-export type CalibrationTarget = 'alt_box' | 'want_box' | 'have_box';
+export type CalibrationTarget = 'alt_box' | 'want_box' | 'have_box' | 'exchange_box';
 
 export interface CalibrationStatePayload {
   phase: 'idle' | 'countdown' | 'snip';

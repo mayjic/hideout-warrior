@@ -2,6 +2,7 @@ mod capture;
 mod client;
 mod config;
 mod ocr;
+mod session;
 
 use crate::capture::{
     capture_region_rgb, get_virtual_screen_bounds, is_alt_held, is_image_mostly_black,
@@ -12,6 +13,7 @@ use crate::client::{
 };
 use crate::config::{load_config, save_config, DesktopConfig, ScreenRect};
 use crate::ocr::{clean_currency_label, parse_order_book, resolve_models_dir, DetectedBox, OcrEngine};
+use crate::session::{AltSessionContext, SessionManager, SessionStateSnapshot};
 use image::RgbImage;
 use serde::Serialize;
 use serde_json::Value;
@@ -38,6 +40,15 @@ pub struct ScanReport {
 }
 
 #[derive(Clone, Serialize)]
+pub struct SessionOverlaySummary {
+    pub available_budget: f64,
+    pub locked_capital: f64,
+    pub realized_profit: f64,
+    pub bankroll_currency: String,
+    pub alt_context: Option<AltSessionContext>,
+}
+
+#[derive(Clone, Serialize)]
 pub struct OverlayPayload {
     pub visible: bool,
     pub show_boxes: bool,
@@ -46,6 +57,11 @@ pub struct OverlayPayload {
     pub have_box: ScreenRect,
     pub report: Option<ScanReport>,
     pub virtual_bounds: ScreenRect,
+    pub beta_enabled: bool,
+    pub ocr_mode: String,
+    pub exchange_box: ScreenRect,
+    pub session_awake: bool,
+    pub session_summary: Option<SessionOverlaySummary>,
 }
 
 #[derive(Clone, Serialize)]
@@ -100,6 +116,8 @@ struct AppContext {
     state: Mutex<SharedState>,
     engine: Mutex<Option<OcrEngine>>,
     label_cache: Mutex<LabelCache>,
+    alt_cache: Mutex<Option<(u64, ScanReport)>>,
+    session: Mutex<SessionManager>,
     http: reqwest::Client,
 }
 
@@ -196,8 +214,26 @@ fn sync_overlay_window(app: &AppHandle, st: &mut SharedState) {
     }
 }
 
-fn emit_overlay_update(app: &AppHandle, st: &mut SharedState) {
+fn read_session_overlay_info(ctx: &AppContext) -> (bool, Option<SessionOverlaySummary>) {
+    let sm = ctx.session.lock().unwrap();
+    let summary = SessionOverlaySummary {
+        available_budget: sm.state.available_budget,
+        locked_capital: sm.state.locked_capital,
+        realized_profit: sm.state.realized_profit,
+        bankroll_currency: sm.state.bankroll_currency.clone(),
+        alt_context: sm.state.last_alt_context.clone(),
+    };
+    (sm.state.awake, Some(summary))
+}
+
+fn emit_overlay_update_with_session(
+    app: &AppHandle,
+    st: &mut SharedState,
+    session_awake: bool,
+    session_summary: Option<SessionOverlaySummary>,
+) {
     sync_overlay_window(app, st);
+    let show_session = st.config.beta_enabled && st.config.ocr_mode == "session_beta";
     let payload = OverlayPayload {
         visible: st.running || st.show_boxes,
         show_boxes: st.show_boxes,
@@ -206,8 +242,19 @@ fn emit_overlay_update(app: &AppHandle, st: &mut SharedState) {
         have_box: st.config.have_box.clone(),
         report: st.last_report.clone(),
         virtual_bounds: get_virtual_screen_bounds(),
+        beta_enabled: st.config.beta_enabled,
+        ocr_mode: st.config.ocr_mode.clone(),
+        exchange_box: st.config.exchange_box.clone(),
+        session_awake: if show_session { session_awake } else { false },
+        session_summary: if show_session { session_summary } else { None },
     };
     let _ = app.emit("overlay-update", payload);
+}
+
+fn emit_overlay_for_ctx(app: &AppHandle, ctx: &AppContext) {
+    let (session_awake, session_summary) = read_session_overlay_info(ctx);
+    let mut st = ctx.state.lock().unwrap();
+    emit_overlay_update_with_session(app, &mut st, session_awake, session_summary);
 }
 
 fn now_epoch_ms() -> u64 {
@@ -217,11 +264,12 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-async fn run_single_scan(ctx: Arc<AppContext>, force: bool) -> ScanReport {
+async fn run_single_scan(ctx: Arc<AppContext>, app: Option<AppHandle>, force: bool) -> ScanReport {
     let alt = is_alt_held();
     let cfg = {
         let st = ctx.state.lock().unwrap();
-        if !force && st.running && !st.config.keep_ocr_running && !alt {
+        let is_session = st.config.beta_enabled && st.config.ocr_mode == "session_beta" && st.config.exchange_box.is_valid();
+        if !force && st.running && !st.config.keep_ocr_running && !alt && !is_session {
             return ScanReport {
                 timestamp_ms: now_epoch_ms(),
                 status: "WAITING_ALT".to_string(),
@@ -239,7 +287,96 @@ async fn run_single_scan(ctx: Arc<AppContext>, force: bool) -> ScanReport {
         st.config.clone()
     };
 
+    let is_session_mode = cfg.beta_enabled && cfg.ocr_mode == "session_beta" && cfg.exchange_box.is_valid();
     let t0 = Instant::now();
+    let now_ms = now_epoch_ms();
+
+    // Stage 1: Session watcher tick (when Beta Session Mode is active)
+    if is_session_mode && !force {
+        let ctx_sess = ctx.clone();
+        let ex_box = cfg.exchange_box.clone();
+        let tick_res = tokio::task::spawn_blocking(move || -> Option<SessionStateSnapshot> {
+            let mut eng_guard = ctx_sess.engine.lock().unwrap();
+            if eng_guard.is_none() {
+                let (eng, dir_str, err) = try_load_engine(&ctx_sess.state.lock().unwrap().config);
+                let mut st = ctx_sess.state.lock().unwrap();
+                st.models_ready = eng.is_some();
+                st.models_dir = dir_str;
+                st.models_error = err;
+                *eng_guard = eng;
+            }
+            let eng = eng_guard.as_mut()?;
+            let mut sm = ctx_sess.session.lock().unwrap();
+            if sm.tick_exchange_window(eng, &ex_box, now_ms) {
+                Some(sm.state.clone())
+            } else {
+                None
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if let Some(snap) = tick_res {
+            if let Some(ref app_h) = app {
+                let _ = app_h.emit("session-state-update", snap);
+            }
+        }
+
+        if !alt && !cfg.keep_ocr_running {
+            return ScanReport {
+                timestamp_ms: now_ms,
+                status: "WAITING_ALT".to_string(),
+                alt_held: false,
+                ocr_ms: 0.0,
+                want_name: String::new(),
+                have_name: String::new(),
+                available_count: 0,
+                competing_count: 0,
+                raw_boxes: Vec::new(),
+                plan_response: None,
+                error: None,
+            };
+        }
+    }
+
+    // Stage 2: Alt Market Ratio Capture + Hash Gate
+    let alt_rgb_res = tokio::task::spawn_blocking({
+        let ab = cfg.alt_box.clone();
+        move || capture_region_rgb(&ab)
+    })
+    .await
+    .map_err(|e| format!("Capture task panic: {e}"))
+    .and_then(|inner| inner);
+
+    let alt_rgb = match alt_rgb_res {
+        Ok(im) => im,
+        Err(err) => {
+            return ScanReport {
+                timestamp_ms: now_ms,
+                status: "ERROR".to_string(),
+                alt_held: alt,
+                ocr_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                want_name: String::new(),
+                have_name: String::new(),
+                available_count: 0,
+                competing_count: 0,
+                raw_boxes: Vec::new(),
+                plan_response: None,
+                error: Some(err),
+            };
+        }
+    };
+
+    let alt_hash = fast_image_hash(&alt_rgb);
+    if !force && !is_session_mode {
+        if let Some((prev_h, ref prev_rep)) = *ctx.alt_cache.lock().unwrap() {
+            if prev_h == alt_hash && prev_rep.status == "OK" {
+                return prev_rep.clone();
+            }
+        }
+    }
+
     let ctx_ocr = ctx.clone();
     let cfg_ocr = cfg.clone();
 
@@ -265,7 +402,6 @@ async fn run_single_scan(ctx: Arc<AppContext>, force: bool) -> ScanReport {
         let eng = eng_guard.as_mut().ok_or(err_fallback)?;
 
         // Scan ALT book directly at 1.0x (det internally upscales short side to 480)
-        let alt_rgb = capture_region_rgb(&cfg_ocr.alt_box)?;
         let alt_boxes = eng.scan_rgb(&alt_rgb, 1.0)?;
 
         // Only re-OCR I WANT / I HAVE when pixels actually changed
@@ -383,6 +519,23 @@ async fn run_single_scan(ctx: Arc<AppContext>, force: bool) -> ScanReport {
                 };
             }
 
+            let mut eff_budget = cfg.budget_div;
+            let mut eff_currency = cfg.budget_currency.clone();
+            if is_session_mode {
+                let (alt_ctx, snap_clone) = {
+                    let mut sm = ctx.session.lock().unwrap();
+                    let c = sm.evaluate_alt_context(&want_name, &have_name, now_ms);
+                    (c, sm.state.clone())
+                };
+                if let Some(ref app_h) = app {
+                    let _ = app_h.emit("session-state-update", snap_clone);
+                }
+                if cfg.session_auto_budget && alt_ctx.mode == "BUY" && alt_ctx.effective_budget >= 1.0 {
+                    eff_budget = alt_ctx.effective_budget;
+                    eff_currency = alt_ctx.budget_currency;
+                }
+            }
+
             let req = PlanRequestPayload {
                 league: cfg.league.clone(),
                 want_name: want_name.clone(),
@@ -390,27 +543,31 @@ async fn run_single_scan(ctx: Arc<AppContext>, force: bool) -> ScanReport {
                 available_tiers: book.available.clone(),
                 competing_tiers: book.competing.clone(),
                 strategy: cfg.strategy.clone(),
-                budget_div: cfg.budget_div,
-                budget_currency: cfg.budget_currency.clone(),
+                budget_div: eff_budget,
+                budget_currency: eff_currency,
                 fallback_quote: cfg.fallback_quote.clone(),
                 auto_skip_thin_walls: cfg.auto_skip_thin_walls,
                 push_live: cfg.push_live_enabled,
             };
 
             match post_ocr_plan(&ctx.http, &cfg.server_url, &cfg.push_token, &req).await {
-                Ok(plan_val) => ScanReport {
-                    timestamp_ms: now_ms,
-                    status: "OK".to_string(),
-                    alt_held: alt,
-                    ocr_ms,
-                    want_name,
-                    have_name,
-                    available_count: book.available.len(),
-                    competing_count: book.competing.len(),
-                    raw_boxes: alt_boxes,
-                    plan_response: Some(plan_val),
-                    error: None,
-                },
+                Ok(plan_val) => {
+                    let rep = ScanReport {
+                        timestamp_ms: now_ms,
+                        status: "OK".to_string(),
+                        alt_held: alt,
+                        ocr_ms,
+                        want_name,
+                        have_name,
+                        available_count: book.available.len(),
+                        competing_count: book.competing.len(),
+                        raw_boxes: alt_boxes,
+                        plan_response: Some(plan_val),
+                        error: None,
+                    };
+                    *ctx.alt_cache.lock().unwrap() = Some((alt_hash, rep.clone()));
+                    rep
+                }
                 Err(e) => ScanReport {
                     timestamp_ms: now_ms,
                     status: "ENGINE_ERR".to_string(),
@@ -438,8 +595,13 @@ fn get_config(ctx: State<'_, Arc<AppContext>>) -> DesktopConfig {
 fn save_desktop_config(
     app: AppHandle,
     ctx: State<'_, Arc<AppContext>>,
-    cfg: DesktopConfig,
+    mut cfg: DesktopConfig,
 ) -> Result<DesktopConfig, String> {
+    if !cfg.beta_enabled {
+        cfg.ocr_mode = "manual_alt".to_string();
+    } else if cfg.ocr_mode != "manual_alt" && cfg.ocr_mode != "session_beta" {
+        cfg.ocr_mode = "manual_alt".to_string();
+    }
     save_config(&cfg)?;
     let models_changed = {
         let st = ctx.state.lock().unwrap();
@@ -453,10 +615,14 @@ fn save_desktop_config(
         st.models_dir = dir_str;
         st.models_error = err;
     }
-    let mut st = ctx.state.lock().unwrap();
-    st.config = cfg.clone();
+    {
+        let mut st = ctx.state.lock().unwrap();
+        st.config = cfg.clone();
+    }
     *ctx.label_cache.lock().unwrap() = LabelCache::default();
-    emit_overlay_update(&app, &mut st);
+    *ctx.alt_cache.lock().unwrap() = None;
+    ctx.session.lock().unwrap().clear_hashes();
+    emit_overlay_for_ctx(&app, ctx.inner());
     Ok(cfg)
 }
 
@@ -472,13 +638,15 @@ fn set_overlay_running(
     ctx: State<'_, Arc<AppContext>>,
     running: bool,
 ) -> RuntimeStatus {
-    let mut st = ctx.state.lock().unwrap();
-    st.running = running;
-    if !running {
-        st.last_report = None;
-    }
-    emit_overlay_update(&app, &mut st);
-    let rt = runtime_status_snapshot(&st);
+    let rt = {
+        let mut st = ctx.state.lock().unwrap();
+        st.running = running;
+        if !running {
+            st.last_report = None;
+        }
+        runtime_status_snapshot(&st)
+    };
+    emit_overlay_for_ctx(&app, ctx.inner());
     let _ = app.emit("runtime-status", rt.clone());
     rt
 }
@@ -489,10 +657,12 @@ fn set_show_boxes(
     ctx: State<'_, Arc<AppContext>>,
     show: bool,
 ) -> RuntimeStatus {
-    let mut st = ctx.state.lock().unwrap();
-    st.show_boxes = show;
-    emit_overlay_update(&app, &mut st);
-    let rt = runtime_status_snapshot(&st);
+    let rt = {
+        let mut st = ctx.state.lock().unwrap();
+        st.show_boxes = show;
+        runtime_status_snapshot(&st)
+    };
+    emit_overlay_for_ctx(&app, ctx.inner());
     let _ = app.emit("runtime-status", rt.clone());
     rt
 }
@@ -502,12 +672,12 @@ async fn trigger_test_scan(
     app: AppHandle,
     ctx: State<'_, Arc<AppContext>>,
 ) -> Result<ScanReport, String> {
-    let report = run_single_scan(ctx.inner().clone(), true).await;
+    let report = run_single_scan(ctx.inner().clone(), Some(app.clone()), true).await;
     {
         let mut st = ctx.state.lock().unwrap();
         st.last_report = Some(report.clone());
-        emit_overlay_update(&app, &mut st);
     }
+    emit_overlay_for_ctx(&app, ctx.inner());
     let _ = app.emit("ocr-scan-result", report.clone());
     Ok(report)
 }
@@ -635,7 +805,10 @@ async fn start_box_calibration(
     target: String,
     delay_sec: u64,
 ) -> Result<(), String> {
-    if !matches!(target.as_str(), "alt_box" | "want_box" | "have_box") {
+    if !matches!(
+        target.as_str(),
+        "alt_box" | "want_box" | "have_box" | "exchange_box"
+    ) {
         return Err(format!("Unknown calibration target: {target}"));
     }
 
@@ -723,20 +896,23 @@ fn finish_box_calibration(
         let mut st = ctx.state.lock().unwrap();
         st.calibrating = false;
         *ctx.label_cache.lock().unwrap() = LabelCache::default();
+        *ctx.alt_cache.lock().unwrap() = None;
         if let Some(r) = rect {
             if r.is_valid() {
                 match target.as_str() {
                     "alt_box" => st.config.alt_box = r,
                     "want_box" => st.config.want_box = r,
                     "have_box" => st.config.have_box = r,
+                    "exchange_box" => st.config.exchange_box = r,
                     _ => return Err(format!("Unknown calibration target: {target}")),
                 }
                 save_config(&st.config)?;
             }
         }
-        emit_overlay_update(&app, &mut st);
         st.config.clone()
     };
+    ctx.session.lock().unwrap().clear_hashes();
+    emit_overlay_for_ctx(&app, ctx.inner());
 
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.set_ignore_cursor_events(true);
@@ -780,20 +956,98 @@ async fn get_leagues(
     fetch_server_leagues(&ctx.http, &server_url).await
 }
 
+#[tauri::command]
+fn get_session_state(ctx: State<'_, Arc<AppContext>>) -> SessionStateSnapshot {
+    ctx.session.lock().unwrap().state.clone()
+}
+
+#[tauri::command]
+fn reset_session(
+    app: AppHandle,
+    ctx: State<'_, Arc<AppContext>>,
+    starting_bankroll: f64,
+    currency: String,
+) -> SessionStateSnapshot {
+    let snap = {
+        let mut sm = ctx.session.lock().unwrap();
+        sm.reset(starting_bankroll, currency, now_epoch_ms());
+        sm.state.clone()
+    };
+    *ctx.alt_cache.lock().unwrap() = None;
+    let _ = app.emit("session-state-update", snap.clone());
+    emit_overlay_for_ctx(&app, ctx.inner());
+    snap
+}
+
+#[tauri::command]
+fn sync_session_free_budget(
+    app: AppHandle,
+    ctx: State<'_, Arc<AppContext>>,
+    free_budget: f64,
+) -> SessionStateSnapshot {
+    let snap = {
+        let mut sm = ctx.session.lock().unwrap();
+        sm.sync_free_budget(free_budget, now_epoch_ms());
+        sm.state.clone()
+    };
+    *ctx.alt_cache.lock().unwrap() = None;
+    let _ = app.emit("session-state-update", snap.clone());
+    emit_overlay_for_ctx(&app, ctx.inner());
+    snap
+}
+
+#[tauri::command]
+fn tag_session_slot(
+    app: AppHandle,
+    ctx: State<'_, Arc<AppContext>>,
+    slot_index: usize,
+    want_name: String,
+    have_name: String,
+) -> Result<SessionStateSnapshot, String> {
+    let snap = {
+        let mut sm = ctx.session.lock().unwrap();
+        sm.tag_slot(slot_index, want_name, have_name, now_epoch_ms())?;
+        sm.state.clone()
+    };
+    *ctx.alt_cache.lock().unwrap() = None;
+    let _ = app.emit("session-state-update", snap.clone());
+    emit_overlay_for_ctx(&app, ctx.inner());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn clear_session_logs(
+    app: AppHandle,
+    ctx: State<'_, Arc<AppContext>>,
+) -> SessionStateSnapshot {
+    let snap = {
+        let mut sm = ctx.session.lock().unwrap();
+        sm.clear_logs();
+        sm.state.clone()
+    };
+    let _ = app.emit("session-state-update", snap.clone());
+    snap
+}
+
 fn toggle_overlay_state(app: &AppHandle, ctx: &Arc<AppContext>) {
-    let mut st = ctx.state.lock().unwrap();
-    st.running = !st.running;
-    if !st.running {
-        st.last_report = None;
-    }
-    emit_overlay_update(app, &mut st);
-    let rt = runtime_status_snapshot(&st);
+    let rt = {
+        let mut st = ctx.state.lock().unwrap();
+        st.running = !st.running;
+        if !st.running {
+            st.last_report = None;
+        }
+        runtime_status_snapshot(&st)
+    };
+    emit_overlay_for_ctx(app, ctx);
     let _ = app.emit("runtime-status", rt);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let cfg = load_config();
+    let mut cfg = load_config();
+    if !cfg.beta_enabled {
+        cfg.ocr_mode = "manual_alt".to_string();
+    }
     let (engine, models_dir, models_error) = try_load_engine(&cfg);
     let http = build_http_client().expect("HTTP client initialization failed");
     let ctx = Arc::new(AppContext {
@@ -811,6 +1065,8 @@ pub fn run() {
         }),
         engine: Mutex::new(engine),
         label_cache: Mutex::new(LabelCache::default()),
+        alt_cache: Mutex::new(None),
+        session: Mutex::new(SessionManager::load_or_default()),
         http,
     });
 
@@ -827,19 +1083,21 @@ pub fn run() {
                         if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F9) {
                             toggle_overlay_state(app, &ctx);
                         } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F10) {
-                            let mut st = ctx.state.lock().unwrap();
-                            st.show_boxes = !st.show_boxes;
-                            emit_overlay_update(app, &mut st);
+                            {
+                                let mut st = ctx.state.lock().unwrap();
+                                st.show_boxes = !st.show_boxes;
+                            }
+                            emit_overlay_for_ctx(app, &ctx);
                         } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F8) {
                             let app_h = app.clone();
                             let ctx_c = ctx.clone();
                             tauri::async_runtime::spawn(async move {
-                                let rep = run_single_scan(ctx_c.clone(), true).await;
+                                let rep = run_single_scan(ctx_c.clone(), Some(app_h.clone()), true).await;
                                 {
                                     let mut st = ctx_c.state.lock().unwrap();
                                     st.last_report = Some(rep.clone());
-                                    emit_overlay_update(&app_h, &mut st);
                                 }
+                                emit_overlay_for_ctx(&app_h, &ctx_c);
                                 let _ = app_h.emit("ocr-scan-result", rep);
                             });
                         }
@@ -900,19 +1158,26 @@ pub fn run() {
                             )
                         };
                         if is_running && !is_calibrating {
-                            let rep = run_single_scan(loop_ctx.clone(), false).await;
+                            let rep = run_single_scan(loop_ctx.clone(), Some(app_handle.clone()), false).await;
                             if rep.status == "WAITING_ALT" {
-                                let mut st = loop_ctx.state.lock().unwrap();
-                                if !keep_running && st.last_report.is_some() {
-                                    st.last_report = None;
-                                    emit_overlay_update(&app_handle, &mut st);
+                                let should_emit = {
+                                    let mut st = loop_ctx.state.lock().unwrap();
+                                    if !keep_running && st.last_report.is_some() {
+                                        st.last_report = None;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if should_emit {
+                                    emit_overlay_for_ctx(&app_handle, &loop_ctx);
                                 }
                             } else {
                                 {
                                     let mut st = loop_ctx.state.lock().unwrap();
                                     st.last_report = Some(rep.clone());
-                                    emit_overlay_update(&app_handle, &mut st);
                                 }
+                                emit_overlay_for_ctx(&app_handle, &loop_ctx);
                                 let _ = app_handle.emit("ocr-scan-result", rep);
                             }
                         }
@@ -951,6 +1216,11 @@ pub fn run() {
             start_box_calibration,
             finish_box_calibration,
             capture_box_previews,
+            get_session_state,
+            reset_session,
+            sync_session_free_budget,
+            tag_session_slot,
+            clear_session_logs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hideout Warrior Desktop");

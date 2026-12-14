@@ -46,6 +46,10 @@ pub struct DesktopConfig {
     pub want_box: ScreenRect,
     pub have_box: ScreenRect,
     pub models_dir: String,
+    pub beta_enabled: bool,
+    pub ocr_mode: String,
+    pub exchange_box: ScreenRect,
+    pub session_auto_budget: bool,
 }
 
 impl Default for DesktopConfig {
@@ -82,6 +86,15 @@ impl Default for DesktopConfig {
                 h: 90,
             },
             models_dir: String::new(),
+            beta_enabled: false,
+            ocr_mode: "manual_alt".to_string(),
+            exchange_box: ScreenRect {
+                x: 260,
+                y: 120,
+                w: 720,
+                h: 790,
+            },
+            session_auto_budget: true,
         }
     }
 }
