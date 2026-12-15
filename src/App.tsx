@@ -25,6 +25,7 @@ import type {
   AppConfig,
   AppSnapshot,
   NavView,
+  ObservedSlot,
   SecretStatus,
   ToastItem,
   WalletSummary,
@@ -60,6 +61,83 @@ function formatCountdown(secs: number): string {
   return `${m}m ${String(s).padStart(2, '0')}s`;
 }
 
+function normalizeSlotStatus(status: unknown): ObservedSlot['status'] {
+  if (typeof status !== 'string') return 'Empty';
+  switch (status.toLowerCase()) {
+    case 'listed':
+      return 'Listed';
+    case 'completed':
+      return 'Completed';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return 'Empty';
+  }
+}
+
+function normalizeSlots(raw: unknown): ObservedSlot[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item, idx) => {
+    const s = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    return {
+      slotIndex: typeof s.slotIndex === 'number' ? s.slotIndex : idx,
+      status: normalizeSlotStatus(s.status),
+      wantAsset: typeof s.wantAsset === 'string' ? s.wantAsset : '',
+      haveAsset: typeof s.haveAsset === 'string' ? s.haveAsset : '',
+      wantName: typeof s.wantName === 'string' ? s.wantName : undefined,
+      haveName: typeof s.haveName === 'string' ? s.haveName : undefined,
+      wantIconHash: typeof s.wantIconHash === 'string' ? s.wantIconHash : '',
+      haveIconHash: typeof s.haveIconHash === 'string' ? s.haveIconHash : '',
+      buyingDesaturated: Boolean(s.buyingDesaturated),
+      sellingDesaturated: Boolean(s.sellingDesaturated),
+      wantTotal: typeof s.wantTotal === 'number' ? s.wantTotal : 0,
+      haveTotal: typeof s.haveTotal === 'number' ? s.haveTotal : 0,
+      receivedQty: typeof s.receivedQty === 'number' ? s.receivedQty : 0,
+      leftoverQty: typeof s.leftoverQty === 'number' ? s.leftoverQty : 0,
+      rawOcr: typeof s.rawOcr === 'string' ? s.rawOcr : '',
+    };
+  });
+}
+
+function normalizeSnapshot(raw: unknown, fallback: AppSnapshot): AppSnapshot {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const rawWallet = (obj.wallet && typeof obj.wallet === 'object'
+    ? obj.wallet
+    : {}) as Record<string, unknown>;
+  return {
+    config: {
+      ...fallback.config,
+      ...((obj.config && typeof obj.config === 'object' ? obj.config : {}) as Partial<AppConfig>),
+    },
+    secrets: {
+      ...fallback.secrets,
+      ...((obj.secrets && typeof obj.secrets === 'object' ? obj.secrets : {}) as Partial<SecretStatus>),
+    },
+    runtime: {
+      ...fallback.runtime,
+      ...((obj.runtime && typeof obj.runtime === 'object' ? obj.runtime : {}) as Partial<AppSnapshot['runtime']>),
+    },
+    storage: {
+      ...fallback.storage,
+      ...((obj.storage && typeof obj.storage === 'object' ? obj.storage : {}) as Partial<AppSnapshot['storage']>),
+    },
+    pinnedBook: (obj.pinnedBook as AppSnapshot['pinnedBook']) ?? null,
+    pathways: Array.isArray(obj.pathways) ? obj.pathways : [],
+    scanHistory: Array.isArray(obj.scanHistory) ? obj.scanHistory : [],
+    slots: normalizeSlots(obj.slots ?? obj.activeSlots),
+    altTooltipActive: Boolean(obj.altTooltipActive),
+    wallet: {
+      ...fallback.wallet,
+      ...(rawWallet as Partial<WalletSummary>),
+      balances: Array.isArray(rawWallet.balances) ? rawWallet.balances : [],
+      journal: Array.isArray(rawWallet.journal) ? rawWallet.journal : [],
+    },
+    opportunities: Array.isArray(obj.opportunities) ? obj.opportunities : [],
+    sourceHealth: Array.isArray(obj.sourceHealth) ? obj.sourceHealth : [],
+    iconHashes: Array.isArray(obj.iconHashes) ? obj.iconHashes : [],
+  };
+}
+
 export function App() {
   const [activeView, setActiveView] = useState<NavView>('live-pathway');
   const [snapshot, setSnapshot] = useState<AppSnapshot>(DEMO_SNAPSHOT);
@@ -88,10 +166,11 @@ export function App() {
   const loadSnapshot = useCallback(async (silent = false) => {
     try {
       const fresh = await api.getSnapshot();
-      setSnapshot(fresh);
+      const normalized = normalizeSnapshot(fresh, DEMO_SNAPSHOT);
+      setSnapshot(normalized);
       setBackendConnected(true);
-      if (fresh.runtime.nextGggCycleSecs !== undefined) {
-        setCycleSecs(fresh.runtime.nextGggCycleSecs);
+      if (normalized.runtime.nextGggCycleSecs !== undefined) {
+        setCycleSecs(normalized.runtime.nextGggCycleSecs);
       }
     } catch {
       setBackendConnected(false);
@@ -124,7 +203,7 @@ export function App() {
         onLedgerUpdate: (payload) => {
           setSnapshot((prev) => ({
             ...prev,
-            slots: payload.slots,
+            slots: normalizeSlots(payload.slots),
             altTooltipActive: payload.altTooltipActive,
             wallet: payload.wallet,
           }));
@@ -228,7 +307,7 @@ export function App() {
       const res = await api.scanExchangeSlots();
       setSnapshot((prev) => ({
         ...prev,
-        slots: res.slots,
+        slots: normalizeSlots(res.slots),
         altTooltipActive: res.altTooltipActive,
         wallet: res.wallet,
       }));

@@ -21,6 +21,8 @@ use chrono::Utc;
 use image::{ImageFormat, RgbImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ai_mcp::{
@@ -372,7 +374,7 @@ impl AppState {
             "pinnedBook": pinned_book,
             "pathways": pathways,
             "scanHistory": scan_history,
-            "activeSlots": active_slots,
+            "slots": active_slots,
             "altTooltipActive": alt_tooltip_active,
             "wallet": wallet,
             "opportunities": opps,
@@ -1234,12 +1236,61 @@ pub fn run() {
         .manage(app_state)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         }))
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
+            let show_item = MenuItem::with_id(app, "tray_show", "Show Hideout Warrior", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", "Quit Hideout Warrior", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .menu(&tray_menu)
+                .tooltip("Hideout Warrior")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "tray_quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
             if let Some(ov) = app.get_webview_window("overlay") {
                 let _ = ov.set_ignore_cursor_events(true);
                 #[cfg(windows)]
@@ -1310,4 +1361,39 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hideout Warrior");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_snapshot_json_matches_frontend_contract() {
+        let dir = std::env::temp_dir().join(format!("hw_snap_test_{}", uuid::Uuid::new_v4()));
+        let dir_str = dir.to_string_lossy().to_string();
+        let state = AppState::init(Some(&dir_str), None).expect("AppState::init failed");
+        let snap = state.build_snapshot_value();
+        let obj = snap.as_object().expect("snapshot must be a JSON object");
+
+        assert!(obj.get("slots").and_then(|v| v.as_array()).is_some(), "slots must be an array");
+        assert!(!obj.contains_key("activeSlots"), "activeSlots must not be present");
+        assert!(obj.get("config").and_then(|v| v.as_object()).is_some());
+        assert!(obj.get("secrets").and_then(|v| v.as_object()).is_some());
+        assert!(obj.get("storage").and_then(|v| v.as_object()).is_some());
+        assert!(obj.get("runtime").and_then(|v| v.as_object()).is_some());
+        assert!(obj.contains_key("pinnedBook"));
+        assert!(obj.get("altTooltipActive").and_then(|v| v.as_bool()).is_some());
+        assert!(obj.get("pathways").and_then(|v| v.as_array()).is_some());
+        assert!(obj.get("scanHistory").and_then(|v| v.as_array()).is_some());
+        assert!(obj.get("opportunities").and_then(|v| v.as_array()).is_some());
+        assert!(obj.get("sourceHealth").and_then(|v| v.as_array()).is_some());
+        assert!(obj.get("iconHashes").and_then(|v| v.as_array()).is_some());
+
+        let wallet = obj.get("wallet").and_then(|v| v.as_object()).expect("wallet must be an object");
+        assert!(wallet.get("balances").and_then(|v| v.as_array()).is_some());
+        assert!(wallet.get("journal").and_then(|v| v.as_array()).is_some());
+
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
