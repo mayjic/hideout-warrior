@@ -9,9 +9,11 @@ import {
   Menu,
   Monitor,
   Settings,
+  Sparkles,
   X,
 } from 'lucide-react';
-import { Badge } from '@/components/ui';
+import { Badge, Button } from '@/components/ui';
+import { AiAdvisorChat } from '@/components/AiAdvisorChat';
 import { ToastHost } from '@/components/ToastHost';
 import { LivePathwayPage } from '@/pages/LivePathwayPage';
 import { ExchangeLedgerPage } from '@/pages/ExchangeLedgerPage';
@@ -24,10 +26,13 @@ import { formatInt, formatSigned } from '@/lib/format';
 import type {
   AppConfig,
   AppSnapshot,
+  FlipStrategy,
+  LeagueInfo,
   NavView,
   ObservedSlot,
   SecretStatus,
   ToastItem,
+  TradePlan,
   WalletSummary,
 } from '@/types';
 
@@ -123,6 +128,9 @@ function normalizeSnapshot(raw: unknown, fallback: AppSnapshot): AppSnapshot {
     },
     pinnedBook: (obj.pinnedBook as AppSnapshot['pinnedBook']) ?? null,
     pathways: Array.isArray(obj.pathways) ? obj.pathways : [],
+    tradePlan: (obj.tradePlan as TradePlan | null | undefined) ?? null,
+    divineToExalt: typeof obj.divineToExalt === 'number' ? obj.divineToExalt : undefined,
+    chaosToExalt: typeof obj.chaosToExalt === 'number' ? obj.chaosToExalt : undefined,
     scanHistory: Array.isArray(obj.scanHistory) ? obj.scanHistory : [],
     slots: normalizeSlots(obj.slots ?? obj.activeSlots),
     altTooltipActive: Boolean(obj.altTooltipActive),
@@ -134,6 +142,9 @@ function normalizeSnapshot(raw: unknown, fallback: AppSnapshot): AppSnapshot {
     },
     opportunities: Array.isArray(obj.opportunities) ? obj.opportunities : [],
     sourceHealth: Array.isArray(obj.sourceHealth) ? obj.sourceHealth : [],
+    availableLeagues: Array.isArray(obj.availableLeagues) ? obj.availableLeagues : [],
+    currencyCatalog: Array.isArray(obj.currencyCatalog) ? obj.currencyCatalog : [],
+    sessionActive: Boolean(obj.sessionActive),
     iconHashes: Array.isArray(obj.iconHashes) ? obj.iconHashes : [],
   };
 }
@@ -143,6 +154,7 @@ export function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot>(DEMO_SNAPSHOT);
   const [backendConnected, setBackendConnected] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [cycleSecs, setCycleSecs] = useState<number>(
     DEMO_SNAPSHOT.runtime.nextGggCycleSecs ?? 2772
@@ -194,11 +206,15 @@ export function App() {
             ...prev,
             pinnedBook: payload.pinnedBook,
             pathways: payload.pathways,
+            tradePlan: payload.tradePlan ?? prev.tradePlan,
             scanHistory: payload.scanHistory ?? [
               payload.pinnedBook,
               ...prev.scanHistory.filter((b) => b.id !== payload.pinnedBook.id),
             ].slice(0, 25),
           }));
+        },
+        onSessionUpdate: (payload) => {
+          setSnapshot((prev) => ({ ...prev, sessionActive: payload.sessionActive }));
         },
         onLedgerUpdate: (payload) => {
           setSnapshot((prev) => ({
@@ -206,6 +222,15 @@ export function App() {
             slots: normalizeSlots(payload.slots),
             altTooltipActive: payload.altTooltipActive,
             wallet: payload.wallet,
+          }));
+        },
+        onMarketUpdate: (payload) => {
+          setSnapshot((prev) => ({
+            ...prev,
+            opportunities: payload.opportunities,
+            sourceHealth: payload.sourceHealth,
+            availableLeagues: payload.availableLeagues ?? prev.availableLeagues,
+            currencyCatalog: payload.currencyCatalog ?? prev.currencyCatalog,
           }));
         },
       }).then((fn) => {
@@ -338,8 +363,34 @@ export function App() {
       try {
         const saved = await api.saveConfig(next);
         setSnapshot((prev) => ({ ...prev, config: saved }));
+        if (
+          next.budgetAmount !== snapshot.config.budgetAmount ||
+          next.budgetCurrency !== snapshot.config.budgetCurrency
+        ) {
+          void loadSnapshot(true);
+        }
       } catch {
         setSnapshot((prev) => ({ ...prev, config: next }));
+      }
+    },
+    [loadSnapshot, snapshot.config.budgetAmount, snapshot.config.budgetCurrency]
+  );
+
+  const handleChangeStrategy = useCallback(
+    async (strategy: FlipStrategy) => {
+      try {
+        const res = await api.recomputeLivePlan(strategy);
+        setSnapshot((prev) => ({
+          ...prev,
+          config: { ...prev.config, flipStrategy: strategy },
+          tradePlan: res.tradePlan,
+          pathways: res.pathways,
+        }));
+      } catch {
+        setSnapshot((prev) => ({
+          ...prev,
+          config: { ...prev.config, flipStrategy: strategy },
+        }));
       }
     },
     []
@@ -372,6 +423,42 @@ export function App() {
       config: { ...prev.config, discordMessageId: messageId },
     }));
   }, []);
+
+  const handleSelectLeague = useCallback(
+    async (league: string) => {
+      const next = { ...snapshot.config, league };
+      await handleSaveConfig(next);
+      notify(`Switched league to ${league}. Refreshing feeds...`, 'gold');
+      await handleRefreshFeeds();
+    },
+    [handleRefreshFeeds, handleSaveConfig, notify, snapshot.config]
+  );
+
+  const handleToggleSession = useCallback(
+    async (active: boolean) => {
+      try {
+        const res = await api.toggleTradingSession(active);
+        setSnapshot((prev) => ({ ...prev, sessionActive: res.sessionActive }));
+        notify(
+          res.sessionActive
+            ? 'Trading Session started — polling Currency Exchange slots every 2s.'
+            : 'Trading Session paused.',
+          res.sessionActive ? 'emerald' : 'zinc'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to toggle session';
+        notify(msg, 'rose');
+      }
+    },
+    [notify]
+  );
+
+  const availableLeagues: LeagueInfo[] = snapshot.availableLeagues ?? [];
+  const isMcpChatReady = Boolean(
+    snapshot.config.mcpEnabled &&
+      snapshot.config.aiBaseUrl.trim() &&
+      snapshot.config.aiModel.trim()
+  );
 
   const activeSlotsCount = snapshot.slots.filter((s) => s.status !== 'Empty').length;
   const meta = VIEW_META[activeView];
@@ -588,9 +675,34 @@ export function App() {
                 Preview
               </Badge>
             )}
+            {isMcpChatReady && (
+              <Button
+                variant={aiDrawerOpen ? 'gold' : 'default'}
+                size="sm"
+                onClick={() => setAiDrawerOpen((v) => !v)}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">AI Chat</span>
+              </Button>
+            )}
             <div className="hidden items-center gap-1.5 rounded-full border border-[#27272a] bg-[#111113] px-2.5 py-1 text-[11.5px] font-medium text-[#a1a1aa] sm:inline-flex">
               <span className="h-[6px] w-[6px] rounded-full bg-[#10b981] shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
-              <span>{snapshot.config.league}</span>
+              <select
+                value={snapshot.config.league}
+                onChange={(e) => void handleSelectLeague(e.target.value)}
+                aria-label="Active PoE 2 League"
+                className="bg-transparent text-[#a1a1aa] outline-none cursor-pointer"
+              >
+                {Array.from(
+                  new Set(
+                    [snapshot.config.league, ...availableLeagues.map((l) => l.name)].filter(Boolean)
+                  )
+                ).map((name) => (
+                  <option key={name} value={name} className="bg-[#111113] text-[#fafafa]">
+                    {name}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[#27272a] bg-[#111113] px-2.5 py-1 text-[11.5px] font-medium text-[#a1a1aa]">
               <span className="text-[#71717a]">Net</span>
@@ -618,11 +730,17 @@ export function App() {
               <LivePathwayPage
                 pinnedBook={snapshot.pinnedBook}
                 pathways={snapshot.pathways}
+                tradePlan={snapshot.tradePlan}
                 scanHistory={snapshot.scanHistory}
                 opportunities={snapshot.opportunities}
+                wallet={snapshot.wallet}
+                currencyCatalog={snapshot.currencyCatalog ?? []}
                 config={snapshot.config}
+                mcpChatReady={isMcpChatReady}
                 onRescan={handleRescanLive}
                 onPinBook={handlePinBook}
+                onChangeStrategy={handleChangeStrategy}
+                onWalletUpdated={handleWalletUpdated}
                 onToggleHudSticky={handleToggleHudSticky}
                 onNotify={notify}
               />
@@ -633,7 +751,10 @@ export function App() {
                 slots={snapshot.slots}
                 altTooltipActive={snapshot.altTooltipActive}
                 wallet={snapshot.wallet}
+                currencyCatalog={snapshot.currencyCatalog ?? []}
+                sessionActive={Boolean(snapshot.sessionActive)}
                 onScanSlots={handleScanSlots}
+                onToggleSession={handleToggleSession}
                 onWalletUpdated={handleWalletUpdated}
                 onNotify={notify}
               />
@@ -643,10 +764,13 @@ export function App() {
               <MarketBoardPage
                 opportunities={snapshot.opportunities}
                 sourceHealth={snapshot.sourceHealth}
+                availableLeagues={availableLeagues}
                 config={snapshot.config}
                 storage={snapshot.storage}
                 onRefreshFeeds={handleRefreshFeeds}
+                onSelectLeague={handleSelectLeague}
                 onPinMarketPair={handlePinMarketPair}
+                onSaveConfig={handleSaveConfig}
                 onDiscordPosted={handleDiscordPosted}
                 onNotify={notify}
               />
@@ -668,7 +792,9 @@ export function App() {
                 secrets={snapshot.secrets}
                 runtime={snapshot.runtime}
                 storage={snapshot.storage}
+                availableLeagues={availableLeagues}
                 onSaveConfig={handleSaveConfig}
+                onSelectLeague={handleSelectLeague}
                 onSecretsUpdated={handleSecretsUpdated}
                 onNotify={notify}
               />
@@ -676,6 +802,36 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {isMcpChatReady && aiDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <button
+            type="button"
+            aria-label="Close AI Chat"
+            className="flex-1 bg-black/55 backdrop-blur-xs"
+            onClick={() => setAiDrawerOpen(false)}
+          />
+          <div className="flex h-full w-full max-w-[480px] flex-col border-l border-[#27272a] bg-[#09090b] p-4 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#fafafa]">
+                <Sparkles className="h-4 w-4 text-[#d4af37]" />
+                <span>AI Advisor Chat</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiDrawerOpen(false)}
+                className="rounded p-1 text-[#71717a] hover:text-[#fafafa] cursor-pointer"
+                aria-label="Close AI Chat"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto">
+              <AiAdvisorChat config={snapshot.config} onNotify={notify} compact />
+            </div>
+          </div>
+        </div>
+      )}
 
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
     </div>

@@ -21,6 +21,8 @@ export interface LiveOrderBook {
   haveAsset: string;
   wantName?: string;
   haveName?: string;
+  wantIconUrl?: string | null;
+  haveIconUrl?: string | null;
   wantIconHash?: string;
   haveIconHash?: string;
   marketRatio: number;
@@ -128,6 +130,85 @@ export interface SourceHealth {
   error?: string | null;
 }
 
+export type FlipStrategy = 'fast_undercut' | 'match_top' | 'patient_wall' | 'instant_sweep';
+
+export interface ExecutionStep {
+  step: number;
+  kind: 'convert' | 'trade' | string;
+  haveName: string;
+  wantName: string;
+  haveQty: number;
+  wantQty: number;
+  rate: number;
+  source: string;
+  note: string;
+}
+
+export interface ExecutionPlan {
+  steps: ExecutionStep[];
+  executable: boolean;
+  warning?: string | null;
+  startCurrency: string;
+  startBudgetInt: number;
+  deployedQuoteInt: number;
+  grossReturnQuoteInt: number;
+  netProfitQuoteInt: number;
+  netRoiPct: number;
+  wholeUnits: number;
+  budgetUtilizationPct: number;
+  leftoverQuoteInt: number;
+}
+
+export interface RouteLegInput {
+  haveAsset: string;
+  wantAsset: string;
+  haveName: string;
+  wantName: string;
+  effectiveRatio: number;
+  source: string;
+  fillablePct?: number;
+}
+
+export interface TradePlan {
+  strategy: FlipStrategy | string;
+  strategyLabel: string;
+  itemName: string;
+  quoteName: string;
+  reversedOrientation: boolean;
+  buySection: string;
+  sellSection: string;
+  recommendedBuyPrice: number;
+  recommendedSellPrice: number;
+  spreadQuote: number;
+  roiPct: number;
+  wholeUnits: number;
+  deployedQuote: number;
+  reserveQuote: number;
+  grossReturnQuote: number;
+  budgetProfitQuote: number;
+  budgetProfitExalt: number;
+  budgetProfitDivine: number;
+  step0Text?: string | null;
+  step1Text: string;
+  step2Text: string;
+  verdict: 'FLIP' | 'TIGHT' | 'NO_BUDGET' | 'AVOID' | string;
+  verdictReason: string;
+  skippedThinSell: boolean;
+  minBuyQuote: number;
+  minUnits: number;
+  minSellQuote: number;
+}
+
+export interface PairHistoryPoint {
+  pairId: string;
+  vwapRate: number;
+  lowRate: number;
+  highRate: number;
+  hourlyVolumeDiv: number;
+  spreadPct: number;
+  capturedAt: number;
+}
+
 export interface MarketPair {
   id: string;
   baseAsset: string;
@@ -149,6 +230,19 @@ export interface MarketPair {
   safeCapDiv?: number;
   baitWall?: boolean;
   signals: string[];
+  kind?: 'spread' | 'multihop' | string;
+  path?: string[];
+  legs?: RouteLegInput[];
+  slope24hPct?: number;
+  volRatio?: number;
+  priceHistory?: number[];
+  estFillTimeMin?: number;
+  capitalTurnoverPct?: number;
+  riskScore?: number;
+  isHighRisk?: boolean;
+  riskFlags?: string[];
+  isStagnant?: boolean;
+  executionPlan?: ExecutionPlan | null;
 }
 
 export type ServerMode = 'standalone' | 'remote_hub';
@@ -166,6 +260,10 @@ export interface AppConfig {
   allowBrowserAiChat: boolean;
   hudLingerSecs: number;
   hudSticky?: boolean;
+  calibrationDelaySecs?: number;
+  flipStrategy?: FlipStrategy | string;
+  budgetAmount?: number;
+  budgetCurrency?: string;
   autoAnchor: boolean;
   betaEnabled: boolean;
   prereleaseChannel: boolean;
@@ -237,6 +335,8 @@ export interface RuntimeInfo {
 
 export interface CalibrationState {
   active: boolean;
+  phase?: 'idle' | 'countdown' | 'snip' | string;
+  remainingSec?: number;
   target?: CalibrationTarget | null;
   backgroundDataUrl?: string | null;
   screenWidth?: number;
@@ -252,6 +352,7 @@ export interface OverlayPayload {
   sticky: boolean;
   pinnedBook?: LiveOrderBook | null;
   pathways: FlipPathway[];
+  tradePlan?: TradePlan | null;
 }
 
 export interface IconHashEntry {
@@ -299,6 +400,20 @@ export interface DiscordBoardPreview {
   footer: string;
 }
 
+export interface CurrencyCatalogItem {
+  assetId: string;
+  displayName: string;
+  iconUrl?: string | null;
+  priceEx: number;
+}
+
+export interface LeagueInfo {
+  name: string;
+  shortName: string;
+  isCurrent: boolean;
+  divinePrice: number;
+}
+
 export interface AppSnapshot {
   config: AppConfig;
   secrets: SecretStatus;
@@ -306,12 +421,18 @@ export interface AppSnapshot {
   storage: StorageInfo;
   pinnedBook: LiveOrderBook | null;
   pathways: FlipPathway[];
+  tradePlan?: TradePlan | null;
+  divineToExalt?: number;
+  chaosToExalt?: number;
   scanHistory: LiveOrderBook[];
   slots: ObservedSlot[];
   altTooltipActive: boolean;
   wallet: WalletSummary;
   opportunities: MarketPair[];
   sourceHealth: SourceHealth[];
+  availableLeagues?: LeagueInfo[];
+  currencyCatalog?: CurrencyCatalogItem[];
+  sessionActive?: boolean;
   iconHashes: IconHashEntry[];
 }
 

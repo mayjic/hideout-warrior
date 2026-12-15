@@ -6,15 +6,21 @@ import type {
   AppSnapshot,
   CalibrationState,
   CalibrationTarget,
+  CurrencyCatalogItem,
+  ExecutionPlan,
   FlipPathway,
+  LeagueInfo,
   LiveOrderBook,
   MarketPair,
   ObservedSlot,
   OverlayPayload,
+  PairHistoryPoint,
   ProviderTestResult,
+  RouteLegInput,
   ScreenRect,
   SecretStatus,
   SourceHealth,
+  TradePlan,
   UpdateInfo,
   WalletSeedCandidate,
   WalletSummary,
@@ -93,6 +99,7 @@ export const api = {
   async rescanLiveRatio(): Promise<{
     pinnedBook: LiveOrderBook;
     pathways: FlipPathway[];
+    tradePlan?: TradePlan | null;
   }> {
     if (isTauri()) {
       return invoke<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
@@ -194,6 +201,16 @@ export const api = {
     });
   },
 
+  async toggleTradingSession(active: boolean): Promise<{ sessionActive: boolean }> {
+    if (isTauri()) {
+      return invoke<{ sessionActive: boolean }>('toggle_trading_session', { active });
+    }
+    return httpJson<{ sessionActive: boolean }>('/api/session/toggle', {
+      method: 'POST',
+      body: { active },
+    });
+  },
+
   // ---- Market Board & Discord ----
   async refreshMarketFeeds(): Promise<{
     opportunities: MarketPair[];
@@ -211,6 +228,13 @@ export const api = {
     }>('/api/market/refresh', { method: 'POST' });
   },
 
+  async getLeagues(): Promise<LeagueInfo[]> {
+    if (isTauri()) {
+      return invoke<LeagueInfo[]>('get_poe2_leagues');
+    }
+    return httpJson<LeagueInfo[]>('/api/market/leagues');
+  },
+
   async postDiscordBoard(): Promise<{ messageId: string; status: string }> {
     if (isTauri()) {
       return invoke<{ messageId: string; status: string }>('post_discord_board');
@@ -220,12 +244,19 @@ export const api = {
     });
   },
 
+  async getDiscordBoardPreviews(): Promise<{ gggDataUrl: string; scoutDataUrl: string }> {
+    if (isTauri()) {
+      return invoke<{ gggDataUrl: string; scoutDataUrl: string }>('get_discord_board_previews');
+    }
+    return httpJson<{ gggDataUrl: string; scoutDataUrl: string }>('/api/discord/board-preview');
+  },
+
   // ---- Calibration & Diagnostics ----
-  async startCalibration(target: CalibrationTarget): Promise<CalibrationState> {
+  async startCalibration(target: CalibrationTarget, delaySecs?: number): Promise<CalibrationState> {
     if (!isTauri()) {
       throw new Error('Screen calibration snip overlay requires the desktop app.');
     }
-    return invoke<CalibrationState>('start_calibration', { target });
+    return invoke<CalibrationState>('start_calibration', { target, delaySecs });
   },
 
   async completeCalibration(
@@ -390,11 +421,71 @@ export const api = {
     if (!isTauri()) return;
     await invoke<void>('dismiss_overlay');
   },
+
+  // ---- Whole-Integer Simulation, History & Manual Trade Log ----
+  async simulateExecution(params: {
+    legs: RouteLegInput[];
+    budgetAmount: number;
+    budgetCurrency: string;
+  }): Promise<ExecutionPlan> {
+    if (isTauri()) {
+      return invoke<ExecutionPlan>('simulate_execution', params);
+    }
+    return httpJson<ExecutionPlan>('/api/market/simulate', {
+      method: 'POST',
+      body: params,
+    });
+  },
+
+  async getPairHistory(pairId: string): Promise<PairHistoryPoint[]> {
+    if (isTauri()) {
+      return invoke<PairHistoryPoint[]>('get_pair_history', { pairId });
+    }
+    return httpJson<PairHistoryPoint[]>('/api/market/history', {
+      method: 'POST',
+      body: { pairId },
+    });
+  },
+
+  async logManualTrade(params: {
+    spentAsset: string;
+    spentName: string;
+    spentQty: number;
+    receivedAsset: string;
+    receivedName: string;
+    receivedQty: number;
+    note: string;
+  }): Promise<WalletSummary> {
+    if (isTauri()) {
+      return invoke<WalletSummary>('log_manual_trade', params);
+    }
+    return httpJson<WalletSummary>('/api/wallet/log-trade', {
+      method: 'POST',
+      body: params,
+    });
+  },
+
+  async recomputeLivePlan(strategy: string): Promise<{
+    tradePlan: TradePlan | null;
+    pathways: FlipPathway[];
+  }> {
+    if (isTauri()) {
+      return invoke<{ tradePlan: TradePlan | null; pathways: FlipPathway[] }>(
+        'recompute_live_plan',
+        { strategy }
+      );
+    }
+    return httpJson<{ tradePlan: TradePlan | null; pathways: FlipPathway[] }>(
+      '/api/live-books/recompute',
+      { method: 'POST', body: { strategy } }
+    );
+  },
 };
 
 export interface LiveScanEventPayload {
   pinnedBook: LiveOrderBook;
   pathways: FlipPathway[];
+  tradePlan?: TradePlan | null;
   scanHistory?: LiveOrderBook[];
 }
 
@@ -404,11 +495,20 @@ export interface LedgerEventPayload {
   wallet: WalletSummary;
 }
 
+export interface MarketEventPayload {
+  opportunities: MarketPair[];
+  sourceHealth: SourceHealth[];
+  availableLeagues?: LeagueInfo[];
+  currencyCatalog?: CurrencyCatalogItem[];
+}
+
 export async function subscribeAppEvents(handlers: {
   onLiveScan?: (payload: LiveScanEventPayload) => void;
   onLedgerUpdate?: (payload: LedgerEventPayload) => void;
   onOverlayUpdate?: (payload: OverlayPayload) => void;
   onCalibrationState?: (payload: CalibrationState) => void;
+  onMarketUpdate?: (payload: MarketEventPayload) => void;
+  onSessionUpdate?: (payload: { sessionActive: boolean }) => void;
 }): Promise<() => void> {
   if (!isTauri()) {
     return () => {};
@@ -440,6 +540,20 @@ export async function subscribeAppEvents(handlers: {
     unlisteners.push(
       await listen<CalibrationState>('calibration-state', (ev) =>
         handlers.onCalibrationState?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onMarketUpdate) {
+    unlisteners.push(
+      await listen<MarketEventPayload>('market-update', (ev) =>
+        handlers.onMarketUpdate?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onSessionUpdate) {
+    unlisteners.push(
+      await listen<{ sessionActive: boolean }>('session-update', (ev) =>
+        handlers.onSessionUpdate?.(ev.payload)
       )
     );
   }

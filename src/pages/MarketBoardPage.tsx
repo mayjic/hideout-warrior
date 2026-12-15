@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Database,
   Globe,
@@ -20,17 +20,22 @@ import {
   Tabs,
 } from '@/components/ui';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
+import { OpportunityDrawer } from '@/components/OpportunityDrawer';
+import { PriceSparkline } from '@/components/PriceSparkline';
 import { api } from '@/lib/api';
-import { formatAge, formatNumber, formatPct, formatSigned } from '@/lib/format';
-import type { AppConfig, MarketPair, SourceHealth, StorageInfo } from '@/types';
+import { formatAge, formatInt, formatNumber, formatPct, formatSigned } from '@/lib/format';
+import type { AppConfig, FlipStrategy, LeagueInfo, MarketPair, SourceHealth, StorageInfo } from '@/types';
 
 export interface MarketBoardPageProps {
   opportunities: MarketPair[];
   sourceHealth: SourceHealth[];
+  availableLeagues: LeagueInfo[];
   config: AppConfig;
   storage: StorageInfo;
   onRefreshFeeds: () => Promise<void>;
+  onSelectLeague: (league: string) => Promise<void>;
   onPinMarketPair: (pairId: string) => Promise<void>;
+  onSaveConfig: (next: AppConfig) => Promise<void>;
   onDiscordPosted: (messageId: string) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }
@@ -49,26 +54,52 @@ function sourceBadge(source: string) {
 export function MarketBoardPage({
   opportunities,
   sourceHealth,
+  availableLeagues,
   config,
   storage,
   onRefreshFeeds,
+  onSelectLeague,
   onPinMarketPair,
+  onSaveConfig,
   onDiscordPosted,
   onNotify,
 }: MarketBoardPageProps) {
   const [activeTab, setActiveTab] = useState<MarketTab>('opportunities');
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('ALL');
+  const [kindFilter, setKindFilter] = useState<'ALL' | 'spread' | 'multihop'>('ALL');
   const [hideBait, setHideBait] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('roi');
+  const [selectedPair, setSelectedPair] = useState<MarketPair | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [postingDiscord, setPostingDiscord] = useState(false);
   const [lastBoardPostMsg, setLastBoardPostMsg] = useState<string | null>(null);
+  const [boardPreviews, setBoardPreviews] = useState<{ gggDataUrl: string; scoutDataUrl: string } | null>(null);
+  const [loadingPreviews, setLoadingPreviews] = useState(false);
+
+  const loadBoardPreviews = useCallback(async () => {
+    setLoadingPreviews(true);
+    try {
+      const res = await api.getDiscordBoardPreviews();
+      setBoardPreviews(res);
+    } catch {
+      // Keep previous preview if backend unavailable
+    } finally {
+      setLoadingPreviews(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'discord') {
+      void loadBoardPreviews();
+    }
+  }, [activeTab, opportunities, config.league, loadBoardPreviews]);
 
   const filteredOpps = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = opportunities.filter((item) => {
       if (hideBait && item.baitWall) return false;
+      if (kindFilter !== 'ALL' && (item.kind ?? 'spread') !== kindFilter) return false;
       if (sourceFilter !== 'ALL') {
         const src = item.source.toUpperCase();
         if (sourceFilter === 'GGG_1H' && !src.includes('GGG')) return false;
@@ -95,7 +126,23 @@ export function MarketBoardPage({
           return b.spreadPct - a.spreadPct;
       }
     });
-  }, [opportunities, search, sourceFilter, hideBait, sortBy]);
+  }, [opportunities, search, sourceFilter, kindFilter, hideBait, sortBy]);
+
+  const volumeSurges = useMemo(
+    () =>
+      opportunities
+        .filter((p) => (p.volRatio ?? 1) >= 1.3 || p.signals.includes('SURGE'))
+        .slice(0, 4),
+    [opportunities]
+  );
+
+  const dumpingWatch = useMemo(
+    () =>
+      opportunities
+        .filter((p) => (p.slope24hPct ?? 0) <= -5.0 || p.signals.includes('DUMP'))
+        .slice(0, 4),
+    [opportunities]
+  );
 
   const healthyCount = sourceHealth.filter((s) => s.status === 'LIVE' || s.status === 'CACHED').length;
 
@@ -136,25 +183,151 @@ export function MarketBoardPage({
             {
               id: 'health',
               label: 'Source Health',
-              count: `${healthyCount}/${Math.max(sourceHealth.length, 3)} OK`,
+              count: `${healthyCount}/${Math.max(sourceHealth.length, 2)} OK`,
             },
             { id: 'discord', label: 'Discord Board' },
           ]}
         />
 
-        <Button
-          variant="default"
-          size="sm"
-          disabled={refreshing}
-          onClick={() => void handleRefresh()}
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          {refreshing ? 'Refreshing...' : 'Refresh Feeds'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={config.league}
+            onChange={(e) => void onSelectLeague(e.target.value)}
+            aria-label="Select PoE 2 League"
+          >
+            {Array.from(
+              new Set([config.league, ...availableLeagues.map((l) => l.name)].filter(Boolean))
+            ).map((name) => {
+              const info = availableLeagues.find((l) => l.name === name);
+              return (
+                <option key={name} value={name}>
+                  {name}
+                  {info?.isCurrent ? ' (Current)' : ''}
+                </option>
+              );
+            })}
+          </Select>
+
+          <Button
+            variant="default"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void handleRefresh()}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Refreshing...' : 'Refresh Feeds'}
+          </Button>
+        </div>
       </div>
 
       {/* Tab 3.1: Opportunities */}
       {activeTab === 'opportunities' && (
+        <div className="flex flex-col gap-3.5">
+          {/* Budget & Strategy Control Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#27272a] bg-[#111113] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11.5px] font-semibold text-[#a1a1aa]">Budget</span>
+              <Select
+                value={config.budgetCurrency ?? 'exalted'}
+                onChange={(e) =>
+                  void onSaveConfig({ ...config, budgetCurrency: e.target.value })
+                }
+              >
+                <option value="exalted">Exalted Orb</option>
+                <option value="chaos">Chaos Orb</option>
+                <option value="divine">Divine Orb</option>
+              </Select>
+              <Input
+                mono
+                type="number"
+                min={1}
+                step={1}
+                value={config.budgetAmount ?? 100}
+                onChange={(e) =>
+                  void onSaveConfig({
+                    ...config,
+                    budgetAmount: Math.max(1, Math.round(Number(e.target.value) || 1)),
+                  })
+                }
+                className="w-24"
+              />
+              {[50, 100, 250].map((preset) => (
+                <Button
+                  key={preset}
+                  size="sm"
+                  variant={(config.budgetAmount ?? 100) === preset ? 'gold' : 'default'}
+                  onClick={() => void onSaveConfig({ ...config, budgetAmount: preset })}
+                >
+                  {preset}
+                </Button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[11.5px] font-semibold text-[#a1a1aa]">Strategy</span>
+              <Select
+                value={config.flipStrategy ?? 'fast_undercut'}
+                onChange={(e) =>
+                  void onSaveConfig({ ...config, flipStrategy: e.target.value as FlipStrategy })
+                }
+              >
+                <option value="fast_undercut">Fast Undercut (Queue #1)</option>
+                <option value="match_top">Match Top Book</option>
+                <option value="patient_wall">Patient Wall-Beat</option>
+                <option value="instant_sweep">Instant Sweep</option>
+              </Select>
+            </div>
+          </div>
+
+          {/* Volume Surges & Dumping Watch */}
+          {(volumeSurges.length > 0 || dumpingWatch.length > 0) && (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div className="rounded-[10px] border border-[#10b981]/25 bg-[#111113] px-3.5 py-2.5">
+                <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#34d399]">
+                  Volume Surges
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {volumeSurges.length > 0 ? (
+                    volumeSurges.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedPair(p)}
+                        className="mono rounded-[6px] border border-[#10b981]/30 bg-[#10b981]/10 px-2 py-1 text-[11px] text-[#a7f3d0] hover:bg-[#10b981]/20 cursor-pointer"
+                      >
+                        {p.baseName} ({formatNumber(p.volRatio ?? 1, 1)}x)
+                      </button>
+                    ))
+                  ) : (
+                    <span className="text-[11.5px] text-[#71717a]">No volume surges detected.</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-[10px] border border-[#f43f5e]/25 bg-[#111113] px-3.5 py-2.5">
+                <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#fb7185]">
+                  Dumping Watch (&gt;5% Drop)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {dumpingWatch.length > 0 ? (
+                    dumpingWatch.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedPair(p)}
+                        className="mono rounded-[6px] border border-[#f43f5e]/30 bg-[#f43f5e]/10 px-2 py-1 text-[11px] text-[#fecdd3] hover:bg-[#f43f5e]/20 cursor-pointer"
+                      >
+                        {p.baseName} ({formatPct(p.slope24hPct ?? 0)})
+                      </button>
+                    ))
+                  ) : (
+                    <span className="text-[11.5px] text-[#71717a]">No dumping alerts.</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
         <Card>
           <CardHeader className="flex-wrap">
             <div className="flex flex-wrap items-center gap-2">
@@ -183,6 +356,24 @@ export function MarketBoardPage({
                   </Button>
                 ))}
               </div>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'ALL', label: 'All Kinds' },
+                    { id: 'spread', label: 'Spread' },
+                    { id: 'multihop', label: 'Multi-Hop' },
+                  ] as const
+                ).map((k) => (
+                  <Button
+                    key={k.id}
+                    size="sm"
+                    variant={kindFilter === k.id ? 'gold' : 'default'}
+                    onClick={() => setKindFilter(k.id)}
+                  >
+                    {k.label}
+                  </Button>
+                ))}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -208,9 +399,11 @@ export function MarketBoardPage({
               <thead>
                 <tr className="border-b border-[#27272a] bg-white/[0.015] text-[11px] font-semibold uppercase tracking-wider text-[#71717a]">
                   <th className="px-4 py-2.5">Currency Pair</th>
+                  <th className="px-4 py-2.5">Trend</th>
                   <th className="px-4 py-2.5">Source</th>
                   <th className="px-4 py-2.5">Signals</th>
                   <th className="px-4 py-2.5">ROI %</th>
+                  <th className="px-4 py-2.5">Integer Plan</th>
                   <th className="px-4 py-2.5">Profit / 10k Gold</th>
                   <th className="px-4 py-2.5">Safe Cap</th>
                   <th className="px-4 py-2.5">Persistence</th>
@@ -222,7 +415,8 @@ export function MarketBoardPage({
                 {filteredOpps.map((pair) => (
                   <tr
                     key={pair.id}
-                    className="border-b border-[#1e1e22] text-[12.5px] last:border-none hover:bg-white/[0.02]"
+                    onClick={() => setSelectedPair(pair)}
+                    className="border-b border-[#1e1e22] text-[12.5px] last:border-none hover:bg-white/[0.03] cursor-pointer"
                   >
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2">
@@ -233,10 +427,26 @@ export function MarketBoardPage({
                           size="sm"
                         />
                         <span className="font-medium text-[#fafafa]">
-                          {pair.baseName} &rarr; {pair.quoteName}
+                          {pair.path && pair.path.length >= 2
+                            ? pair.path.join(' → ')
+                            : `${pair.baseName} → ${pair.quoteName}`}
                         </span>
+                        <CurrencyIcon
+                          assetId={pair.quoteAsset}
+                          displayName={pair.quoteName}
+                          iconUrl={pair.quoteIconUrl}
+                          size="sm"
+                        />
                         {pair.baitWall && <Badge variant="rose">Bait</Badge>}
+                        {pair.isHighRisk && <Badge variant="rose">Risk</Badge>}
                       </div>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <PriceSparkline
+                        values={pair.priceHistory ?? []}
+                        positive={(pair.slope24hPct ?? 0) >= 0}
+                        mode="inline"
+                      />
                     </td>
                     <td className="px-4 py-2.5">{sourceBadge(pair.source)}</td>
                     <td className="px-4 py-2.5">
@@ -264,6 +474,19 @@ export function MarketBoardPage({
                     <td className="mono px-4 py-2.5 font-semibold text-[#34d399]">
                       {formatPct(pair.spreadPct)}
                     </td>
+                    <td className="mono px-4 py-2.5 text-[11.5px] text-[#fafafa]">
+                      {pair.executionPlan ? (
+                        pair.executionPlan.executable ? (
+                          <span className="text-[#34d399]">
+                            {formatInt(pair.executionPlan.wholeUnits)}u ({formatSigned(pair.executionPlan.netProfitQuoteInt, '', 0)})
+                          </span>
+                        ) : (
+                          <span className="text-[#fbbf24]">Min {formatInt(pair.executionPlan.steps[0]?.haveQty ?? 1)}</span>
+                        )
+                      ) : (
+                        <span className="text-[#71717a]">—</span>
+                      )}
+                    </td>
                     <td className="mono px-4 py-2.5 text-[#e5c354]">
                       {pair.profitPer10kGold !== undefined
                         ? formatSigned(pair.profitPer10kGold, ' ex', 1)
@@ -278,7 +501,7 @@ export function MarketBoardPage({
                     <td className="mono px-4 py-2.5 text-[#fafafa]">
                       {Math.round(pair.winratePct)}%
                     </td>
-                    <td className="px-4 py-2.5 text-right">
+                    <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                       <Button
                         size="sm"
                         variant="gold"
@@ -292,7 +515,7 @@ export function MarketBoardPage({
                 ))}
                 {filteredOpps.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-4 py-10 text-center text-[#71717a]">
+                    <td colSpan={11} className="px-4 py-10 text-center text-[#71717a]">
                       No opportunities match the active filters.
                     </td>
                   </tr>
@@ -301,6 +524,7 @@ export function MarketBoardPage({
             </table>
           </div>
         </Card>
+        </div>
       )}
 
       {/* Tab 3.2: Source Health */}
@@ -414,15 +638,26 @@ export function MarketBoardPage({
                 minutes — zero channel spam.
               </div>
             </div>
-            <Button
-              variant="gold"
-              size="sm"
-              disabled={postingDiscord}
-              onClick={() => void handlePostBoardNow()}
-            >
-              <Send className="h-3.5 w-3.5" />
-              {postingDiscord ? 'Posting...' : 'Post / Update Board Now'}
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="default"
+                size="sm"
+                disabled={loadingPreviews}
+                onClick={() => void loadBoardPreviews()}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingPreviews ? 'animate-spin' : ''}`} />
+                Refresh Capture
+              </Button>
+              <Button
+                variant="gold"
+                size="sm"
+                disabled={postingDiscord}
+                onClick={() => void handlePostBoardNow()}
+              >
+                <Send className="h-3.5 w-3.5" />
+                {postingDiscord ? 'Posting...' : 'Post / Update Board Now'}
+              </Button>
+            </div>
           </div>
 
           {lastBoardPostMsg && (
@@ -473,34 +708,33 @@ export function MarketBoardPage({
                     <Badge variant="emerald">{config.league}</Badge>
                   </div>
                   <p className="mb-3 text-[12px] text-[#b5bac1]">
-                    Top persistent Currency Exchange spreads verified against LIVE Alt scans, GGG 1h, and Poe2Scout.
+                    Dual Obsidian &amp; Gold PNG captures (GGG Official + Poe2Scout Pulse) edited in-place.
                   </p>
 
-                  <div className="mono flex flex-col gap-1.5 rounded-[6px] border border-[#35373c] bg-[#1e1f22] px-3 py-2.5 text-[11.5px] text-[#dbdee1]">
-                    {topBoardRows.map((row, idx) => (
-                      <div
-                        key={row.id}
-                        className="flex items-center justify-between gap-2 border-b border-white/[0.04] pb-1 last:border-none last:pb-0"
-                      >
-                        <span className="truncate">
-                          <span className="text-[#949ba4]">{idx + 1}.</span>{' '}
-                          <strong className="text-[#fafafa]">
-                            {row.baseName} &rarr; {row.quoteName}
-                          </strong>
-                        </span>
-                        <span className="shrink-0">
-                          <span className="text-[#34d399]">{formatPct(row.spreadPct)}</span>{' '}
-                          <span className="text-[#949ba4]">|</span>{' '}
-                          <span className="text-[#e5c354]">{row.source}</span>{' '}
-                          <span className="text-[#949ba4]">|</span>{' '}
-                          <span>{Math.round(row.winratePct)}% WR</span>
-                        </span>
+                  {boardPreviews ? (
+                    <div className="flex flex-col gap-3">
+                      <div className="overflow-hidden rounded-[8px] border border-[#35373c] bg-[#0a0b0f]">
+                        <img
+                          src={boardPreviews.gggDataUrl}
+                          alt="GGG Official Market Board Capture"
+                          className="h-auto w-full object-contain"
+                        />
                       </div>
-                    ))}
-                    {topBoardRows.length === 0 && (
-                      <span className="text-[#949ba4]">No market opportunities loaded yet.</span>
-                    )}
-                  </div>
+                      <div className="overflow-hidden rounded-[8px] border border-[#35373c] bg-[#0a0b0f]">
+                        <img
+                          src={boardPreviews.scoutDataUrl}
+                          alt="Poe2Scout Pulse Market Board Capture"
+                          className="h-auto w-full object-contain"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mono rounded-[6px] border border-[#35373c] bg-[#1e1f22] px-4 py-8 text-center text-[12px] text-[#949ba4]">
+                      {loadingPreviews
+                        ? 'Rendering Obsidian & Gold PNG board captures...'
+                        : 'Click Refresh Capture to render the Discord board PNGs.'}
+                    </div>
+                  )}
 
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#949ba4]">
                     <span>
@@ -516,6 +750,17 @@ export function MarketBoardPage({
           </div>
         </div>
       )}
+
+      <OpportunityDrawer
+        pair={selectedPair}
+        budgetAmount={config.budgetAmount ?? 100}
+        budgetCurrency={config.budgetCurrency ?? 'exalted'}
+        strategy={config.flipStrategy ?? 'fast_undercut'}
+        onStrategyChange={(s) => void onSaveConfig({ ...config, flipStrategy: s })}
+        onPinPair={onPinMarketPair}
+        onClose={() => setSelectedPair(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

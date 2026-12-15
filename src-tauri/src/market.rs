@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -8,10 +9,49 @@ use serde_json::Value;
 
 use crate::storage::{Database, MarketSnapshotInput, PairHistoryPoint};
 
-pub const GGG_POE2_EXCHANGE_URL: &str = "https://api.pathofexile.com/currency-exchange/poe2";
-pub const POE2SCOUT_CURRENCY_URL: &str = "https://poe2scout.com/api/items/currency/currency";
+pub const GGG_POE2_EXCHANGE_URL: &str = "https://web.poecdn.com/api/currency-exchange/poe2";
+pub const POE2SCOUT_CURRENCY_URL: &str = "https://api.poe2scout.com/poe2/Leagues/{league}/SnapshotPairs";
+pub const POE2SCOUT_LEAGUES_URL: &str = "https://api.poe2scout.com/poe2/Leagues";
 pub const USER_AGENT: &str =
     "HideoutWarrior/1.0.0 (+https://github.com/mayjic/hideout-warrior; contact@hideout-warrior)";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LeagueInfo {
+    pub name: String,
+    pub short_name: String,
+    pub is_current: bool,
+    pub divine_price: f64,
+}
+
+pub fn default_leagues() -> Vec<LeagueInfo> {
+    vec![
+        LeagueInfo {
+            name: "Conquerors of Wraeclast".to_string(),
+            short_name: "conquerors".to_string(),
+            is_current: true,
+            divine_price: 150.0,
+        },
+        LeagueInfo {
+            name: "HC Conquerors of Wraeclast".to_string(),
+            short_name: "conquerorshc".to_string(),
+            is_current: true,
+            divine_price: 48.0,
+        },
+        LeagueInfo {
+            name: "Standard".to_string(),
+            short_name: "standard".to_string(),
+            is_current: false,
+            divine_price: 830.0,
+        },
+        LeagueInfo {
+            name: "Hardcore".to_string(),
+            short_name: "hardcore".to_string(),
+            is_current: false,
+            divine_price: 358.0,
+        },
+    ]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +82,71 @@ pub struct MarketPair {
     pub persistence_hits: u32,
     pub persistence_window: u32,
     pub winrate_pct: f64,
+    #[serde(default)]
+    pub profit_per_10k_gold: f64,
+    #[serde(default)]
+    pub safe_cap_div: f64,
+    #[serde(default)]
+    pub bait_wall: bool,
+    #[serde(default)]
+    pub drift_pct: Option<f64>,
     pub signals: Vec<String>,
+    #[serde(default = "default_pair_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub path: Vec<String>,
+    #[serde(default)]
+    pub legs: Vec<crate::solver::RouteLegInput>,
+    #[serde(default)]
+    pub slope_24h_pct: f64,
+    #[serde(default)]
+    pub vol_ratio: f64,
+    #[serde(default)]
+    pub price_history: Vec<f64>,
+    #[serde(default)]
+    pub est_fill_time_min: f64,
+    #[serde(default)]
+    pub capital_turnover_pct: f64,
+    #[serde(default)]
+    pub risk_score: f64,
+    #[serde(default)]
+    pub is_high_risk: bool,
+    #[serde(default)]
+    pub risk_flags: Vec<String>,
+    #[serde(default)]
+    pub is_stagnant: bool,
+    #[serde(default)]
+    pub execution_plan: Option<crate::solver::ExecutionPlan>,
+}
+
+fn default_pair_kind() -> String {
+    "spread".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrencyCatalogItem {
+    pub asset_id: String,
+    pub display_name: String,
+    pub icon_url: Option<String>,
+    pub price_ex: f64,
+}
+
+pub fn default_currency_catalog() -> Vec<CurrencyCatalogItem> {
+    vec![
+        CurrencyCatalogItem { asset_id: "divine".into(), display_name: "Divine Orb".into(), icon_url: None, price_ex: 150.0 },
+        CurrencyCatalogItem { asset_id: "exalted".into(), display_name: "Exalted Orb".into(), icon_url: None, price_ex: 1.0 },
+        CurrencyCatalogItem { asset_id: "chaos".into(), display_name: "Chaos Orb".into(), icon_url: None, price_ex: 4.0 },
+        CurrencyCatalogItem { asset_id: "mirror".into(), display_name: "Mirror of Kalandra".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "annul".into(), display_name: "Orb of Annulment".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "vaal".into(), display_name: "Vaal Orb".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "regal".into(), display_name: "Regal Orb".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "alchemy".into(), display_name: "Orb of Alchemy".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "chance".into(), display_name: "Orb of Chance".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "armourers-scrap".into(), display_name: "Armourer's Scrap".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "arcanists-etcher".into(), display_name: "Arcanist's Etcher".into(), icon_url: None, price_ex: 0.0 },
+        CurrencyCatalogItem { asset_id: "blacksmiths-whetstone".into(), display_name: "Blacksmith's Whetstone".into(), icon_url: None, price_ex: 0.0 },
+    ]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,18 +156,289 @@ pub struct MarketRefreshResult {
     pub updated_at_ms: i64,
     pub pairs: Vec<MarketPair>,
     pub sources: Vec<SourceHealth>,
+    #[serde(default)]
+    pub catalog_items: Vec<CurrencyCatalogItem>,
+    #[serde(default)]
+    pub divine_to_exalt: f64,
+    #[serde(default)]
+    pub chaos_to_exalt: f64,
 }
 
 pub struct MarketFetcher {
     client: Client,
     ggg_url: String,
     scout_url: String,
+    ggg_digest_cache: Mutex<HashMap<i64, Arc<Value>>>,
 }
 
 impl Default for MarketFetcher {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub struct RawMarketFetchBundle {
+    pub scout_raw: Result<Value, String>,
+    pub ggg_digests: Vec<(i64, Result<Arc<Value>, String>)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScoutCatalog {
+    pub name_map: HashMap<String, String>,
+    pub icon_map: HashMap<String, String>,
+    pub api_id_map: HashMap<String, String>,
+    pub prices_exalt: HashMap<String, f64>,
+    pub divine_to_exalt: f64,
+    pub chaos_to_exalt: f64,
+}
+
+fn core_metadata_name(tail_low: &str) -> Option<&'static str> {
+    match tail_low {
+        "currencymodvalues" => Some("Divine Orb"),
+        "currencyaddmodtorare" => Some("Exalted Orb"),
+        "currencyaddmodtorare2" => Some("Greater Exalted Orb"),
+        "currencyaddmodtorare3" => Some("Perfect Exalted Orb"),
+        "currencyrerollrare" => Some("Chaos Orb"),
+        "currencyrerollrare2" => Some("Greater Chaos Orb"),
+        "currencyrerollrare3" => Some("Perfect Chaos Orb"),
+        "currencyduplicate" => Some("Mirror of Kalandra"),
+        "currencyremovemod" => Some("Orb of Annulment"),
+        "currencyupgradetorare" => Some("Orb of Alchemy"),
+        "currencycorrupt" => Some("Vaal Orb"),
+        "currencyupgrademagictorare" => Some("Regal Orb"),
+        "currencygemquality" => Some("Gemcutter's Prism"),
+        "currencyjewellerorb" => Some("Lesser Jeweller's Orb"),
+        "currencyjewellerorb2" => Some("Greater Jeweller's Orb"),
+        "currencyjewellerorb3" => Some("Perfect Jeweller's Orb"),
+        "currencyupgradetomagic" => Some("Orb of Transmutation"),
+        "currencyaddmodtomagic" => Some("Orb of Augmentation"),
+        "currencyquality" | "currencyarmourquality" => Some("Armourer's Scrap"),
+        "currencyweaponquality" => Some("Blacksmith's Whetstone"),
+        "currencyflaskquality" => Some("Glassblower's Bauble"),
+        "currencymagicquality" => Some("Arcanist's Etcher"),
+        _ => None,
+    }
+}
+
+fn slugify_name(name: &str) -> String {
+    name.split_whitespace()
+        .map(|w| w.to_lowercase())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+impl ScoutCatalog {
+    pub fn from_snapshot_pairs(body: &Value) -> Self {
+        let mut cat = Self {
+            divine_to_exalt: 150.0,
+            chaos_to_exalt: 4.0,
+            ..Default::default()
+        };
+
+        for (k, v) in [
+            ("exalted", "Exalted Orb"),
+            ("divine", "Divine Orb"),
+            ("chaos", "Chaos Orb"),
+        ] {
+            cat.name_map.insert(k.to_string(), v.to_string());
+        }
+
+        let rows = body
+            .get("items")
+            .and_then(|v| v.as_array())
+            .or_else(|| body.as_array());
+        let Some(rows) = rows else {
+            return cat;
+        };
+
+        for row in rows {
+            for (cur_k, data_k) in [
+                ("CurrencyOne", "CurrencyOneData"),
+                ("CurrencyTwo", "CurrencyTwoData"),
+            ] {
+                let Some(cur) = row.get(cur_k) else {
+                    continue;
+                };
+                let text = cur
+                    .get("Text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let api_id = cur
+                    .get("ApiId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let base_type = cur
+                    .get("BaseItemTypeId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let icon_url = normalize_icon_url(cur.get("IconUrl").and_then(|v| v.as_str()));
+                let rel_price = row
+                    .get(data_k)
+                    .and_then(|d| d.get("RelativePrice"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+
+                if api_id == "divine" && rel_price > 0.0 {
+                    cat.divine_to_exalt = rel_price;
+                } else if api_id == "chaos" && rel_price > 0.0 {
+                    cat.chaos_to_exalt = rel_price;
+                }
+
+                let mut keys = Vec::new();
+                if !base_type.is_empty() {
+                    if let Some(tail) = base_type.rsplit('/').next() {
+                        keys.push(tail.to_string());
+                    }
+                    keys.push(base_type.clone());
+                }
+                if !api_id.is_empty() {
+                    keys.push(api_id.clone());
+                }
+                if !text.is_empty() {
+                    keys.push(text.to_lowercase());
+                    keys.push(slugify_name(&text));
+                }
+
+                for key in keys {
+                    if !text.is_empty() {
+                        cat.name_map.entry(key.clone()).or_insert_with(|| text.clone());
+                    }
+                    if !api_id.is_empty() {
+                        cat.api_id_map
+                            .entry(key.clone())
+                            .or_insert_with(|| api_id.clone());
+                    }
+                    if let Some(ref url) = icon_url {
+                        cat.icon_map.entry(key.clone()).or_insert_with(|| url.clone());
+                    }
+                    if rel_price > 0.0 {
+                        cat.prices_exalt.entry(key).or_insert(rel_price);
+                    }
+                }
+            }
+        }
+        cat
+    }
+
+    pub fn to_catalog_items(&self) -> Vec<CurrencyCatalogItem> {
+        let mut by_id: HashMap<String, CurrencyCatalogItem> = HashMap::new();
+        for (key, name) in &self.name_map {
+            let api_id = self
+                .api_id_map
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| canonical_ggg_asset_id(key));
+            if api_id.is_empty() || api_id.contains('/') || api_id.contains(' ') {
+                continue;
+            }
+            let icon_url = self
+                .icon_map
+                .get(&api_id)
+                .or_else(|| self.icon_map.get(key))
+                .cloned();
+            let price_ex = self
+                .prices_exalt
+                .get(&api_id)
+                .or_else(|| self.prices_exalt.get(key))
+                .copied()
+                .unwrap_or(0.0);
+            by_id.entry(api_id.clone()).or_insert(CurrencyCatalogItem {
+                asset_id: api_id,
+                display_name: name.clone(),
+                icon_url,
+                price_ex: round4(price_ex),
+            });
+        }
+        let mut items: Vec<CurrencyCatalogItem> = by_id.into_values().collect();
+        let priority = |id: &str| -> u8 {
+            match id {
+                "divine" => 0,
+                "exalted" => 1,
+                "chaos" => 2,
+                "mirror" => 3,
+                "annul" => 4,
+                "vaal" => 5,
+                _ => 10,
+            }
+        };
+        items.sort_by(|a, b| {
+            priority(&a.asset_id)
+                .cmp(&priority(&b.asset_id))
+                .then_with(|| a.display_name.cmp(&b.display_name))
+        });
+        items
+    }
+}
+
+fn split_camel_case_tail(raw_id: &str) -> String {
+    let tail = raw_id.trim().rsplit('/').next().unwrap_or(raw_id.trim());
+    let mut out = String::with_capacity(tail.len() + 8);
+    let mut prev_lower = false;
+    for ch in tail.chars() {
+        if (ch.is_ascii_uppercase() || ch.is_ascii_digit()) && prev_lower {
+            out.push(' ');
+        }
+        out.push(if ch == '_' || ch == '-' { ' ' } else { ch });
+        prev_lower = ch.is_ascii_lowercase();
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn resolve_display_name(raw_id: &str, catalog: Option<&ScoutCatalog>) -> String {
+    let full_low = raw_id.trim().to_lowercase();
+    let tail_low = full_low.rsplit('/').next().unwrap_or(&full_low);
+    let canon = canonical_ggg_asset_id(raw_id);
+
+    if let Some(cat) = catalog {
+        for k in [&full_low, tail_low, &canon] {
+            if let Some(name) = cat.name_map.get(k) {
+                return name.clone();
+            }
+        }
+    }
+    if let Some(name) = core_metadata_name(tail_low) {
+        return name.to_string();
+    }
+    let camel = split_camel_case_tail(raw_id);
+    if !camel.is_empty() {
+        camel
+    } else {
+        humanize_asset_id(&canon)
+    }
+}
+
+fn resolve_icon_url(
+    raw_id: &str,
+    canonical_id: &str,
+    display_name: &str,
+    catalog: Option<&ScoutCatalog>,
+) -> Option<String> {
+    let Some(cat) = catalog else {
+        return None;
+    };
+    let full_low = raw_id.trim().to_lowercase();
+    let tail_low = full_low.rsplit('/').next().unwrap_or(&full_low);
+    let disp_low = display_name.trim().to_lowercase();
+    let disp_slug = slugify_name(display_name);
+
+    for k in [
+        full_low.as_str(),
+        tail_low,
+        canonical_id,
+        disp_low.as_str(),
+        disp_slug.as_str(),
+    ] {
+        if let Some(url) = cat.icon_map.get(k) {
+            return Some(url.clone());
+        }
+    }
+    None
 }
 
 impl MarketFetcher {
@@ -78,6 +453,7 @@ impl MarketFetcher {
             client,
             ggg_url: GGG_POE2_EXCHANGE_URL.to_string(),
             scout_url: POE2SCOUT_CURRENCY_URL.to_string(),
+            ggg_digest_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -91,9 +467,318 @@ impl MarketFetcher {
     /// Fetches both GGG Official Currency Exchange API and Poe2Scout concurrently,
     /// persisting fresh snapshots to SQLite and gracefully falling back to the last
     /// cached SQLite snapshot if either source is offline.
-    pub async fn refresh_all(&self, league: &str, db: Option<&mut Database>) -> MarketRefreshResult {
+    pub async fn fetch_ggg_digest_raw(&self, hour_ts: Option<i64>) -> Result<Arc<Value>, String> {
+        if let Some(ts) = hour_ts {
+            if let Some(cached) = self.ggg_digest_cache.lock().unwrap().get(&ts).cloned() {
+                return Ok(cached);
+            }
+        }
+
+        let is_cdn = self.ggg_url.starts_with("https://web.poecdn.com/");
+        let url = if is_cdn {
+            let target_ts = hour_ts.unwrap_or_else(|| (Utc::now().timestamp() / 3600) * 3600 - 3600);
+            if self
+                .ggg_url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or(false)
+            {
+                self.ggg_url.clone()
+            } else {
+                format!("{}/{}", self.ggg_url.trim_end_matches('/'), target_ts)
+            }
+        } else {
+            self.ggg_url.clone()
+        };
+
+        let mut resp = self
+            .client
+            .get(&url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("GGG API request failed: {}", e))?;
+
+        if resp.status().as_u16() == 404 && is_cdn {
+            let target_ts = hour_ts.unwrap_or_else(|| (Utc::now().timestamp() / 3600) * 3600 - 3600);
+            let fallback_url = format!("{}/{}", self.ggg_url.trim_end_matches('/'), target_ts - 3600);
+            resp = self
+                .client
+                .get(&fallback_url)
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("GGG API request failed: {}", e))?;
+        }
+
+        if !resp.status().is_success() {
+            return Err(format!("GGG API HTTP {}", resp.status().as_u16()));
+        }
+
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("GGG API invalid JSON: {}", e))?;
+        let arc = Arc::new(body);
+
+        if let Some(ts) = hour_ts {
+            let mut cache = self.ggg_digest_cache.lock().unwrap();
+            if cache.len() >= 12 {
+                if let Some(&oldest_key) = cache.keys().min() {
+                    cache.remove(&oldest_key);
+                }
+            }
+            cache.insert(ts, Arc::clone(&arc));
+        }
+
+        Ok(arc)
+    }
+
+    pub async fn fetch_scout_raw(&self, league: &str) -> Result<Value, String> {
+        let encoded_league = percent_encode_path(if league.trim().is_empty() {
+            "Standard"
+        } else {
+            league.trim()
+        });
+        let resp = if self.scout_url.contains("{league}") {
+            let url = self.scout_url.replace("{league}", &encoded_league);
+            self.client
+                .get(&url)
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Poe2Scout request failed: {}", e))?
+        } else {
+            self.client
+                .get(&self.scout_url)
+                .query(&[("league", league)])
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Poe2Scout request failed: {}", e))?
+        };
+
+        if !resp.status().is_success() {
+            return Err(format!("Poe2Scout HTTP {}", resp.status().as_u16()));
+        }
+
+        resp.json()
+            .await
+            .map_err(|e| format!("Poe2Scout invalid JSON: {}", e))
+    }
+
+    pub async fn fetch_raw_bundles(&self, league: &str) -> RawMarketFetchBundle {
+        let now_secs = Utc::now().timestamp();
+        let latest_ts = (now_secs / 3600) * 3600 - 3600;
+        let is_cdn = self.ggg_url.starts_with("https://web.poecdn.com/");
+
+        if is_cdn {
+            let h0 = latest_ts - 3 * 3600;
+            let h1 = latest_ts - 2 * 3600;
+            let h2 = latest_ts - 3600;
+            let h3 = latest_ts;
+            let (scout_raw, r0, r1, r2, r3) = tokio::join!(
+                self.fetch_scout_raw(league),
+                self.fetch_ggg_digest_raw(Some(h0)),
+                self.fetch_ggg_digest_raw(Some(h1)),
+                self.fetch_ggg_digest_raw(Some(h2)),
+                self.fetch_ggg_digest_raw(Some(h3)),
+            );
+            RawMarketFetchBundle {
+                scout_raw,
+                ggg_digests: vec![(h0, r0), (h1, r1), (h2, r2), (h3, r3)],
+            }
+        } else {
+            let (scout_raw, r0) = tokio::join!(
+                self.fetch_scout_raw(league),
+                self.fetch_ggg_digest_raw(None),
+            );
+            RawMarketFetchBundle {
+                scout_raw,
+                ggg_digests: vec![(latest_ts, r0)],
+            }
+        }
+    }
+
+    pub fn finalize_refresh_bundle(
+        &self,
+        league: &str,
+        bundle: RawMarketFetchBundle,
+        mut db: Option<&mut Database>,
+    ) -> MarketRefreshResult {
         let now_ms = Utc::now().timestamp_millis();
-        let (ggg_res, scout_res) = tokio::join!(self.fetch_ggg(league), self.fetch_scout(league));
+        let mut sources = Vec::new();
+
+        let (catalog, scout_pairs, scout_ok) = match bundle.scout_raw {
+            Ok(ref raw_val) => {
+                let cat = ScoutCatalog::from_snapshot_pairs(raw_val);
+                let pairs = parse_poe2scout_json(raw_val);
+                sources.push(SourceHealth {
+                    name: "Poe2Scout".to_string(),
+                    status: "LIVE".to_string(),
+                    last_updated_ms: now_ms,
+                    pair_count: pairs.len(),
+                    error: None,
+                });
+                (Some(cat), pairs, true)
+            }
+            Err(err) => {
+                let (cached_pairs, cached_ts) = db
+                    .as_deref()
+                    .map(|d| load_cached_source(d, league, "SCOUT"))
+                    .unwrap_or_default();
+                let status = if cached_pairs.is_empty() {
+                    "OFFLINE"
+                } else {
+                    "CACHED"
+                };
+                sources.push(SourceHealth {
+                    name: "Poe2Scout".to_string(),
+                    status: status.to_string(),
+                    last_updated_ms: cached_ts,
+                    pair_count: cached_pairs.len(),
+                    error: Some(err),
+                });
+                (None, cached_pairs, false)
+            }
+        };
+
+        let mut snapshots: Vec<ParsedGggSnapshot> = Vec::new();
+        let mut last_ggg_err: Option<String> = None;
+        for (ts, res) in bundle.ggg_digests {
+            match res {
+                Ok(val) => {
+                    let snap = parse_ggg_snapshot(&val, league, ts, catalog.as_ref());
+                    if !snap.pairs.is_empty() {
+                        snapshots.push(snap);
+                    }
+                }
+                Err(err) => last_ggg_err = Some(err),
+            }
+        }
+
+        let ggg_pairs = if !snapshots.is_empty() {
+            let analyzed = analyze_ggg_snapshots(&snapshots, catalog.as_ref());
+            sources.push(SourceHealth {
+                name: "GGG Official API".to_string(),
+                status: "LIVE".to_string(),
+                last_updated_ms: now_ms,
+                pair_count: analyzed.len(),
+                error: None,
+            });
+            analyzed
+        } else {
+            let (cached_pairs, cached_ts) = db
+                .as_deref()
+                .map(|d| load_cached_source(d, league, "GGG_1H"))
+                .unwrap_or_default();
+            let status = if cached_pairs.is_empty() {
+                "OFFLINE"
+            } else {
+                "CACHED"
+            };
+            sources.push(SourceHealth {
+                name: "GGG Official API".to_string(),
+                status: status.to_string(),
+                last_updated_ms: cached_ts,
+                pair_count: cached_pairs.len(),
+                error: Some(last_ggg_err.unwrap_or_else(|| "No GGG market pairs".to_string())),
+            });
+            cached_pairs
+        };
+
+        if let Some(ref mut database) = db {
+            if scout_ok && !scout_pairs.is_empty() {
+                let inputs = to_snapshot_inputs(&scout_pairs, now_ms);
+                let _ = database.insert_market_snapshots(league, "SCOUT", &inputs);
+            }
+            if !snapshots.is_empty() && !ggg_pairs.is_empty() {
+                let inputs = to_snapshot_inputs(&ggg_pairs, now_ms);
+                let _ = database.insert_market_snapshots(league, "GGG_1H", &inputs);
+            }
+        }
+
+    let mut combined_map: HashMap<String, MarketPair> = HashMap::new();
+        for p in ggg_pairs {
+            combined_map.insert(p.id.clone(), p);
+        }
+
+        let mut liquid_scout: Vec<MarketPair> = scout_pairs
+            .into_iter()
+            .filter(|p| p.hourly_volume_div >= 2.0)
+            .collect();
+        liquid_scout.sort_by(|a, b| {
+            b.hourly_volume_div
+                .partial_cmp(&a.hourly_volume_div)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for mut p in liquid_scout.into_iter().take(60) {
+            let key = format!("scout:{}", p.id);
+            p.id = key.clone();
+            combined_map.insert(key, p);
+        }
+
+        let since_24h_ms = now_ms - 24 * 3600 * 1000;
+        if let Some(database) = db {
+            for pair in combined_map.values_mut() {
+                if let Ok(history) = database.load_pair_history(league, &pair.id, since_24h_ms) {
+                    if !history.is_empty() {
+                        apply_persistence_and_signals(pair, &history);
+                    }
+                }
+                compute_risk_and_turnover(pair, 1.0, 1.0);
+            }
+        } else {
+            for pair in combined_map.values_mut() {
+                compute_risk_and_turnover(pair, 1.0, 1.0);
+            }
+        }
+
+        let mut pairs: Vec<MarketPair> = combined_map.into_values().collect();
+        pairs.sort_by(|a, b| {
+            let score_a = pair_rank_score(a);
+            let score_b = pair_rank_score(b);
+            score_b
+                .partial_cmp(&score_a)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let catalog_items = catalog
+            .as_ref()
+            .map(|c| c.to_catalog_items())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(default_currency_catalog);
+        let divine_to_exalt = catalog.as_ref().map(|c| c.divine_to_exalt).unwrap_or(150.0);
+        let chaos_to_exalt = catalog.as_ref().map(|c| c.chaos_to_exalt).unwrap_or(4.0);
+
+        MarketRefreshResult {
+            league: league.to_string(),
+            updated_at_ms: now_ms,
+            pairs,
+            sources,
+            catalog_items,
+            divine_to_exalt,
+            chaos_to_exalt,
+        }
+    }
+
+    pub async fn fetch_raw_sources(
+        &self,
+        league: &str,
+    ) -> (Result<Vec<MarketPair>, String>, Result<Vec<MarketPair>, String>) {
+        tokio::join!(self.fetch_ggg(league), self.fetch_scout(league))
+    }
+
+    pub fn finalize_refresh(
+        &self,
+        league: &str,
+        ggg_res: Result<Vec<MarketPair>, String>,
+        scout_res: Result<Vec<MarketPair>, String>,
+        db: Option<&mut Database>,
+    ) -> MarketRefreshResult {
+        let now_ms = Utc::now().timestamp_millis();
 
         let mut sources = Vec::new();
         let mut combined_map: HashMap<String, MarketPair> = HashMap::new();
@@ -245,17 +930,83 @@ impl MarketFetcher {
             updated_at_ms: now_ms,
             pairs,
             sources,
+            catalog_items: default_currency_catalog(),
+            divine_to_exalt: 150.0,
+            chaos_to_exalt: 4.0,
+        }
+    }
+
+    /// Fetches both GGG Official Currency Exchange API and Poe2Scout concurrently,
+    /// persisting fresh snapshots to SQLite and gracefully falling back to the last
+    /// cached SQLite snapshot if either source is offline.
+    pub async fn refresh_all(&self, league: &str, db: Option<&mut Database>) -> MarketRefreshResult {
+        let (ggg_res, scout_res) = self.fetch_raw_sources(league).await;
+        self.finalize_refresh(league, ggg_res, scout_res, db)
+    }
+
+    pub async fn fetch_leagues(&self) -> Result<Vec<LeagueInfo>, String> {
+        let resp = self
+            .client
+            .get(POE2SCOUT_LEAGUES_URL)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("Poe2Scout leagues request failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("Poe2Scout leagues HTTP {}", resp.status().as_u16()));
+        }
+
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Poe2Scout leagues invalid JSON: {}", e))?;
+
+        let parsed = parse_poe2scout_leagues_json(&body);
+        if parsed.is_empty() {
+            Ok(default_leagues())
+        } else {
+            Ok(parsed)
         }
     }
 
     pub async fn fetch_ggg(&self, league: &str) -> Result<Vec<MarketPair>, String> {
-        let resp = self
+        let url = if self.ggg_url.starts_with("https://web.poecdn.com/")
+            && !self
+                .ggg_url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or(false)
+        {
+            let now_secs = Utc::now().timestamp();
+            let completed_hour_ts = (now_secs / 3600) * 3600 - 3600;
+            format!("{}/{}", self.ggg_url.trim_end_matches('/'), completed_hour_ts)
+        } else {
+            self.ggg_url.clone()
+        };
+
+        let mut resp = self
             .client
-            .get(&self.ggg_url)
+            .get(&url)
             .header("Accept", "application/json")
             .send()
             .await
             .map_err(|e| format!("GGG API request failed: {}", e))?;
+
+        if resp.status().as_u16() == 404 && self.ggg_url.starts_with("https://web.poecdn.com/") {
+            let now_secs = Utc::now().timestamp();
+            let prev_hour_ts = (now_secs / 3600) * 3600 - 7200;
+            let fallback_url = format!("{}/{}", self.ggg_url.trim_end_matches('/'), prev_hour_ts);
+            resp = self
+                .client
+                .get(&fallback_url)
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("GGG API request failed: {}", e))?;
+        }
 
         if !resp.status().is_success() {
             return Err(format!("GGG API HTTP {}", resp.status().as_u16()));
@@ -270,14 +1021,28 @@ impl MarketFetcher {
     }
 
     pub async fn fetch_scout(&self, league: &str) -> Result<Vec<MarketPair>, String> {
-        let resp = self
-            .client
-            .get(&self.scout_url)
-            .query(&[("league", league)])
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| format!("Poe2Scout request failed: {}", e))?;
+        let encoded_league = percent_encode_path(if league.trim().is_empty() {
+            "Standard"
+        } else {
+            league.trim()
+        });
+        let resp = if self.scout_url.contains("{league}") {
+            let url = self.scout_url.replace("{league}", &encoded_league);
+            self.client
+                .get(&url)
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Poe2Scout request failed: {}", e))?
+        } else {
+            self.client
+                .get(&self.scout_url)
+                .query(&[("league", league)])
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Poe2Scout request failed: {}", e))?
+        };
 
         if !resp.status().is_success() {
             return Err(format!("Poe2Scout HTTP {}", resp.status().as_u16()));
@@ -333,17 +1098,870 @@ fn to_snapshot_inputs(pairs: &[MarketPair], captured_at: i64) -> Vec<MarketSnaps
 }
 
 pub fn pair_rank_score(p: &MarketPair) -> f64 {
-    let spread_component = p.spread_pct.clamp(0.0, 60.0);
-    let vol_component = (p.hourly_volume_div.max(0.0) + 1.0).ln();
-    let persist_bonus = if p.persistence_window > 0 {
-        1.0 + (p.persistence_hits as f64 / p.persistence_window as f64) * 0.5
+    let cap_div = if p.safe_cap_div > 0.0 {
+        p.safe_cap_div
     } else {
-        1.0
+        (p.hourly_volume_div * 0.10).max(0.0)
     };
-    spread_component * vol_component * persist_bonus
+    let est_profit = cap_div.min(20.0) * (p.spread_pct / 100.0);
+    let win_factor = (p.winrate_pct / 100.0).max(0.25);
+    est_profit * win_factor
 }
 
-/// Parses GGG Official PoE 2 Currency Exchange API JSON into normalized `MarketPair` items.
+fn percent_encode_path(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn normalize_icon_url(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().replace(".com//", ".com/"))
+        .filter(|s| !s.is_empty())
+}
+
+fn ggg_anchor_rank(raw_id: &str) -> u8 {
+    let low = raw_id.trim().to_lowercase();
+    let tail = low.rsplit('/').next().unwrap_or(&low);
+    if matches!(low.as_str(), "exalt" | "exalted" | "exalted-orb")
+        || tail == "currencyaddmodtorare"
+    {
+        3
+    } else if matches!(low.as_str(), "chaos" | "chaos-orb") || tail == "currencyrerollrare" {
+        2
+    } else if matches!(low.as_str(), "divine" | "divine-orb") || tail == "currencymodvalues" {
+        1
+    } else {
+        0
+    }
+}
+
+fn canonical_ggg_asset_id(raw_id: &str) -> String {
+    let trimmed = raw_id.trim();
+    let low = trimmed.to_lowercase();
+    let tail = low.rsplit('/').next().unwrap_or(&low);
+    match tail {
+        "currencyaddmodtorare" => "exalted".to_string(),
+        "currencymodvalues" => "divine".to_string(),
+        "currencyrerollrare" => "chaos".to_string(),
+        "currencyduplicate" => "mirror".to_string(),
+        "currencyremovemod" => "annul".to_string(),
+        "currencyupgradetorare" => "alchemy".to_string(),
+        "currencycorrupt" => "vaal".to_string(),
+        "currencyupgrademagictorare" => "regal".to_string(),
+        "currencygemquality" => "gemcutters-prism".to_string(),
+        "currencyjewellerorb" => "lesser-jewellers-orb".to_string(),
+        "currencyjewellerorb2" => "greater-jewellers-orb".to_string(),
+        "currencyjewellerorb3" => "perfect-jewellers-orb".to_string(),
+        "currencyupgradetomagic" => "orb-of-transmutation".to_string(),
+        "currencyaddmodtomagic" => "orb-of-augmentation".to_string(),
+        "currencyquality" => "armourers-scrap".to_string(),
+        "currencyweaponquality" => "blacksmiths-whetstone".to_string(),
+        "currencyflaskquality" => "glassblowers-bauble".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn parse_poe2scout_leagues_json(body: &Value) -> Vec<LeagueInfo> {
+    let Some(arr) = body.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(name) = item
+            .get("Value")
+            .or_else(|| item.get("value"))
+            .or_else(|| item.get("Name"))
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let short_name = item
+            .get("ShortName")
+            .or_else(|| item.get("shortName"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let is_current = item
+            .get("IsCurrent")
+            .or_else(|| item.get("isCurrent"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let divine_price = item
+            .get("DivinePrice")
+            .or_else(|| item.get("divinePrice"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        out.push(LeagueInfo {
+            name,
+            short_name,
+            is_current,
+            divine_price,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.is_current
+            .cmp(&a.is_current)
+            .then_with(|| {
+                let a_std = a.name == "Standard" || a.name == "Hardcore";
+                let b_std = b.name == "Standard" || b.name == "Hardcore";
+                b_std.cmp(&a_std)
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct RawGggPair {
+    pub base_asset: String,
+    pub quote_asset: String,
+    pub base_name: String,
+    pub quote_name: String,
+    pub base_icon_url: Option<String>,
+    pub quote_icon_url: Option<String>,
+    pub volume_base: f64,
+    pub volume_quote: f64,
+    pub vwap_rate: f64,
+    pub low_rate: f64,
+    pub high_rate: f64,
+    pub lowest_stock_base: f64,
+    pub lowest_stock_quote: f64,
+    pub highest_stock_base: f64,
+    pub highest_stock_quote: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedGggSnapshot {
+    pub timestamp: i64,
+    pub divine_to_exalt: f64,
+    pub chaos_to_exalt: f64,
+    pub pairs: Vec<RawGggPair>,
+    pub item_prices_exalt: HashMap<String, f64>,
+}
+
+struct DirectedMetrics {
+    limit_ratio: f64,
+    spread_factor: f64,
+}
+
+fn has_stock_data(p: &RawGggPair) -> bool {
+    p.highest_stock_base > 0.0 || p.highest_stock_quote > 0.0
+}
+
+fn is_two_sided_pair(p: &RawGggPair) -> bool {
+    if !has_stock_data(p) {
+        return true;
+    }
+    p.lowest_stock_base > 0.0 && p.lowest_stock_quote > 0.0
+}
+
+fn directed_metrics(p: &RawGggPair, base_to_quote: bool) -> Option<DirectedMetrics> {
+    if p.vwap_rate <= 0.0 || p.low_rate <= 0.0 || p.high_rate <= 0.0 {
+        return None;
+    }
+    let has_stock = has_stock_data(p);
+    let (raw_vwap, min_ratio, max_ratio, low_stock_to) = if base_to_quote {
+        (
+            p.vwap_rate,
+            p.low_rate.min(p.vwap_rate),
+            p.high_rate.max(p.vwap_rate),
+            p.lowest_stock_quote,
+        )
+    } else {
+        let inv_vwap = 1.0 / p.vwap_rate;
+        let inv_high = 1.0 / p.high_rate;
+        let inv_low = 1.0 / p.low_rate;
+        (
+            inv_vwap,
+            inv_high.min(inv_vwap),
+            inv_low.max(inv_vwap),
+            p.lowest_stock_base,
+        )
+    };
+    if min_ratio <= 0.0 {
+        return None;
+    }
+    let spread_factor = max_ratio / min_ratio;
+    let two_sided_to = if has_stock { low_stock_to > 0.0 } else { true };
+
+    let mut conservative_vwap = raw_vwap;
+    if spread_factor > 1.6 {
+        let geom_mid = (min_ratio * max_ratio).sqrt();
+        if !two_sided_to || spread_factor > 2.5 {
+            conservative_vwap = raw_vwap.min(min_ratio * 1.1);
+        } else {
+            conservative_vwap = raw_vwap.min(geom_mid);
+        }
+    } else if !two_sided_to && spread_factor > 1.2 {
+        conservative_vwap = raw_vwap.min(min_ratio * 1.1);
+    }
+
+    let limit_ratio = if spread_factor <= 2.0 {
+        let capped_max = max_ratio.min(conservative_vwap * 1.25);
+        if capped_max > conservative_vwap {
+            conservative_vwap + 0.35 * (capped_max - conservative_vwap)
+        } else {
+            conservative_vwap
+        }
+    } else {
+        let geom_mid = (min_ratio * max_ratio).sqrt();
+        raw_vwap.min(geom_mid).min(conservative_vwap * 1.35)
+    };
+
+    Some(DirectedMetrics {
+        limit_ratio,
+        spread_factor,
+    })
+}
+
+fn raw_spread_roi(p: &RawGggPair) -> f64 {
+    if p.low_rate <= 0.0 || p.vwap_rate <= 0.0 || p.high_rate <= p.low_rate || p.volume_base < 10.0 {
+        return 0.0;
+    }
+    if !is_two_sided_pair(p) {
+        return 0.0;
+    }
+    let (Some(m_sell), Some(m_buy)) = (directed_metrics(p, true), directed_metrics(p, false)) else {
+        return 0.0;
+    };
+    if m_sell.spread_factor > 2.5 {
+        return 0.0;
+    }
+    let roi = (m_buy.limit_ratio * m_sell.limit_ratio - 1.0) * 100.0;
+    if roi > 0.1 && roi <= 45.0 {
+        roi
+    } else {
+        0.0
+    }
+}
+
+fn pair_volume_div(p: &RawGggPair, snap: &ParsedGggSnapshot) -> f64 {
+    let div_ex = if snap.divine_to_exalt > 0.0 {
+        snap.divine_to_exalt
+    } else {
+        150.0
+    };
+    if p.quote_asset == "divine" {
+        return p.volume_quote;
+    }
+    if p.base_asset == "divine" {
+        return p.volume_base;
+    }
+    if p.quote_asset == "exalted" {
+        return p.volume_quote / div_ex;
+    }
+    if p.quote_asset == "chaos" {
+        return (p.volume_quote * snap.chaos_to_exalt) / div_ex;
+    }
+    if let Some(&base_ex) = snap.item_prices_exalt.get(&p.base_asset) {
+        if base_ex > 0.0 {
+            return (p.volume_base * base_ex) / div_ex;
+        }
+    }
+    if let Some(&quote_ex) = snap.item_prices_exalt.get(&p.quote_asset) {
+        if quote_ex > 0.0 {
+            return (p.volume_quote * quote_ex) / div_ex;
+        }
+    }
+    0.0
+}
+
+fn item_div_price(snap: &ParsedGggSnapshot, item_id: &str) -> Option<f64> {
+    let div_ex = if snap.divine_to_exalt > 0.0 {
+        snap.divine_to_exalt
+    } else {
+        150.0
+    };
+    if item_id == "divine" {
+        return Some(1.0);
+    }
+    if item_id == "exalted" {
+        return Some(1.0 / div_ex);
+    }
+    if item_id == "chaos" {
+        return Some(snap.chaos_to_exalt / div_ex);
+    }
+    if let Some(&ex_val) = snap.item_prices_exalt.get(item_id) {
+        if ex_val > 0.0 {
+            return Some(ex_val / div_ex);
+        }
+    }
+    None
+}
+
+fn compute_trend_winrate(series: &[f64], spread_pct: f64, hourly_vol_div: f64) -> (f64, f64) {
+    let clean: Vec<f64> = series.iter().copied().filter(|p| *p > 0.0).collect();
+    if clean.len() < 2 {
+        let mut base = (50.0 + spread_pct.max(0.0) * 1.5).min(72.0);
+        if hourly_vol_div < 10.0 {
+            base = base.min(58.0);
+        }
+        return (round2(base.clamp(5.0, 99.0)), 0.0);
+    }
+
+    let cushion = ((spread_pct.max(0.0) / 100.0) * 0.75).max(0.005);
+    let mut wins = 0usize;
+    let mut total = 0usize;
+    for i in 0..clean.len().saturating_sub(1) {
+        let end = (i + 4).min(clean.len());
+        let horizon = &clean[i + 1..end];
+        if horizon.is_empty() {
+            continue;
+        }
+        total += 1;
+        let max_h = horizon.iter().copied().fold(0.0_f64, f64::max);
+        if max_h >= clean[i] * (1.0 - cushion) {
+            wins += 1;
+        }
+    }
+    let backtest_rate = if total > 0 {
+        (wins as f64 / total as f64) * 100.0
+    } else {
+        55.0
+    };
+
+    let slope_24h = if clean.len() >= 2 && clean[0] > 0.0 {
+        ((clean[clean.len() - 1] - clean[0]) / clean[0]) * 100.0
+    } else {
+        0.0
+    };
+    let slope_adj = if slope_24h < -5.0 {
+        ((slope_24h + 5.0) * 1.5).max(-35.0)
+    } else if slope_24h > 0.0 {
+        (slope_24h * 0.3).min(6.0)
+    } else {
+        0.0
+    };
+
+    let mut score = backtest_rate + slope_adj;
+    if hourly_vol_div < 10.0 {
+        score = score.min(60.0);
+    }
+    (round2(score.clamp(5.0, 99.0)), round2(slope_24h))
+}
+
+pub fn parse_ggg_snapshot(
+    body: &Value,
+    league_filter: &str,
+    hour_ts: i64,
+    catalog: Option<&ScoutCatalog>,
+) -> ParsedGggSnapshot {
+    let mut snap = ParsedGggSnapshot {
+        timestamp: hour_ts,
+        divine_to_exalt: catalog.map(|c| c.divine_to_exalt).unwrap_or(150.0),
+        chaos_to_exalt: catalog.map(|c| c.chaos_to_exalt).unwrap_or(4.0),
+        pairs: Vec::new(),
+        item_prices_exalt: HashMap::new(),
+    };
+    let Some(markets) = body.get("markets").and_then(|v| v.as_array()) else {
+        return snap;
+    };
+    let league_lower = league_filter.trim().to_lowercase();
+
+    for m in markets {
+        if let Some(m_league) = m.get("league").and_then(|v| v.as_str()) {
+            if !league_lower.is_empty() && m_league.to_lowercase() != league_lower {
+                continue;
+            }
+        }
+        let Some(market_id) = m.get("market_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some((raw_a, raw_b)) = split_pair_id_raw(market_id) else {
+            continue;
+        };
+        let (raw_base, raw_quote) = if ggg_anchor_rank(&raw_a) > ggg_anchor_rank(&raw_b) {
+            (raw_b, raw_a)
+        } else {
+            (raw_a, raw_b)
+        };
+
+        let vol_base = obj_f64_ci(m.get("volume_traded"), &raw_base);
+        let vol_quote = obj_f64_ci(m.get("volume_traded"), &raw_quote);
+        if vol_base <= 0.0 || vol_quote <= 0.0 {
+            continue;
+        }
+        let vwap_rate = vol_quote / vol_base;
+        let r_low = extract_ratio_ci(m.get("lowest_ratio"), &raw_base, &raw_quote).unwrap_or(vwap_rate);
+        let r_high = extract_ratio_ci(m.get("highest_ratio"), &raw_base, &raw_quote).unwrap_or(vwap_rate);
+        let low_rate = r_low.min(r_high).min(vwap_rate);
+        let high_rate = r_low.max(r_high).max(vwap_rate);
+
+        let base_asset = canonical_ggg_asset_id(&raw_base);
+        let quote_asset = canonical_ggg_asset_id(&raw_quote);
+        let base_name = resolve_display_name(&raw_base, catalog);
+        let quote_name = resolve_display_name(&raw_quote, catalog);
+        let base_icon_url = resolve_icon_url(&raw_base, &base_asset, &base_name, catalog);
+        let quote_icon_url = resolve_icon_url(&raw_quote, &quote_asset, &quote_name, catalog);
+
+        let ls_base = obj_f64_ci(m.get("lowest_stock"), &raw_base);
+        let ls_quote = obj_f64_ci(m.get("lowest_stock"), &raw_quote);
+        let hs_base = obj_f64_ci(m.get("highest_stock"), &raw_base);
+        let hs_quote = obj_f64_ci(m.get("highest_stock"), &raw_quote);
+
+        snap.pairs.push(RawGggPair {
+            base_asset,
+            quote_asset,
+            base_name: base_name.clone(),
+            quote_name: quote_name.clone(),
+            base_icon_url,
+            quote_icon_url,
+            volume_base: vol_base,
+            volume_quote: vol_quote,
+            vwap_rate,
+            low_rate,
+            high_rate,
+            lowest_stock_base: ls_base,
+            lowest_stock_quote: ls_quote,
+            highest_stock_base: hs_base,
+            highest_stock_quote: hs_quote,
+        });
+    }
+
+    // 2-pass Exalt price derivation (matching ggg_provider.py _derive_exalt_prices)
+    for p in &snap.pairs {
+        if p.quote_asset == "exalted" {
+            snap.item_prices_exalt.insert(p.base_asset.clone(), p.vwap_rate);
+            snap.item_prices_exalt.insert("exalted".to_string(), 1.0);
+            if p.base_asset == "divine" {
+                snap.divine_to_exalt = p.vwap_rate;
+            } else if p.base_asset == "chaos" {
+                snap.chaos_to_exalt = p.vwap_rate;
+            }
+        }
+    }
+    for p in &snap.pairs {
+        if !snap.item_prices_exalt.contains_key(&p.base_asset) {
+            if p.quote_asset == "divine" {
+                snap.item_prices_exalt
+                    .insert(p.base_asset.clone(), p.vwap_rate * snap.divine_to_exalt);
+            } else if p.quote_asset == "chaos" {
+                snap.item_prices_exalt
+                    .insert(p.base_asset.clone(), p.vwap_rate * snap.chaos_to_exalt);
+            }
+        }
+    }
+
+    snap
+}
+
+pub fn compute_risk_and_turnover(pair: &mut MarketPair, spread_factor: f64, budget_div: f64) {
+    let vol = pair.hourly_volume_div.max(0.01);
+    pair.est_fill_time_min = round2((budget_div / vol * 60.0).clamp(1.0, 720.0));
+    let cap = if pair.safe_cap_div > 0.0 {
+        pair.safe_cap_div
+    } else {
+        vol * 0.10
+    };
+    pair.capital_turnover_pct = round2(((cap / vol) * 100.0).min(100.0));
+
+    let flat_prices = pair.price_history.len() >= 3 && {
+        let min_p = pair.price_history.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_p = pair.price_history.iter().copied().fold(0.0_f64, f64::max);
+        (max_p - min_p).abs() < 1e-9
+    };
+    pair.is_stagnant = pair.hourly_volume_div < 1.0 || flat_prices;
+
+    let mut score = 0.0_f64;
+    let mut flags = Vec::new();
+    if pair.slope_24h_pct <= -8.0 {
+        score += 35.0;
+        flags.push(format!("Falling Knife ({:+.1}%)", pair.slope_24h_pct));
+    } else if pair.slope_24h_pct <= -5.0 {
+        score += 20.0;
+        flags.push(format!("Dumping ({:+.1}%)", pair.slope_24h_pct));
+    }
+    if pair.hourly_volume_div < 10.0 {
+        score += 20.0;
+        flags.push("Thin Liquidity (<10 Div/h)".to_string());
+    }
+    if spread_factor > 2.0 {
+        score += 15.0;
+        flags.push("Wide Spread".to_string());
+    }
+    if pair.bait_wall {
+        score += 25.0;
+        flags.push("Bait / One-Sided Book".to_string());
+    }
+    if pair.is_stagnant {
+        score += 20.0;
+        flags.push("Stagnant Market".to_string());
+    }
+    if pair.signals.iter().any(|s| s == "DRYING") {
+        score += 15.0;
+        flags.push("Drying Volume".to_string());
+    }
+    pair.risk_score = score.min(100.0);
+    pair.is_high_risk = pair.risk_score >= 55.0;
+    pair.risk_flags = flags;
+}
+
+pub fn enrich_pairs_with_budget(
+    pairs: &mut [MarketPair],
+    budget_amount: f64,
+    budget_currency: &str,
+    div_ex: f64,
+    chaos_ex: f64,
+) {
+    let safe_budget = if budget_amount > 0.0 && budget_amount.is_finite() {
+        budget_amount
+    } else {
+        100.0
+    };
+    for pair in pairs.iter_mut() {
+        if pair.legs.is_empty() && pair.vwap_rate > 0.0 {
+            let buy_r = if pair.low_rate > 0.0 {
+                1.0 / pair.low_rate
+            } else {
+                1.0 / pair.vwap_rate
+            };
+            let sell_r = if pair.high_rate > 0.0 {
+                pair.high_rate
+            } else {
+                pair.vwap_rate
+            };
+            pair.legs = vec![
+                crate::solver::RouteLegInput {
+                    have_asset: pair.quote_asset.clone(),
+                    want_asset: pair.base_asset.clone(),
+                    have_name: pair.quote_name.clone(),
+                    want_name: pair.base_name.clone(),
+                    effective_ratio: buy_r,
+                    source: pair.source.clone(),
+                    fillable_pct: 100.0,
+                },
+                crate::solver::RouteLegInput {
+                    have_asset: pair.base_asset.clone(),
+                    want_asset: pair.quote_asset.clone(),
+                    have_name: pair.base_name.clone(),
+                    want_name: pair.quote_name.clone(),
+                    effective_ratio: sell_r,
+                    source: pair.source.clone(),
+                    fillable_pct: 100.0,
+                },
+            ];
+        }
+        if !pair.legs.is_empty() {
+            pair.execution_plan = Some(crate::solver::simulate_route_execution(
+                &pair.legs,
+                safe_budget,
+                budget_currency,
+                div_ex,
+                chaos_ex,
+            ));
+        }
+    }
+}
+
+pub fn analyze_ggg_snapshots(
+    snapshots: &[ParsedGggSnapshot],
+    catalog: Option<&ScoutCatalog>,
+) -> Vec<MarketPair> {
+    let Some(latest) = snapshots.last() else {
+        return Vec::new();
+    };
+    let history = &snapshots[..snapshots.len().saturating_sub(1)];
+    let div_ex = if latest.divine_to_exalt > 0.0 {
+        latest.divine_to_exalt
+    } else {
+        150.0
+    };
+
+    let mut out = Vec::new();
+    for min_vol in [10.0_f64, 2.0_f64] {
+        out.clear();
+        for p in &latest.pairs {
+            let vol_div = pair_volume_div(p, latest);
+            if vol_div < min_vol {
+                continue;
+            }
+            let roi_pct = raw_spread_roi(p);
+            if roi_pct <= 0.1 {
+                continue;
+            }
+
+            let safe_cap_div = round2(0.10 * vol_div);
+            let one_div_ex = div_ex.max(1.0);
+            let profit_ex = one_div_ex * (roi_pct / 100.0);
+            let g_buy = crate::solver::estimate_poe2_gold_fee(
+                &p.base_asset,
+                (one_div_ex / p.vwap_rate.max(1e-6)).ceil() as u64,
+            );
+            let g_sell =
+                crate::solver::estimate_poe2_gold_fee(&p.quote_asset, one_div_ex.ceil() as u64);
+            let total_gold = (g_buy + g_sell).max(1) as f64;
+            let profit_per_10k_gold = round2((profit_ex / total_gold) * 10_000.0);
+
+            let mut prior_rois = Vec::new();
+            let mut prior_vols = Vec::new();
+            let mut price_series = Vec::new();
+            for h_snap in history {
+                if let Some(hp) = h_snap
+                    .pairs
+                    .iter()
+                    .find(|hp| hp.base_asset == p.base_asset && hp.quote_asset == p.quote_asset)
+                {
+                    prior_rois.push(raw_spread_roi(hp));
+                    let hv = pair_volume_div(hp, h_snap);
+                    if hv > 0.0 {
+                        prior_vols.push(hv);
+                    }
+                } else {
+                    prior_rois.push(0.0);
+                }
+                if let Some(pd) = item_div_price(h_snap, &p.base_asset) {
+                    price_series.push(pd);
+                }
+            }
+            if let Some(pd) = item_div_price(latest, &p.base_asset) {
+                price_series.push(pd);
+            }
+
+            let mut all_rois = prior_rois;
+            all_rois.push(roi_pct);
+            let persistence_window = all_rois.len().max(1) as u32;
+            let persistence_hits = all_rois.iter().filter(|r| **r > 0.5).count() as u32;
+
+            let (winrate_pct, slope_24h) = compute_trend_winrate(&price_series, roi_pct, vol_div);
+
+            let mut drift_pct = None;
+            if let Some(cat) = catalog {
+                if let (Some(&ggg_ex), Some(&scout_ex)) = (
+                    latest.item_prices_exalt.get(&p.base_asset),
+                    cat.prices_exalt.get(&p.base_asset),
+                ) {
+                    if ggg_ex > 0.0 && scout_ex > 0.0 && cat.divine_to_exalt > 0.0 {
+                        let ggg_div = ggg_ex / div_ex;
+                        let scout_div = scout_ex / cat.divine_to_exalt;
+                        if ggg_div > 0.0 {
+                            drift_pct = Some(round2(((scout_div - ggg_div) / ggg_div) * 100.0));
+                        }
+                    }
+                }
+            }
+
+            let mut signals = Vec::new();
+            let mut vol_ratio = 1.0_f64;
+            if !prior_vols.is_empty() {
+                let avg_vol = prior_vols.iter().sum::<f64>() / (prior_vols.len() as f64);
+                if avg_vol > 0.0 {
+                    vol_ratio = round2(vol_div / avg_vol);
+                    if vol_div >= avg_vol * 1.5 {
+                        signals.push("SURGE".to_string());
+                    } else if vol_div <= avg_vol * 0.5 {
+                        signals.push("DRYING".to_string());
+                    }
+                }
+            }
+            if price_series.len() >= 2 && price_series[price_series.len() - 2] > 0.0 {
+                let prev = price_series[price_series.len() - 2];
+                let curr = price_series[price_series.len() - 1];
+                if ((curr - prev) / prev) * 100.0 >= 8.0 {
+                    signals.push("SPIKE".to_string());
+                }
+            }
+            if slope_24h <= -8.0 || drift_pct.map(|d| d <= -5.0).unwrap_or(false) {
+                signals.push("DUMP".to_string());
+            }
+            if persistence_hits >= 3 {
+                signals.push("PERSIST".to_string());
+            }
+
+            let m_buy = directed_metrics(p, false);
+            let m_sell = directed_metrics(p, true);
+            let spread_factor = m_sell.as_ref().map(|m| m.spread_factor).unwrap_or(1.0);
+            let legs = if let (Some(mb), Some(ms)) = (&m_buy, &m_sell) {
+                vec![
+                    crate::solver::RouteLegInput {
+                        have_asset: p.quote_asset.clone(),
+                        want_asset: p.base_asset.clone(),
+                        have_name: p.quote_name.clone(),
+                        want_name: p.base_name.clone(),
+                        effective_ratio: mb.limit_ratio,
+                        source: "GGG_1H".to_string(),
+                        fillable_pct: 100.0,
+                    },
+                    crate::solver::RouteLegInput {
+                        have_asset: p.base_asset.clone(),
+                        want_asset: p.quote_asset.clone(),
+                        have_name: p.base_name.clone(),
+                        want_name: p.quote_name.clone(),
+                        effective_ratio: ms.limit_ratio,
+                        source: "GGG_1H".to_string(),
+                        fillable_pct: 100.0,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+
+            let mut pair = MarketPair {
+                id: format!("{}:{}", p.base_asset, p.quote_asset),
+                base_asset: p.base_asset.clone(),
+                quote_asset: p.quote_asset.clone(),
+                base_name: p.base_name.clone(),
+                quote_name: p.quote_name.clone(),
+                base_icon_url: p.base_icon_url.clone(),
+                quote_icon_url: p.quote_icon_url.clone(),
+                vwap_rate: round4(p.vwap_rate),
+                low_rate: round4(p.low_rate),
+                high_rate: round4(p.high_rate),
+                hourly_volume_div: round2(vol_div),
+                spread_pct: round2(roi_pct),
+                source: "GGG_1H".to_string(),
+                persistence_hits,
+                persistence_window,
+                winrate_pct,
+                profit_per_10k_gold,
+                safe_cap_div,
+                bait_wall: !is_two_sided_pair(p),
+                drift_pct,
+                signals,
+                kind: "spread".to_string(),
+                path: vec![p.quote_name.clone(), p.base_name.clone(), p.quote_name.clone()],
+                legs,
+                slope_24h_pct: slope_24h,
+                vol_ratio,
+                price_history: price_series,
+                est_fill_time_min: 0.0,
+                capital_turnover_pct: 0.0,
+                risk_score: 0.0,
+                is_high_risk: false,
+                risk_flags: Vec::new(),
+                is_stagnant: false,
+                execution_plan: None,
+            };
+            compute_risk_and_turnover(&mut pair, spread_factor, 1.0);
+            out.push(pair);
+        }
+        if out.len() >= 5 {
+            break;
+        }
+    }
+
+    // Multi-hop arbitrage discovery across major PoE 2 anchor currencies
+    let mut edges: Vec<crate::solver::MarketEdge> = Vec::new();
+    for p in &latest.pairs {
+        let vol_div = pair_volume_div(p, latest);
+        if vol_div < 5.0 || !is_two_sided_pair(p) {
+            continue;
+        }
+        if let Some(ms) = directed_metrics(p, true) {
+            edges.push(crate::solver::MarketEdge {
+                from_asset: p.base_asset.clone(),
+                to_asset: p.quote_asset.clone(),
+                rate: ms.limit_ratio,
+                source: "GGG_1H".to_string(),
+                liquidity_from: (p.volume_base * 0.15).max(1.0),
+                gold_per_unit_to: 0,
+                queue_depth: 0,
+                bait_wall: false,
+            });
+        }
+        if let Some(mb) = directed_metrics(p, false) {
+            edges.push(crate::solver::MarketEdge {
+                from_asset: p.quote_asset.clone(),
+                to_asset: p.base_asset.clone(),
+                rate: mb.limit_ratio,
+                source: "GGG_1H".to_string(),
+                liquidity_from: (p.volume_quote * 0.15).max(1.0),
+                gold_per_unit_to: 0,
+                queue_depth: 0,
+                bait_wall: false,
+            });
+        }
+    }
+
+    let mut seen_cycles: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (anchor, budget_qty) in [("exalted", 100.0), ("chaos", 25.0), ("divine", 5.0)] {
+        let cycles = crate::solver::find_multi_hop_opportunities(&edges, anchor, budget_qty, 3);
+        for cyc in cycles.into_iter().filter(|c| c.roi_pct > 0.5 && c.roi_pct <= 45.0).take(5) {
+            let sig_key: String = cyc
+                .legs
+                .iter()
+                .map(|l| format!("{}>{}", l.from_asset, l.to_asset))
+                .collect::<Vec<_>>()
+                .join("|");
+            if !seen_cycles.insert(sig_key) {
+                continue;
+            }
+            let mut path_names = Vec::new();
+            let mut legs = Vec::new();
+            for (idx, l) in cyc.legs.iter().enumerate() {
+                let from_disp = resolve_display_name(&l.from_asset, catalog);
+                let to_disp = resolve_display_name(&l.to_asset, catalog);
+                if idx == 0 {
+                    path_names.push(from_disp.clone());
+                }
+                path_names.push(to_disp.clone());
+                legs.push(crate::solver::RouteLegInput {
+                    have_asset: l.from_asset.clone(),
+                    want_asset: l.to_asset.clone(),
+                    have_name: from_disp,
+                    want_name: to_disp,
+                    effective_ratio: l.rate,
+                    source: l.source.clone(),
+                    fillable_pct: 100.0,
+                });
+            }
+            let first_asset = cyc.legs.first().map(|l| l.from_asset.as_str()).unwrap_or(anchor);
+            let mid_asset = cyc.legs.get(1).map(|l| l.from_asset.as_str()).unwrap_or(anchor);
+            let first_name = resolve_display_name(first_asset, catalog);
+            let mid_name = resolve_display_name(mid_asset, catalog);
+            let mut mp = MarketPair {
+                id: format!("hop:{}:{}", anchor, seen_cycles.len()),
+                base_asset: mid_asset.to_string(),
+                quote_asset: first_asset.to_string(),
+                base_name: mid_name.clone(),
+                quote_name: first_name.clone(),
+                base_icon_url: resolve_icon_url(mid_asset, mid_asset, &mid_name, catalog),
+                quote_icon_url: resolve_icon_url(first_asset, first_asset, &first_name, catalog),
+                vwap_rate: round4(cyc.legs.first().map(|l| l.rate).unwrap_or(1.0)),
+                low_rate: 0.0,
+                high_rate: 0.0,
+                hourly_volume_div: 25.0,
+                spread_pct: round2(cyc.roi_pct),
+                source: "GGG_1H".to_string(),
+                persistence_hits: 1,
+                persistence_window: 1,
+                winrate_pct: 65.0,
+                profit_per_10k_gold: round2(cyc.profit_per_10k_gold),
+                safe_cap_div: 5.0,
+                bait_wall: false,
+                drift_pct: None,
+                signals: vec!["MULTIHOP".to_string()],
+                kind: "multihop".to_string(),
+                path: path_names,
+                legs,
+                slope_24h_pct: 0.0,
+                vol_ratio: 1.0,
+                price_history: Vec::new(),
+                est_fill_time_min: 15.0,
+                capital_turnover_pct: 20.0,
+                risk_score: 15.0,
+                is_high_risk: false,
+                risk_flags: Vec::new(),
+                is_stagnant: false,
+                execution_plan: None,
+            };
+            compute_risk_and_turnover(&mut mp, 1.0, 1.0);
+            out.push(mp);
+        }
+    }
+
+    out
+}
 pub fn parse_ggg_markets_json(body: &Value, league_filter: &str) -> Vec<MarketPair> {
     let Some(markets) = body.get("markets").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -362,10 +1980,14 @@ pub fn parse_ggg_markets_json(body: &Value, league_filter: &str) -> Vec<MarketPa
         let Some(market_id) = m.get("market_id").and_then(|v| v.as_str()) else {
             continue;
         };
-        if let Some((a, b)) = split_pair_id(market_id) {
-            if (a == "exalted" && b == "divine") || (a == "divine" && b == "exalted") {
-                let vol_ex = obj_f64(m.get("volume_traded"), "exalted");
-                let vol_div = obj_f64(m.get("volume_traded"), "divine");
+        if let Some((raw_a, raw_b)) = split_pair_id_raw(market_id) {
+            let ca = canonical_ggg_asset_id(&raw_a);
+            let cb = canonical_ggg_asset_id(&raw_b);
+            if (ca == "exalted" && cb == "divine") || (ca == "divine" && cb == "exalted") {
+                let raw_ex = if ca == "exalted" { &raw_a } else { &raw_b };
+                let raw_div = if ca == "divine" { &raw_a } else { &raw_b };
+                let vol_ex = obj_f64_ci(m.get("volume_traded"), raw_ex);
+                let vol_div = obj_f64_ci(m.get("volume_traded"), raw_div);
                 if vol_ex > 0.0 && vol_div > 0.0 {
                     div_to_ex = vol_ex / vol_div;
                     break;
@@ -384,21 +2006,26 @@ pub fn parse_ggg_markets_json(body: &Value, league_filter: &str) -> Vec<MarketPa
         let Some(market_id) = m.get("market_id").and_then(|v| v.as_str()) else {
             continue;
         };
-        let Some((base_asset, quote_asset)) = split_pair_id(market_id) else {
+        let Some((raw_a, raw_b)) = split_pair_id_raw(market_id) else {
             continue;
         };
 
-        let vol_base = obj_f64(m.get("volume_traded"), &base_asset);
-        let vol_quote = obj_f64(m.get("volume_traded"), &quote_asset);
-        let vwap_rate = if vol_base > 0.0 && vol_quote > 0.0 {
-            vol_quote / vol_base
+        let (raw_base, raw_quote) = if ggg_anchor_rank(&raw_a) > ggg_anchor_rank(&raw_b) {
+            (raw_b, raw_a)
         } else {
-            0.0
+            (raw_a, raw_b)
         };
 
-        let low_rate = extract_ratio(m.get("lowest_ratio"), &base_asset, &quote_asset)
+        let vol_base = obj_f64_ci(m.get("volume_traded"), &raw_base);
+        let vol_quote = obj_f64_ci(m.get("volume_traded"), &raw_quote);
+        if vol_base <= 0.0 || vol_quote <= 0.0 {
+            continue;
+        }
+        let vwap_rate = vol_quote / vol_base;
+
+        let low_rate = extract_ratio_ci(m.get("lowest_ratio"), &raw_base, &raw_quote)
             .unwrap_or(vwap_rate);
-        let high_rate = extract_ratio(m.get("highest_ratio"), &base_asset, &quote_asset)
+        let high_rate = extract_ratio_ci(m.get("highest_ratio"), &raw_base, &raw_quote)
             .unwrap_or(vwap_rate);
 
         let (low_rate, high_rate) = if low_rate > high_rate && high_rate > 0.0 {
@@ -420,6 +2047,9 @@ pub fn parse_ggg_markets_json(body: &Value, league_filter: &str) -> Vec<MarketPa
         } else {
             0.0
         };
+
+        let base_asset = canonical_ggg_asset_id(&raw_base);
+        let quote_asset = canonical_ggg_asset_id(&raw_quote);
 
         let hourly_volume_div = if quote_asset == "divine" {
             vol_quote
@@ -450,7 +2080,24 @@ pub fn parse_ggg_markets_json(body: &Value, league_filter: &str) -> Vec<MarketPa
             persistence_hits: 0,
             persistence_window: 0,
             winrate_pct: 0.0,
+            profit_per_10k_gold: 0.0,
+            safe_cap_div: round2(hourly_volume_div * 0.10),
+            bait_wall: false,
+            drift_pct: None,
             signals: Vec::new(),
+            kind: "spread".to_string(),
+            path: Vec::new(),
+            legs: Vec::new(),
+            slope_24h_pct: 0.0,
+            vol_ratio: 1.0,
+            price_history: Vec::new(),
+            est_fill_time_min: 0.0,
+            capital_turnover_pct: 0.0,
+            risk_score: 0.0,
+            is_high_risk: false,
+            risk_flags: Vec::new(),
+            is_stagnant: false,
+            execution_plan: None,
         });
     }
 
@@ -467,6 +2114,11 @@ pub fn parse_poe2scout_json(body: &Value) -> Vec<MarketPair> {
     let Some(items) = items else {
         return Vec::new();
     };
+
+    // Real Poe2Scout SnapshotPairs format: array of { CurrencyOne, CurrencyTwo, CurrencyOneData, CurrencyTwoData, Volume }
+    if items.iter().any(|x| x.get("CurrencyOne").is_some() && x.get("CurrencyTwo").is_some()) {
+        return parse_poe2scout_snapshot_pairs(items);
+    }
 
     // Estimate divine price in exalted from the payload for volume normalization.
     let mut div_price_ex = 250.0_f64;
@@ -583,7 +2235,24 @@ pub fn parse_poe2scout_json(body: &Value) -> Vec<MarketPair> {
             persistence_hits: 0,
             persistence_window: 0,
             winrate_pct: 0.0,
+            profit_per_10k_gold: 0.0,
+            safe_cap_div: round2(hourly_volume_div * 0.10),
+            bait_wall: false,
+            drift_pct: None,
             signals: Vec::new(),
+            kind: "spread".to_string(),
+            path: Vec::new(),
+            legs: Vec::new(),
+            slope_24h_pct: 0.0,
+            vol_ratio: 1.0,
+            price_history: Vec::new(),
+            est_fill_time_min: 0.0,
+            capital_turnover_pct: 0.0,
+            risk_score: 0.0,
+            is_high_risk: false,
+            risk_flags: Vec::new(),
+            is_stagnant: false,
+            execution_plan: None,
         });
     }
 
@@ -619,8 +2288,17 @@ pub fn apply_persistence_and_signals(pair: &mut MarketPair, history: &[PairHisto
         rates[rates.len() / 2]
     };
 
+    pair.price_history = history.iter().map(|h| h.vwap_rate).filter(|r| *r > 0.0).collect();
+    if pair.price_history.len() >= 2 && pair.price_history[0] > 0.0 {
+        let first = pair.price_history[0];
+        let last = pair.vwap_rate.max(pair.price_history[pair.price_history.len() - 1]);
+        pair.slope_24h_pct = round2(((last - first) / first) * 100.0);
+    }
     let avg_vol: f64 = history.iter().map(|h| h.hourly_volume_div).sum::<f64>()
         / (history.len().max(1) as f64);
+    if avg_vol > 0.0 {
+        pair.vol_ratio = round2(pair.hourly_volume_div / avg_vol);
+    }
 
     if median_rate > 0.0 {
         if pair.vwap_rate >= median_rate * 1.12 {
@@ -643,11 +2321,11 @@ pub fn apply_persistence_and_signals(pair: &mut MarketPair, history: &[PairHisto
     }
 }
 
-fn split_pair_id(market_id: &str) -> Option<(String, String)> {
+fn split_pair_id_raw(market_id: &str) -> Option<(String, String)> {
     for sep in ['|', ':', '/'] {
         if let Some((a, b)) = market_id.split_once(sep) {
-            let a = a.trim().to_lowercase();
-            let b = b.trim().to_lowercase();
+            let a = a.trim().to_string();
+            let b = b.trim().to_string();
             if !a.is_empty() && !b.is_empty() {
                 return Some((a, b));
             }
@@ -656,20 +2334,185 @@ fn split_pair_id(market_id: &str) -> Option<(String, String)> {
     None
 }
 
-fn obj_f64(val: Option<&Value>, key: &str) -> f64 {
-    val.and_then(|v| v.get(key))
-        .and_then(|v| v.as_f64())
+fn obj_f64_ci(val: Option<&Value>, key: &str) -> f64 {
+    let Some(obj) = val.and_then(|v| v.as_object()) else {
+        return 0.0;
+    };
+    if let Some(v) = obj.get(key).and_then(|v| v.as_f64()) {
+        return v;
+    }
+    let key_low = key.to_lowercase();
+    obj.iter()
+        .find(|(k, _)| k.to_lowercase() == key_low)
+        .and_then(|(_, v)| v.as_f64())
         .unwrap_or(0.0)
 }
 
-fn extract_ratio(val: Option<&Value>, base: &str, quote: &str) -> Option<f64> {
-    let b = obj_f64(val, base);
-    let q = obj_f64(val, quote);
+fn extract_ratio_ci(val: Option<&Value>, base: &str, quote: &str) -> Option<f64> {
+    let b = obj_f64_ci(val, base);
+    let q = obj_f64_ci(val, quote);
     if b > 0.0 && q > 0.0 {
         Some(q / b)
     } else {
         None
     }
+}
+
+fn parse_poe2scout_snapshot_pairs(rows: &[Value]) -> Vec<MarketPair> {
+    let mut div_price_ex = 200.0_f64;
+    for row in rows {
+        for (cur_k, data_k) in [
+            ("CurrencyOne", "CurrencyOneData"),
+            ("CurrencyTwo", "CurrencyTwoData"),
+        ] {
+            if let (Some(c), Some(d)) = (row.get(cur_k), row.get(data_k)) {
+                let api_id = c.get("ApiId").and_then(|v| v.as_str()).unwrap_or("");
+                if api_id.eq_ignore_ascii_case("divine") {
+                    if let Some(rel) = d.get("RelativePrice").and_then(|v| v.as_f64()) {
+                        if rel > 0.0 {
+                            div_price_ex = rel;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for row in rows {
+        let (Some(c1), Some(c2), Some(d1), Some(d2)) = (
+            row.get("CurrencyOne"),
+            row.get("CurrencyTwo"),
+            row.get("CurrencyOneData"),
+            row.get("CurrencyTwoData"),
+        ) else {
+            continue;
+        };
+
+        let vol1 = d1.get("VolumeTraded").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let vol2 = d2.get("VolumeTraded").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if vol1 <= 0.0 || vol2 <= 0.0 {
+            continue;
+        }
+
+        let api1 = c1.get("ApiId").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        let api2 = c2.get("ApiId").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        if api1.is_empty() || api2.is_empty() {
+            continue;
+        }
+
+        let (b_cur, q_cur, vol_b, vol_q) = if ggg_anchor_rank(&api1) > ggg_anchor_rank(&api2) {
+            (c2, c1, vol2, vol1)
+        } else {
+            (c1, c2, vol1, vol2)
+        };
+
+        let base_asset = b_cur
+            .get("ApiId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let quote_asset = q_cur
+            .get("ApiId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let base_name = b_cur
+            .get("Text")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| humanize_asset_id(&base_asset));
+        let quote_name = q_cur
+            .get("Text")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| humanize_asset_id(&quote_asset));
+        let base_icon_url = normalize_icon_url(b_cur.get("IconUrl").and_then(|v| v.as_str()));
+        let quote_icon_url = normalize_icon_url(q_cur.get("IconUrl").and_then(|v| v.as_str()));
+
+        let vwap = vol_q / vol_b;
+        let pair_vol = row.get("Volume").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let hourly_volume_div = if quote_asset == "divine" {
+            vol_q
+        } else if base_asset == "divine" {
+            vol_b
+        } else if pair_vol > 0.0 {
+            pair_vol / div_price_ex.max(1.0)
+        } else {
+            vol_q / div_price_ex.max(1.0)
+        };
+
+        let (b_data, q_data) = if ggg_anchor_rank(&api1) > ggg_anchor_rank(&api2) {
+            (d2, d1)
+        } else {
+            (d1, d2)
+        };
+        let b_rel = b_data.get("RelativePrice").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let q_rel = q_data.get("RelativePrice").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let spread_pct = if b_rel > 0.0 && q_rel > 0.0 {
+            (((vwap * q_rel - b_rel).abs() / b_rel) * 100.0).clamp(0.0, 45.0)
+        } else {
+            0.0
+        };
+        let safe_cap_div = round2(0.10 * hourly_volume_div);
+        let one_div_ex = div_price_ex.max(1.0);
+        let profit_ex = one_div_ex * (spread_pct / 100.0);
+        let g_buy = crate::solver::estimate_poe2_gold_fee(
+            &base_asset,
+            (one_div_ex / vwap.max(1e-6)).ceil() as u64,
+        );
+        let g_sell =
+            crate::solver::estimate_poe2_gold_fee(&quote_asset, one_div_ex.ceil() as u64);
+        let profit_per_10k_gold =
+            round2((profit_ex / ((g_buy + g_sell).max(1) as f64)) * 10_000.0);
+        let (winrate_pct, _) = compute_trend_winrate(&[], spread_pct, hourly_volume_div);
+        let mut signals = Vec::new();
+        if hourly_volume_div >= 50.0 {
+            signals.push("SURGE".to_string());
+        }
+
+        out.push(MarketPair {
+            id: format!("{}:{}", base_asset, quote_asset),
+            base_asset,
+            quote_asset,
+            base_name: base_name.clone(),
+            quote_name: quote_name.clone(),
+            base_icon_url,
+            quote_icon_url,
+            vwap_rate: round4(vwap),
+            low_rate: round4(vwap),
+            high_rate: round4(vwap),
+            hourly_volume_div: round2(hourly_volume_div),
+            spread_pct: round2(spread_pct),
+            source: "SCOUT".to_string(),
+            persistence_hits: 1,
+            persistence_window: 1,
+            winrate_pct,
+            profit_per_10k_gold,
+            safe_cap_div,
+            bait_wall: false,
+            drift_pct: None,
+            signals,
+            kind: "spread".to_string(),
+            path: vec![quote_name.clone(), base_name.clone(), quote_name.clone()],
+            legs: Vec::new(),
+            slope_24h_pct: 0.0,
+            vol_ratio: 1.0,
+            price_history: Vec::new(),
+            est_fill_time_min: 0.0,
+            capital_turnover_pct: 0.0,
+            risk_score: 0.0,
+            is_high_risk: false,
+            risk_flags: Vec::new(),
+            is_stagnant: false,
+            execution_plan: None,
+        });
+    }
+    out
 }
 
 pub fn humanize_asset_id(asset_id: &str) -> String {
@@ -806,7 +2649,24 @@ mod tests {
             persistence_hits: 0,
             persistence_window: 0,
             winrate_pct: 0.0,
+            profit_per_10k_gold: 0.0,
+            safe_cap_div: 4.0,
+            bait_wall: false,
+            drift_pct: None,
             signals: Vec::new(),
+            kind: "spread".to_string(),
+            path: Vec::new(),
+            legs: Vec::new(),
+            slope_24h_pct: 0.0,
+            vol_ratio: 1.0,
+            price_history: Vec::new(),
+            est_fill_time_min: 0.0,
+            capital_turnover_pct: 0.0,
+            risk_score: 0.0,
+            is_high_risk: false,
+            risk_flags: Vec::new(),
+            is_stagnant: false,
+            execution_plan: None,
         };
 
         let history = vec![
@@ -887,7 +2747,24 @@ mod tests {
             persistence_hits: 4,
             persistence_window: 5,
             winrate_pct: 80.0,
+            profit_per_10k_gold: 0.0,
+            safe_cap_div: 12.0,
+            bait_wall: false,
+            drift_pct: None,
             signals: vec!["PERSIST".to_string()],
+            kind: "spread".to_string(),
+            path: Vec::new(),
+            legs: Vec::new(),
+            slope_24h_pct: 0.0,
+            vol_ratio: 1.0,
+            price_history: Vec::new(),
+            est_fill_time_min: 0.0,
+            capital_turnover_pct: 0.0,
+            risk_score: 0.0,
+            is_high_risk: false,
+            risk_flags: Vec::new(),
+            is_stagnant: false,
+            execution_plan: None,
         };
         let inputs = to_snapshot_inputs(&[cached], Utc::now().timestamp_millis() - 60_000);
         db.insert_market_snapshots("Standard", "GGG_1H", &inputs)
@@ -918,5 +2795,287 @@ mod tests {
         assert_eq!(scout_health.status, "OFFLINE");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_ggg_live_metadata_format() {
+        let payload = json!({
+            "next_change_id": 1797318000,
+            "markets": [
+                {
+                    "league": "Conquerors of Wraeclast",
+                    "market_id": "Metadata/Items/Currency/CurrencyAddModToRare|Metadata/Items/Currency/CurrencyModValues",
+                    "volume_traded": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 15000,
+                        "Metadata/Items/Currency/CurrencyModValues": 100
+                    },
+                    "lowest_ratio": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 145,
+                        "Metadata/Items/Currency/CurrencyModValues": 1
+                    },
+                    "highest_ratio": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 155,
+                        "Metadata/Items/Currency/CurrencyModValues": 1
+                    }
+                },
+                {
+                    "league": "Conquerors of Wraeclast",
+                    "market_id": "Metadata/Items/Currency/CurrencyDuplicate|Metadata/Items/Currency/CurrencyAddModToRare",
+                    "volume_traded": {
+                        "Metadata/Items/Currency/CurrencyDuplicate": 0,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 0
+                    }
+                }
+            ]
+        });
+
+        let pairs = parse_ggg_markets_json(&payload, "Conquerors of Wraeclast");
+        assert_eq!(pairs.len(), 1);
+        let p = &pairs[0];
+        assert_eq!(p.base_asset, "divine");
+        assert_eq!(p.quote_asset, "exalted");
+        assert!((p.vwap_rate - 150.0).abs() < 0.01);
+        assert!((p.hourly_volume_div - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_poe2scout_snapshot_pairs_format() {
+        let payload = json!([
+            {
+                "Volume": 1500.0,
+                "CurrencyOne": {
+                    "ApiId": "divine",
+                    "Text": "Divine Orb",
+                    "IconUrl": "https://web.poecdn.com//gen/image/divine.png"
+                },
+                "CurrencyTwo": {
+                    "ApiId": "exalted",
+                    "Text": "Exalted Orb",
+                    "IconUrl": "https://web.poecdn.com//gen/image/exalted.png"
+                },
+                "CurrencyOneData": { "VolumeTraded": 10.0, "RelativePrice": 150.0 },
+                "CurrencyTwoData": { "VolumeTraded": 1500.0, "RelativePrice": 1.0 }
+            }
+        ]);
+
+        let pairs = parse_poe2scout_json(&payload);
+        assert_eq!(pairs.len(), 1);
+        let p = &pairs[0];
+        assert_eq!(p.base_asset, "divine");
+        assert_eq!(p.quote_asset, "exalted");
+        assert!((p.vwap_rate - 150.0).abs() < 0.01);
+        assert_eq!(p.base_icon_url.as_deref(), Some("https://web.poecdn.com/gen/image/divine.png"));
+        assert_eq!(p.quote_icon_url.as_deref(), Some("https://web.poecdn.com/gen/image/exalted.png"));
+    }
+
+    #[test]
+    fn test_parse_poe2scout_leagues_sorting() {
+        let payload = json!([
+            { "Value": "Dawn of the Hunt", "ShortName": "hunt", "IsCurrent": false, "DivinePrice": 1828.0 },
+            { "Value": "Standard", "ShortName": "standard", "IsCurrent": false, "DivinePrice": 831.0 },
+            { "Value": "Conquerors of Wraeclast", "ShortName": "conquerors", "IsCurrent": true, "DivinePrice": 152.8 }
+        ]);
+        let leagues = parse_poe2scout_leagues_json(&payload);
+        assert_eq!(leagues.len(), 3);
+        assert_eq!(leagues[0].name, "Conquerors of Wraeclast");
+        assert!(leagues[0].is_current);
+        assert_eq!(leagues[1].name, "Standard");
+    }
+
+    #[test]
+    fn test_scout_catalog_resolves_metadata_names_and_icons() {
+        let scout_payload = json!([
+            {
+                "CurrencyOne": {
+                    "ApiId": "arcanists-etcher",
+                    "BaseItemTypeId": "Metadata/Items/Currency/CurrencyMagicQuality",
+                    "Text": "Arcanist's Etcher",
+                    "IconUrl": "https://web.poecdn.com//gen/image/etcher.png"
+                },
+                "CurrencyTwo": {
+                    "ApiId": "armourers-scrap",
+                    "BaseItemTypeId": "Metadata/Items/Currency/CurrencyArmourQuality",
+                    "Text": "Armourer's Scrap",
+                    "IconUrl": "https://web.poecdn.com//gen/image/scrap.png"
+                },
+                "CurrencyOneData": { "VolumeTraded": 100.0, "RelativePrice": 2.5 },
+                "CurrencyTwoData": { "VolumeTraded": 500.0, "RelativePrice": 0.5 }
+            }
+        ]);
+        let cat = ScoutCatalog::from_snapshot_pairs(&scout_payload);
+
+        let ggg_payload = json!({
+            "markets": [
+                {
+                    "league": "Conquerors of Wraeclast",
+                    "market_id": "Metadata/Items/Currency/CurrencyMagicQuality|Metadata/Items/Currency/CurrencyArmourQuality",
+                    "volume_traded": {
+                        "Metadata/Items/Currency/CurrencyMagicQuality": 1000,
+                        "Metadata/Items/Currency/CurrencyArmourQuality": 5000
+                    },
+                    "lowest_ratio": {
+                        "Metadata/Items/Currency/CurrencyMagicQuality": 1,
+                        "Metadata/Items/Currency/CurrencyArmourQuality": 4
+                    },
+                    "highest_ratio": {
+                        "Metadata/Items/Currency/CurrencyMagicQuality": 1,
+                        "Metadata/Items/Currency/CurrencyArmourQuality": 6
+                    },
+                    "lowest_stock": {
+                        "Metadata/Items/Currency/CurrencyMagicQuality": 50,
+                        "Metadata/Items/Currency/CurrencyArmourQuality": 200
+                    },
+                    "highest_stock": {
+                        "Metadata/Items/Currency/CurrencyMagicQuality": 100,
+                        "Metadata/Items/Currency/CurrencyArmourQuality": 400
+                    }
+                }
+            ]
+        });
+
+        let snap = parse_ggg_snapshot(&ggg_payload, "Conquerors of Wraeclast", 1000, Some(&cat));
+        assert_eq!(snap.pairs.len(), 1);
+        let p = &snap.pairs[0];
+        assert_eq!(p.base_name, "Arcanist's Etcher");
+        assert_eq!(p.quote_name, "Armourer's Scrap");
+        assert_eq!(p.base_icon_url.as_deref(), Some("https://web.poecdn.com/gen/image/etcher.png"));
+        assert_eq!(p.quote_icon_url.as_deref(), Some("https://web.poecdn.com/gen/image/scrap.png"));
+    }
+
+    #[test]
+    fn test_scanner_rejects_one_sided_and_computes_metrics() {
+        let scout_payload = json!([]);
+        let cat = ScoutCatalog::from_snapshot_pairs(&scout_payload);
+        let ggg_payload = json!({
+            "markets": [
+                {
+                    "league": "Standard",
+                    "market_id": "Metadata/Items/Currency/CurrencyModValues|Metadata/Items/Currency/CurrencyAddModToRare",
+                    "volume_traded": {
+                        "Metadata/Items/Currency/CurrencyModValues": 100,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 15000
+                    },
+                    "lowest_ratio": {
+                        "Metadata/Items/Currency/CurrencyModValues": 1,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 145
+                    },
+                    "highest_ratio": {
+                        "Metadata/Items/Currency/CurrencyModValues": 1,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 160
+                    },
+                    "lowest_stock": {
+                        "Metadata/Items/Currency/CurrencyModValues": 10,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 1500
+                    },
+                    "highest_stock": {
+                        "Metadata/Items/Currency/CurrencyModValues": 20,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 3000
+                    }
+                },
+                {
+                    "league": "Standard",
+                    "market_id": "Metadata/Items/Currency/CurrencyDuplicate|Metadata/Items/Currency/CurrencyAddModToRare",
+                    "volume_traded": {
+                        "Metadata/Items/Currency/CurrencyDuplicate": 100,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 15000
+                    },
+                    "lowest_ratio": {
+                        "Metadata/Items/Currency/CurrencyDuplicate": 1,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 100
+                    },
+                    "highest_ratio": {
+                        "Metadata/Items/Currency/CurrencyDuplicate": 1,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 200
+                    },
+                    "lowest_stock": {
+                        "Metadata/Items/Currency/CurrencyDuplicate": 0,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 1500
+                    },
+                    "highest_stock": {
+                        "Metadata/Items/Currency/CurrencyDuplicate": 10,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 3000
+                    }
+                }
+            ]
+        });
+
+        let s1 = parse_ggg_snapshot(&ggg_payload, "Standard", 1000, Some(&cat));
+        let s2 = parse_ggg_snapshot(&ggg_payload, "Standard", 2000, Some(&cat));
+        let s3 = parse_ggg_snapshot(&ggg_payload, "Standard", 3000, Some(&cat));
+        let analyzed = analyze_ggg_snapshots(&[s1, s2, s3], Some(&cat));
+
+        assert_eq!(analyzed.len(), 1);
+        let p = &analyzed[0];
+        assert_eq!(p.base_name, "Divine Orb");
+        assert_eq!(p.quote_name, "Exalted Orb");
+        assert_eq!(p.persistence_hits, 3);
+        assert_eq!(p.persistence_window, 3);
+        assert!(p.safe_cap_div > 0.0);
+        assert!(p.profit_per_10k_gold > 0.0);
+        assert!(p.signals.contains(&"PERSIST".to_string()));
+    }
+
+    #[test]
+    fn test_finalize_refresh_bundle_populates_both_ggg_and_scout() {
+        let scout_payload = json!([
+            {
+                "Volume": 3000.0,
+                "CurrencyOne": {
+                    "ApiId": "divine",
+                    "BaseItemTypeId": "Metadata/Items/Currency/CurrencyModValues",
+                    "Text": "Divine Orb",
+                    "IconUrl": "https://web.poecdn.com//gen/image/divine.png"
+                },
+                "CurrencyTwo": {
+                    "ApiId": "exalted",
+                    "BaseItemTypeId": "Metadata/Items/Currency/CurrencyAddModToRare",
+                    "Text": "Exalted Orb",
+                    "IconUrl": "https://web.poecdn.com//gen/image/exalted.png"
+                },
+                "CurrencyOneData": { "VolumeTraded": 20.0, "RelativePrice": 150.0 },
+                "CurrencyTwoData": { "VolumeTraded": 3000.0, "RelativePrice": 1.0 }
+            }
+        ]);
+        let ggg_payload = json!({
+            "markets": [
+                {
+                    "league": "Standard",
+                    "market_id": "Metadata/Items/Currency/CurrencyModValues|Metadata/Items/Currency/CurrencyAddModToRare",
+                    "volume_traded": {
+                        "Metadata/Items/Currency/CurrencyModValues": 100,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 15000
+                    },
+                    "lowest_ratio": {
+                        "Metadata/Items/Currency/CurrencyModValues": 1,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 145
+                    },
+                    "highest_ratio": {
+                        "Metadata/Items/Currency/CurrencyModValues": 1,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 160
+                    },
+                    "lowest_stock": {
+                        "Metadata/Items/Currency/CurrencyModValues": 10,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 1500
+                    },
+                    "highest_stock": {
+                        "Metadata/Items/Currency/CurrencyModValues": 20,
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 3000
+                    }
+                }
+            ]
+        });
+
+        let fetcher = MarketFetcher::new();
+        let bundle = RawMarketFetchBundle {
+            scout_raw: Ok(scout_payload),
+            ggg_digests: vec![(1000, Ok(Arc::new(ggg_payload)))],
+        };
+        let res = fetcher.finalize_refresh_bundle("Standard", bundle, None);
+        assert!(res.pairs.iter().any(|p| p.source == "GGG_1H"));
+        assert!(res.pairs.iter().any(|p| p.source == "SCOUT"));
+        let scout = res.pairs.iter().find(|p| p.source == "SCOUT").unwrap();
+        assert!(scout.safe_cap_div > 0.0);
+        assert!(scout.winrate_pct > 0.0);
+        assert!(scout.base_icon_url.is_some());
     }
 }

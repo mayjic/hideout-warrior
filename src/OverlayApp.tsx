@@ -162,21 +162,53 @@ export function OverlayApp() {
   const handleConfirmSnip = useCallback(
     async (rect: ScreenRect) => {
       if (!calibration.target || rect.w < 12 || rect.h < 12) return;
+      const sx = calibration.screenWidth
+        ? calibration.screenWidth / Math.max(1, window.innerWidth)
+        : 1;
+      const sy = calibration.screenHeight
+        ? calibration.screenHeight / Math.max(1, window.innerHeight)
+        : 1;
+      const scaledRect: ScreenRect = {
+        x: Math.round(rect.x * sx),
+        y: Math.round(rect.y * sy),
+        w: Math.round(rect.w * sx),
+        h: Math.round(rect.h * sy),
+      };
       try {
-        await api.completeCalibration(calibration.target, rect);
+        await api.completeCalibration(calibration.target, scaledRect);
       } finally {
-        setCalibration({ active: false, target: null, backgroundDataUrl: null });
+        setCalibration({ active: false, phase: 'idle', remainingSec: 0, target: null, backgroundDataUrl: null });
         setDrag(null);
         setSelectedRect(null);
       }
     },
-    [calibration.target]
+    [calibration.target, calibration.screenWidth, calibration.screenHeight]
   );
 
   const handleDismissHud = useCallback(() => {
     setDismissed(true);
     void api.dismissOverlay();
   }, []);
+
+  // =========================================================================
+  // MODE 0: Pre-Capture Countdown Pill (Click-through enabled)
+  // =========================================================================
+  if (calibration.active && calibration.phase === 'countdown') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center pt-10">
+        <div className="flex items-center gap-3 rounded-full border border-[#d4af37]/55 bg-[#09090b]/95 px-5 py-2.5 text-[13px] text-[#fafafa] shadow-2xl">
+          <Crosshair className="h-4 w-4 animate-pulse text-[#d4af37]" />
+          <span>
+            Capturing <strong className="text-[#e5c354]">{calibration.target}</strong> in{' '}
+            <strong className="mono text-[15px] text-[#34d399]">
+              {calibration.remainingSec ?? 0}s
+            </strong>{' '}
+            &mdash; switch to PoE 2 &amp; hold Alt over Market Ratio
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   // =========================================================================
   // MODE 1: Frozen-Screen Drag-to-Snip Calibration Overlay
@@ -337,12 +369,14 @@ export function OverlayApp() {
               <CurrencyIcon
                 assetId={book.haveAsset}
                 displayName={book.haveName}
+                iconUrl={book.haveIconUrl}
                 size="sm"
               />
               <ArrowRight className="h-3 w-3 shrink-0 text-[#d4af37]" />
               <CurrencyIcon
                 assetId={book.wantAsset}
                 displayName={book.wantName}
+                iconUrl={book.wantIconUrl}
                 size="sm"
               />
               <div className="min-w-0">
@@ -416,6 +450,18 @@ export function OverlayApp() {
                   {formatSigned(best.profitPer10kGold, ' ex/10k', 1)}
                 </span>
               </div>
+            </div>
+          )}
+
+          {overlay.tradePlan && (
+            <div className="mt-2 rounded-[8px] border border-[#27272a] bg-[#141417] px-2.5 py-2 text-[10.5px]">
+              <div className="flex items-center justify-between">
+                <Badge variant={overlay.tradePlan.verdict === 'FLIP' ? 'emerald' : 'amber'}>
+                  {overlay.tradePlan.verdict}
+                </Badge>
+                <span className="text-[#a1a1aa]">{overlay.tradePlan.verdictReason}</span>
+              </div>
+              <div className="mono mt-1 truncate text-[#fafafa]">{overlay.tradePlan.step1Text}</div>
             </div>
           )}
 

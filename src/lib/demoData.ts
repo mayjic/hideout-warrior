@@ -308,7 +308,7 @@ export const DEMO_SLOTS: ObservedSlot[] = [
 
 export const DEMO_SNAPSHOT: AppSnapshot = {
   config: {
-    league: 'Dawn of the Hunt',
+    league: 'Conquerors of Wraeclast',
     serverMode: 'standalone',
     hubUrl: 'http://100.64.0.12:8765',
     hubPort: 8765,
@@ -327,10 +327,10 @@ export const DEMO_SNAPSHOT: AppSnapshot = {
     discordQuietEndHour: 8,
     discordQuietEnabled: true,
     aiProtocol: 'openai',
-    aiBaseUrl: 'https://api.openlux.ai/v1',
-    aiModel: 'openai/gpt-4.1-mini',
+    aiBaseUrl: '',
+    aiModel: '',
     aiToolMode: 'auto',
-    mcpEnabled: true,
+    mcpEnabled: false,
     exchangeBox: null,
     altBox: null,
     wantBox: null,

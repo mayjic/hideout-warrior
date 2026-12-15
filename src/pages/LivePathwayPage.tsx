@@ -1,14 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Bot,
   CheckCircle2,
   Copy,
   Download,
   Pin,
   RefreshCw,
-  Send,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -19,12 +17,13 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  Input,
+  Select,
   Switch,
   Tabs,
 } from '@/components/ui';
+import { AiAdvisorChat } from '@/components/AiAdvisorChat';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
-import { api, isTauri } from '@/lib/api';
+import { api } from '@/lib/api';
 import {
   copyToClipboard,
   formatAge,
@@ -33,49 +32,38 @@ import {
   formatNumber,
   formatPct,
   formatSigned,
-  formatTimeShort,
 } from '@/lib/format';
 import type {
-  AdvisorMessage,
   AppConfig,
+  CurrencyCatalogItem,
   FlipPathway,
+  FlipStrategy,
   LiveOrderBook,
   MarketPair,
   TierPayload,
+  TradePlan,
+  WalletSummary,
 } from '@/types';
 
 export interface LivePathwayPageProps {
   pinnedBook: LiveOrderBook | null;
   pathways: FlipPathway[];
+  tradePlan?: TradePlan | null;
   scanHistory: LiveOrderBook[];
   opportunities: MarketPair[];
+  wallet: WalletSummary;
+  currencyCatalog: CurrencyCatalogItem[];
   config: AppConfig;
+  mcpChatReady: boolean;
   onRescan: () => Promise<void>;
   onPinBook: (bookId: string) => Promise<void>;
+  onChangeStrategy: (strategy: FlipStrategy) => Promise<void>;
+  onWalletUpdated: (wallet: WalletSummary) => void;
   onToggleHudSticky: (sticky: boolean) => Promise<void>;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }
 
 type LiveTab = 'execution' | 'orderbook' | 'history' | 'advisor';
-
-const QUICK_PROMPTS = [
-  'Best flip for my current wallet?',
-  'Check my 10 slots for undercuts',
-  'Analyze bait-wall risk on pinned pair',
-  'Highest Profit/10k Gold play right now?',
-];
-
-function formatProviderHost(baseUrl: string, protocol: string): string {
-  try {
-    const u = new URL(baseUrl);
-    if (u.hostname.includes('openlux')) return 'OpenLux';
-    if (u.hostname.includes('openrouter')) return 'OpenRouter';
-    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') return 'Ollama / Local';
-    return u.hostname;
-  } catch {
-    return protocol.toUpperCase();
-  }
-}
 
 function tierRate(t: TierPayload): number {
   if (t.left <= 0) return 0;
@@ -85,43 +73,36 @@ function tierRate(t: TierPayload): number {
 export function LivePathwayPage({
   pinnedBook,
   pathways,
+  tradePlan,
   scanHistory,
   opportunities,
+  wallet,
+  currencyCatalog,
   config,
+  mcpChatReady,
   onRescan,
   onPinBook,
+  onChangeStrategy,
+  onWalletUpdated,
   onToggleHudSticky,
   onNotify,
 }: LivePathwayPageProps) {
   const [activeTab, setActiveTab] = useState<LiveTab>('execution');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [rescanning, setRescanning] = useState(false);
+  const [loggingTrade, setLoggingTrade] = useState(false);
   const [flagBaitInBook, setFlagBaitInBook] = useState(true);
 
-  // AI Advisor state
-  const [messages, setMessages] = useState<AdvisorMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content:
-        'Ready to analyze your live Alt-scanned order books, 10 active Currency Exchange slots, and multi-asset wallet. Ask a question or pick a quick prompt below.',
-      timestampMs: Date.now(),
-      modeUsed: config.aiToolMode,
-      modelUsed: config.aiModel || 'auto',
-    },
-  ]);
-  const [chatInput, setChatInput] = useState('');
-  const [chatLoading, setChatLoading] = useState(false);
-  const chatBottomRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!mcpChatReady && activeTab === 'advisor') {
+      setActiveTab('execution');
+    }
+  }, [mcpChatReady, activeTab]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
-
-  useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, chatLoading]);
 
   const takerPath = useMemo(
     () => pathways.find((p) => p.mode.toUpperCase() === 'TAKER') ?? pathways[0] ?? null,
@@ -209,69 +190,47 @@ export function LivePathwayPage({
     onNotify('Exported scan history CSV.', 'emerald');
   }
 
-  async function handleSendPrompt(promptText?: string) {
-    const text = (promptText ?? chatInput).trim();
-    if (!text || chatLoading) return;
-
-    const browserBlocked = !isTauri() && !config.allowBrowserAiChat;
-    if (browserBlocked) {
-      onNotify(
-        'Browser AI Chat is disabled in Settings -> AI & MCP (opt-in required for remote browsers).',
-        'rose'
-      );
-      return;
+  const catalogByKey = useMemo(() => {
+    const map = new Map<string, CurrencyCatalogItem>();
+    for (const item of currencyCatalog) {
+      map.set(item.assetId.toLowerCase(), item);
+      map.set(item.displayName.toLowerCase(), item);
     }
-
-    const userMsg: AdvisorMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      content: text,
-      timestampMs: Date.now(),
-    };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    setChatInput('');
-    setChatLoading(true);
-
-    try {
-      const resp = await api.sendAdvisorChat(
-        text,
-        nextHistory.slice(-10).map((m) => ({ role: m.role, content: m.content }))
-      );
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          content: resp.reply,
-          timestampMs: Date.now(),
-          modeUsed: resp.modeUsed,
-          modelUsed: resp.modelUsed,
-        },
-      ]);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI Advisor request failed';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          content: `Could not reach AI provider (${msg}). Verify your provider Base URL, API key, and Model ID in Settings -> AI & MCP.`,
-          timestampMs: Date.now(),
-          modeUsed: 'error',
-        },
-      ]);
-    } finally {
-      setChatLoading(false);
-    }
-  }
+    return map;
+  }, [currencyCatalog]);
 
   const haveLabel = pinnedBook
-    ? formatAssetName(pinnedBook.haveAsset, pinnedBook.haveName)
+    ? formatAssetName(
+        pinnedBook.haveAsset,
+        pinnedBook.haveName ?? catalogByKey.get(pinnedBook.haveAsset.toLowerCase())?.displayName
+      )
     : 'No Pair Pinned';
   const wantLabel = pinnedBook
-    ? formatAssetName(pinnedBook.wantAsset, pinnedBook.wantName)
+    ? formatAssetName(
+        pinnedBook.wantAsset,
+        pinnedBook.wantName ?? catalogByKey.get(pinnedBook.wantAsset.toLowerCase())?.displayName
+      )
     : 'Hold Alt over Market Ratio';
+
+  const haveIconUrl =
+    pinnedBook?.haveIconUrl ??
+    catalogByKey.get(pinnedBook?.haveAsset.toLowerCase() ?? '')?.iconUrl ??
+    matchingOpp?.quoteIconUrl ??
+    null;
+  const wantIconUrl =
+    pinnedBook?.wantIconUrl ??
+    catalogByKey.get(pinnedBook?.wantAsset.toLowerCase() ?? '')?.iconUrl ??
+    matchingOpp?.baseIconUrl ??
+    null;
+
+  const heldHaveQty = useMemo(() => {
+    if (!pinnedBook) return 0;
+    const key = pinnedBook.haveAsset.toLowerCase();
+    const match = wallet.balances.find(
+      (b) => b.assetId.toLowerCase() === key || b.displayName.toLowerCase() === haveLabel.toLowerCase()
+    );
+    return match?.freeQty ?? 0;
+  }, [haveLabel, pinnedBook, wallet.balances]);
 
   const maxAvailStock = Math.max(
     1,
@@ -292,9 +251,9 @@ export function LivePathwayPage({
           <div className="flex items-center gap-1.5">
             {pinnedBook ? (
               <>
-                <CurrencyIcon assetId={pinnedBook.haveAsset} displayName={haveLabel} />
+                <CurrencyIcon assetId={pinnedBook.haveAsset} displayName={haveLabel} iconUrl={haveIconUrl} />
                 <ArrowRight className="h-3.5 w-3.5 text-[#d4af37]" />
-                <CurrencyIcon assetId={pinnedBook.wantAsset} displayName={wantLabel} />
+                <CurrencyIcon assetId={pinnedBook.wantAsset} displayName={wantLabel} iconUrl={wantIconUrl} />
               </>
             ) : (
               <div className="grid h-7 w-7 place-items-center rounded-[8px] border border-[#27272a] bg-[#141417] text-[#71717a]">
@@ -329,11 +288,31 @@ export function LivePathwayPage({
                   </span>
                 </>
               )}
+              {pinnedBook && (
+                <>
+                  <span>&middot;</span>
+                  <span className="mono text-[#e5c354]">
+                    Wallet: {formatNumber(heldHaveQty, 1)} {haveLabel}
+                    {heldHaveQty <= 0 ? ' (100 preview)' : ''}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3.5">
+          <Select
+            value={config.flipStrategy ?? 'fast_undercut'}
+            onChange={(e) => void onChangeStrategy(e.target.value as FlipStrategy)}
+            aria-label="Flip Strategy"
+          >
+            <option value="fast_undercut">Fast Undercut</option>
+            <option value="match_top">Match Top Book</option>
+            <option value="patient_wall">Patient Wall-Beat</option>
+            <option value="instant_sweep">Instant Sweep</option>
+          </Select>
+
           <div className="flex items-center gap-2">
             <Switch
               checked={hudSticky}
@@ -366,17 +345,87 @@ export function LivePathwayPage({
           { id: 'execution', label: 'Pathway & Execution' },
           { id: 'orderbook', label: 'Order Book Tiers', count: totalTiers },
           { id: 'history', label: 'Scan History', count: scanHistory.length },
-          {
-            id: 'advisor',
-            label: 'AI Advisor',
-            icon: <Sparkles className="h-3.5 w-3.5" />,
-          },
+          ...(mcpChatReady
+            ? [
+                {
+                  id: 'advisor' as const,
+                  label: 'AI Advisor',
+                  icon: <Sparkles className="h-3.5 w-3.5" />,
+                },
+              ]
+            : []),
         ]}
       />
 
       {/* Tab 1.1: Pathway & Execution */}
       {activeTab === 'execution' && (
         <div className="flex flex-col gap-4">
+          {tradePlan && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#d4af37]/35 bg-[#111113] px-4 py-3">
+              <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={
+                      tradePlan.verdict === 'FLIP'
+                        ? 'emerald'
+                        : tradePlan.verdict === 'TIGHT'
+                          ? 'gold'
+                          : tradePlan.verdict === 'NO_BUDGET'
+                            ? 'amber'
+                            : 'rose'
+                    }
+                  >
+                    {tradePlan.verdict}
+                  </Badge>
+                  <span className="text-[13px] font-semibold text-[#fafafa]">
+                    {tradePlan.verdictReason}
+                  </span>
+                  {tradePlan.skippedThinSell && (
+                    <Badge variant="amber">Thin Wall Skipped</Badge>
+                  )}
+                </div>
+                {tradePlan.step0Text && (
+                  <div className="mono text-[11.5px] text-[#fbbf24]">{tradePlan.step0Text}</div>
+                )}
+                <div className="mono text-[11.5px] text-[#a1a1aa]">
+                  1) {tradePlan.step1Text} &nbsp;|&nbsp; 2) {tradePlan.step2Text}
+                </div>
+              </div>
+              {pinnedBook && (makerPath || takerPath) && (
+                <Button
+                  size="sm"
+                  variant="gold"
+                  disabled={loggingTrade}
+                  onClick={async () => {
+                    const activeP = recommendedMode === 'MAKER' ? makerPath ?? takerPath : takerPath ?? makerPath;
+                    const leg = activeP?.legs[0];
+                    if (!leg) return;
+                    setLoggingTrade(true);
+                    try {
+                      const updated = await api.logManualTrade({
+                        spentAsset: leg.fromAsset,
+                        spentName: haveLabel,
+                        spentQty: leg.haveQty,
+                        receivedAsset: leg.toAsset,
+                        receivedName: wantLabel,
+                        receivedQty: leg.wantQty,
+                        note: `Live Pathway (${tradePlan.strategyLabel})`,
+                      });
+                      onWalletUpdated(updated);
+                      onNotify(`Logged ${leg.haveQty} ${haveLabel} → ${leg.wantQty} ${wantLabel} to Ledger.`, 'emerald');
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : 'Failed to log trade', 'rose');
+                    } finally {
+                      setLoggingTrade(false);
+                    }
+                  }}
+                >
+                  {loggingTrade ? 'Logging...' : 'Log Trade to Ledger'}
+                </Button>
+              )}
+            </div>
+          )}
+
           {/* Risk / Bait-Wall Strip */}
           <div
             className={
@@ -411,8 +460,14 @@ export function LivePathwayPage({
               const leg = path?.legs[0];
               const wantQty = leg?.wantQty ?? Math.round(path?.outputQty ?? 0);
               const haveQty = leg?.haveQty ?? Math.round(path?.inputQty ?? 0);
-              const wantUnit = formatAssetName(leg?.toAsset ?? pinnedBook?.wantAsset ?? '');
-              const haveUnit = formatAssetName(leg?.fromAsset ?? pinnedBook?.haveAsset ?? '');
+              const wantUnit =
+                leg?.toAsset && pinnedBook && leg.toAsset === pinnedBook.wantAsset
+                  ? wantLabel
+                  : formatAssetName(leg?.toAsset ?? pinnedBook?.wantAsset ?? '', catalogByKey.get(leg?.toAsset?.toLowerCase() ?? '')?.displayName);
+              const haveUnit =
+                leg?.fromAsset && pinnedBook && leg.fromAsset === pinnedBook.haveAsset
+                  ? haveLabel
+                  : formatAssetName(leg?.fromAsset ?? pinnedBook?.haveAsset ?? '', catalogByKey.get(leg?.fromAsset?.toLowerCase() ?? '')?.displayName);
 
               return (
                 <Card key={kind} variant={isRec ? 'gold' : 'elevated'}>
@@ -789,7 +844,12 @@ export function LivePathwayPage({
                       </td>
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-2">
-                          <CurrencyIcon assetId={item.haveAsset} displayName={hName} size="sm" />
+                          <CurrencyIcon
+                            assetId={item.haveAsset}
+                            displayName={hName}
+                            iconUrl={item.haveIconUrl ?? catalogByKey.get(item.haveAsset.toLowerCase())?.iconUrl}
+                            size="sm"
+                          />
                           <span className="font-medium text-[#fafafa]">
                             {hName} &rarr; {wName}
                           </span>
@@ -833,109 +893,9 @@ export function LivePathwayPage({
         </Card>
       )}
 
-      {/* Tab 1.4: AI Advisor */}
-      {activeTab === 'advisor' && (
-        <Card className="flex flex-col">
-          <CardHeader className="flex-wrap">
-            <div>
-              <CardTitle>
-                <Bot className="h-4 w-4 text-[#d4af37]" />
-                <span>Hideout Warrior AI Advisor</span>
-              </CardTitle>
-              <CardDescription>
-                Grounded in your live Alt-scanned order books, 10 exchange slots, and multi-asset wallet.
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="gold">
-                {formatProviderHost(config.aiBaseUrl, config.aiProtocol)} &middot;{' '}
-                {config.aiModel || 'Not Selected'}
-              </Badge>
-              <Badge variant={config.aiToolMode === 'auto' ? 'indigo' : 'emerald'}>
-                {config.aiToolMode === 'auto' ? 'Tool Calling (Auto)' : 'Snapshot Context'}
-              </Badge>
-            </div>
-          </CardHeader>
-
-          <CardContent className="flex flex-col gap-3.5">
-            {!isTauri() && !config.allowBrowserAiChat && (
-              <div className="rounded-[9px] border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3.5 py-2.5 text-[12px] text-[#fbbf24]">
-                Browser WebUI AI Chat is locked by default. Enable{' '}
-                <strong>Allow Browser AI Chat</strong> in <strong>Settings &rarr; AI &amp; MCP</strong>{' '}
-                to chat remotely over Tailscale.
-              </div>
-            )}
-
-            {/* Quick Prompt Chips */}
-            <div className="flex flex-wrap gap-2">
-              {QUICK_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={chatLoading}
-                  onClick={() => void handleSendPrompt(prompt)}
-                  className="rounded-full border border-[#27272a] bg-[#141417] px-3 py-1 text-[11.5px] text-[#a1a1aa] transition-colors hover:border-[#d4af37]/40 hover:text-[#f6e08b] cursor-pointer disabled:opacity-45"
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
-
-            {/* Chat Feed */}
-            <div className="flex h-[340px] flex-col gap-3 overflow-y-auto rounded-[10px] border border-[#27272a] bg-[#0c0c0e] p-4">
-              {messages.map((msg) => {
-                const isUser = msg.role === 'user';
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col gap-1 ${isUser ? 'items-end' : 'items-start'}`}
-                  >
-                    <div
-                      className={`max-w-[85%] rounded-[10px] border px-3.5 py-2.5 text-[12.5px] leading-relaxed whitespace-pre-wrap ${
-                        isUser
-                          ? 'border-[#d4af37]/35 bg-[#d4af37]/12 text-[#fafafa]'
-                          : 'border-[#27272a] bg-[#141417] text-[#e4e4e7]'
-                      }`}
-                    >
-                      {msg.content}
-                    </div>
-                    <div className="mono flex items-center gap-2 px-1 text-[10px] text-[#71717a]">
-                      <span>{formatTimeShort(msg.timestampMs)}</span>
-                      {!isUser && msg.modeUsed && <span>&middot; {msg.modeUsed}</span>}
-                    </div>
-                  </div>
-                );
-              })}
-              {chatLoading && (
-                <div className="flex items-center gap-2 text-[12px] text-[#a1a1aa]">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#d4af37]" />
-                  <span>Querying live market snapshot &amp; wallet context...</span>
-                </div>
-              )}
-              <div ref={chatBottomRef} />
-            </div>
-
-            {/* Input Bar */}
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSendPrompt();
-              }}
-            >
-              <Input
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ask about your pinned pair, 10 slots, gold efficiency, or multi-hop flips..."
-                disabled={chatLoading}
-              />
-              <Button variant="gold" type="submit" disabled={chatLoading || !chatInput.trim()}>
-                <Send className="h-3.5 w-3.5" />
-                Send
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+      {/* Tab 1.4: AI Advisor (only when MCP + compat provider configured) */}
+      {activeTab === 'advisor' && mcpChatReady && (
+        <AiAdvisorChat config={config} onNotify={onNotify} />
       )}
     </div>
   );

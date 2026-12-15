@@ -9,6 +9,14 @@ pub struct LiveOrderBook {
     pub timestamp_ms: i64,
     pub want_asset: String,
     pub have_asset: String,
+    #[serde(default)]
+    pub want_name: Option<String>,
+    #[serde(default)]
+    pub have_name: Option<String>,
+    #[serde(default)]
+    pub want_icon_url: Option<String>,
+    #[serde(default)]
+    pub have_icon_url: Option<String>,
     /// Market ratio in `have_per_want` units (e.g. `108.80` for `1 Divine : 108.80 Exalt`).
     pub market_ratio: f64,
     pub available: Vec<TierPayload>,
@@ -159,6 +167,655 @@ fn size_whole_order_for_budget(have_per_want: f64, max_have: u64, cap_want: Opti
         .max(1.0)
         .min(max_have as f64) as u64;
     (capped_want, have_needed)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegerSpreadSolution {
+    pub executable: bool,
+    pub units: u64,
+    pub buy_quote: u64,
+    pub sell_quote: u64,
+    pub min_units: u64,
+    pub min_buy_quote: u64,
+    pub min_sell_quote: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionStep {
+    pub step: u32,
+    pub kind: String,
+    pub have_name: String,
+    pub want_name: String,
+    pub have_qty: u64,
+    pub want_qty: u64,
+    pub rate: f64,
+    pub source: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionPlan {
+    pub steps: Vec<ExecutionStep>,
+    pub executable: bool,
+    pub warning: Option<String>,
+    pub start_currency: String,
+    pub start_budget_int: u64,
+    pub deployed_quote_int: u64,
+    pub gross_return_quote_int: u64,
+    pub net_profit_quote_int: i64,
+    pub net_roi_pct: f64,
+    pub whole_units: u64,
+    pub budget_utilization_pct: f64,
+    pub leftover_quote_int: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteLegInput {
+    pub have_asset: String,
+    pub want_asset: String,
+    pub have_name: String,
+    pub want_name: String,
+    pub effective_ratio: f64,
+    pub source: String,
+    #[serde(default = "default_fillable_pct")]
+    pub fillable_pct: f64,
+}
+
+fn default_fillable_pct() -> f64 {
+    100.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TradePlan {
+    pub strategy: String,
+    pub strategy_label: String,
+    pub item_name: String,
+    pub quote_name: String,
+    pub reversed_orientation: bool,
+    pub buy_section: String,
+    pub sell_section: String,
+    pub recommended_buy_price: f64,
+    pub recommended_sell_price: f64,
+    pub spread_quote: f64,
+    pub roi_pct: f64,
+    pub whole_units: u64,
+    pub deployed_quote: f64,
+    pub reserve_quote: f64,
+    pub gross_return_quote: f64,
+    pub budget_profit_quote: f64,
+    pub budget_profit_exalt: f64,
+    pub budget_profit_divine: f64,
+    pub step0_text: Option<String>,
+    pub step1_text: String,
+    pub step2_text: String,
+    pub verdict: String,
+    pub verdict_reason: String,
+    pub skipped_thin_sell: bool,
+    pub min_buy_quote: u64,
+    pub min_units: u64,
+    pub min_sell_quote: u64,
+}
+
+fn canonical_anchor(name: &str) -> Option<&'static str> {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    if low.contains("divine") || low == "div" || low == "d" {
+        Some("divine")
+    } else if low.contains("chaos") || low == "c" {
+        Some("chaos")
+    } else if low.contains("exalt") || low == "ex" {
+        Some("exalt")
+    } else {
+        None
+    }
+}
+
+fn anchor_display(anchor: &str) -> &'static str {
+    match anchor {
+        "divine" => "Divine Orb",
+        "chaos" => "Chaos Orb",
+        _ => "Exalted Orb",
+    }
+}
+
+fn anchor_exalt_value(anchor: &str, div_rate: f64, chaos_rate: f64) -> f64 {
+    match anchor {
+        "divine" => if div_rate > 0.0 { div_rate } else { 150.0 },
+        "chaos" => if chaos_rate > 0.0 { chaos_rate } else { 4.0 },
+        _ => 1.0,
+    }
+}
+
+/// Find the best whole-integer item bundle within `max_quote_int` where `sell > buy`.
+pub fn solve_integer_spread(
+    buy_price_per_item: f64,
+    sell_price_per_item: f64,
+    max_quote_int: u64,
+) -> IntegerSpreadSolution {
+    if buy_price_per_item <= 0.0
+        || sell_price_per_item <= 0.0
+        || !buy_price_per_item.is_finite()
+        || !sell_price_per_item.is_finite()
+    {
+        return IntegerSpreadSolution {
+            executable: false,
+            units: 0,
+            buy_quote: 1,
+            sell_quote: 1,
+            min_units: 1,
+            min_buy_quote: 1,
+            min_sell_quote: 1,
+        };
+    }
+
+    let mut min_units = 1u64;
+    let mut min_buy_quote = ((buy_price_per_item - 1e-9).ceil()).max(1.0) as u64;
+    let mut min_sell_quote = ((sell_price_per_item + 1e-9).floor()).max(1.0) as u64;
+
+    if sell_price_per_item > buy_price_per_item {
+        for u in 1..=50u64 {
+            let bq = (((u as f64) * buy_price_per_item - 1e-9).ceil()).max(1.0) as u64;
+            let sq = (((u as f64) * sell_price_per_item + 1e-9).floor()).max(1.0) as u64;
+            if sq > bq {
+                min_units = u;
+                min_buy_quote = bq;
+                min_sell_quote = sq;
+                break;
+            }
+        }
+    }
+
+    if max_quote_int >= min_buy_quote && sell_price_per_item > buy_price_per_item {
+        let max_u = (((max_quote_int as f64) / buy_price_per_item + 1e-9).floor()).max(1.0) as u64;
+        let lo_u = max_u.saturating_sub(200).max(1);
+        for u in (lo_u..=max_u).rev() {
+            let bq = (((u as f64) * buy_price_per_item - 1e-9).ceil()).max(1.0) as u64;
+            if bq > max_quote_int {
+                continue;
+            }
+            let sq = (((u as f64) * sell_price_per_item + 1e-9).floor()).max(1.0) as u64;
+            if sq > bq {
+                return IntegerSpreadSolution {
+                    executable: true,
+                    units: u,
+                    buy_quote: bq,
+                    sell_quote: sq,
+                    min_units,
+                    min_buy_quote,
+                    min_sell_quote,
+                };
+            }
+        }
+    }
+
+    IntegerSpreadSolution {
+        executable: false,
+        units: 0,
+        buy_quote: min_buy_quote,
+        sell_quote: min_sell_quote,
+        min_units,
+        min_buy_quote,
+        min_sell_quote,
+    }
+}
+
+/// Compute strictly whole-integer execution steps (plus Step 0 auto-convert if needed).
+pub fn simulate_route_execution(
+    legs: &[RouteLegInput],
+    budget_amount: f64,
+    budget_currency: &str,
+    divine_to_exalt: f64,
+    chaos_to_exalt: f64,
+) -> ExecutionPlan {
+    let budget_disp = canonical_anchor(budget_currency)
+        .map(anchor_display)
+        .unwrap_or(budget_currency)
+        .to_string();
+    let start_budget_int = (budget_amount.max(0.0).floor() as u64).max(1);
+
+    if legs.is_empty() {
+        return ExecutionPlan {
+            steps: Vec::new(),
+            executable: false,
+            warning: Some("No route legs provided.".to_string()),
+            start_currency: budget_disp,
+            start_budget_int,
+            deployed_quote_int: 0,
+            gross_return_quote_int: 0,
+            net_profit_quote_int: 0,
+            net_roi_pct: 0.0,
+            whole_units: 0,
+            budget_utilization_pct: 0.0,
+            leftover_quote_int: start_budget_int,
+        };
+    }
+
+    let div_rate = if divine_to_exalt > 0.0 { divine_to_exalt } else { 150.0 };
+    let chaos_rate = if chaos_to_exalt > 0.0 { chaos_to_exalt } else { 4.0 };
+    let budget_anchor = canonical_anchor(budget_currency);
+    let first_have_anchor = canonical_anchor(&legs[0].have_asset)
+        .or_else(|| canonical_anchor(&legs[0].have_name));
+
+    let mut steps = Vec::new();
+    let mut first_have = legs[0].have_name.clone();
+    let mut start_quote_int = start_budget_int;
+
+    if let (Some(ba), Some(fa)) = (budget_anchor, first_have_anchor) {
+        if ba != fa {
+            let from_ex = anchor_exalt_value(ba, div_rate, chaos_rate);
+            let to_ex = anchor_exalt_value(fa, div_rate, chaos_rate);
+            let conv_rate = from_ex / to_ex.max(1e-9);
+            let converted = (((start_budget_int as f64) * conv_rate + 1e-9).floor() as u64).max(1);
+            let target_disp = anchor_display(fa).to_string();
+            steps.push(ExecutionStep {
+                step: 0,
+                kind: "convert".to_string(),
+                have_name: budget_disp,
+                want_name: target_disp.clone(),
+                have_qty: start_budget_int,
+                want_qty: converted,
+                rate: (conv_rate * 10000.0).round() / 10000.0,
+                source: "Snapshot".to_string(),
+                note: "Auto-convert budget to quote currency".to_string(),
+            });
+            first_have = target_disp;
+            start_quote_int = converted;
+        }
+    }
+
+    // Case 1: 2-leg roundtrip spread
+    if legs.len() == 2 && norm_asset(&legs[0].have_asset) == norm_asset(&legs[1].want_asset) {
+        let leg0 = &legs[0];
+        let leg1 = &legs[1];
+        let r0 = leg0.effective_ratio.max(0.0);
+        let r1 = leg1.effective_ratio.max(0.0);
+        let buy_price = if r0 > 0.0 { 1.0 / r0 } else { 0.0 };
+        let sell_price = r1;
+        let solved = solve_integer_spread(buy_price, sell_price, start_quote_int);
+        let units_disp = if solved.executable { solved.units } else { solved.min_units };
+
+        steps.push(ExecutionStep {
+            step: 1,
+            kind: "trade".to_string(),
+            have_name: leg0.have_name.clone(),
+            want_name: leg0.want_name.clone(),
+            have_qty: solved.buy_quote,
+            want_qty: units_disp,
+            rate: (r0 * 100000.0).round() / 100000.0,
+            source: leg0.source.clone(),
+            note: format!("Fill {:.0}%", leg0.fillable_pct),
+        });
+        steps.push(ExecutionStep {
+            step: 2,
+            kind: "trade".to_string(),
+            have_name: leg1.have_name.clone(),
+            want_name: leg1.want_name.clone(),
+            have_qty: units_disp,
+            want_qty: solved.sell_quote,
+            rate: (r1 * 100000.0).round() / 100000.0,
+            source: leg1.source.clone(),
+            note: format!("Fill {:.0}%", leg1.fillable_pct),
+        });
+
+        if solved.executable {
+            let net_q = (solved.sell_quote as i64) - (solved.buy_quote as i64);
+            let roi = if solved.buy_quote > 0 {
+                (net_q as f64 / solved.buy_quote as f64) * 100.0
+            } else {
+                0.0
+            };
+            let util = (solved.buy_quote as f64 / start_quote_int.max(1) as f64) * 100.0;
+            return ExecutionPlan {
+                steps,
+                executable: true,
+                warning: None,
+                start_currency: first_have,
+                start_budget_int: start_quote_int,
+                deployed_quote_int: solved.buy_quote,
+                gross_return_quote_int: solved.sell_quote,
+                net_profit_quote_int: net_q,
+                net_roi_pct: (roi * 100.0).round() / 100.0,
+                whole_units: units_disp,
+                budget_utilization_pct: (util * 10.0).round() / 10.0,
+                leftover_quote_int: start_quote_int.saturating_sub(solved.buy_quote),
+            };
+        }
+
+        return ExecutionPlan {
+            steps,
+            executable: false,
+            warning: Some(format!(
+                "At {} {}, integer rounding yields no profitable trade. Minimum profitable bundle: {} {} -> {} {} -> {} {}.",
+                start_quote_int,
+                first_have,
+                solved.min_buy_quote,
+                first_have,
+                solved.min_units,
+                leg0.want_name,
+                solved.min_sell_quote,
+                first_have
+            )),
+            start_currency: first_have,
+            start_budget_int: start_quote_int,
+            deployed_quote_int: 0,
+            gross_return_quote_int: 0,
+            net_profit_quote_int: 0,
+            net_roi_pct: 0.0,
+            whole_units: 0,
+            budget_utilization_pct: 0.0,
+            leftover_quote_int: start_quote_int,
+        };
+    }
+
+    // Case 2: Multi-hop cycle (>2 legs)
+    let mut running = start_quote_int;
+    let mut executable = running >= 1;
+    for (idx, leg) in legs.iter().enumerate() {
+        let ratio = leg.effective_ratio.max(0.0);
+        let have_q = running.max(1);
+        let raw_next = ((have_q as f64) * ratio + 1e-9).floor() as u64;
+        if running < 1 || raw_next < 1 {
+            executable = false;
+        }
+        let want_q = raw_next.max(1);
+        steps.push(ExecutionStep {
+            step: (idx + 1) as u32,
+            kind: "trade".to_string(),
+            have_name: leg.have_name.clone(),
+            want_name: leg.want_name.clone(),
+            have_qty: have_q,
+            want_qty: want_q,
+            rate: (ratio * 100000.0).round() / 100000.0,
+            source: leg.source.clone(),
+            note: format!("Fill {:.0}%", leg.fillable_pct),
+        });
+        running = raw_next;
+    }
+
+    let net_q = if executable {
+        (running as i64) - (start_quote_int as i64)
+    } else {
+        0
+    };
+    if executable && net_q <= 0 {
+        executable = false;
+    }
+    let roi = if executable && start_quote_int > 0 {
+        (net_q as f64 / start_quote_int as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    ExecutionPlan {
+        steps,
+        executable,
+        warning: if executable {
+            None
+        } else {
+            Some(format!(
+                "Budget of {} {} is too small for whole-integer multi-hop execution.",
+                start_quote_int, first_have
+            ))
+        },
+        start_currency: first_have,
+        start_budget_int: start_quote_int,
+        deployed_quote_int: if executable { start_quote_int } else { 0 },
+        gross_return_quote_int: if executable { running } else { 0 },
+        net_profit_quote_int: net_q,
+        net_roi_pct: (roi * 100.0).round() / 100.0,
+        whole_units: if executable { running } else { 0 },
+        budget_utilization_pct: if executable { 100.0 } else { 0.0 },
+        leftover_quote_int: if executable { 0 } else { start_quote_int },
+    }
+}
+
+fn strategy_label(strat: &str) -> &'static str {
+    match strat {
+        "match_top" => "Match Top Book",
+        "patient_wall" => "Patient Wall-Beat",
+        "instant_sweep" => "Instant Sweep",
+        _ => "Fast Undercut (Queue #1)",
+    }
+}
+
+fn pick_tick(price: f64, spread: f64) -> f64 {
+    if spread <= 0.0 {
+        return 0.0;
+    }
+    let base: f64 = if price >= 10.0 && spread >= 4.0 {
+        1.0
+    } else if price >= 1.0 && spread >= 0.3 {
+        0.05
+    } else {
+        0.01
+    };
+    base.min((spread * 0.15).max(0.01))
+}
+
+fn tier_price_oriented(t: &TierPayload, reversed: bool) -> Option<f64> {
+    if reversed {
+        if t.right > 0.0 && t.left > 0.0 {
+            Some(t.left / t.right)
+        } else {
+            None
+        }
+    } else {
+        tier_have_per_want(t)
+    }
+}
+
+/// Build an actionable, whole-unit `TradePlan` from a live `LiveOrderBook` and strategy.
+pub fn build_trade_plan(
+    book: &LiveOrderBook,
+    strategy: &str,
+    budget: f64,
+    budget_currency: &str,
+    divine_to_exalt: f64,
+    chaos_to_exalt: f64,
+    slope_24h_pct: Option<f64>,
+) -> Option<TradePlan> {
+    let avail_tiers: Vec<&TierPayload> = book.available.iter().filter(|t| !t.is_tail).collect();
+    let comp_tiers: Vec<&TierPayload> = book.competing.iter().filter(|t| !t.is_tail).collect();
+    let avail_tiers = if avail_tiers.is_empty() {
+        book.available.iter().collect::<Vec<_>>()
+    } else {
+        avail_tiers
+    };
+    let comp_tiers = if comp_tiers.is_empty() {
+        book.competing.iter().collect::<Vec<_>>()
+    } else {
+        comp_tiers
+    };
+    let best_avail = *avail_tiers.first()?;
+    let best_comp = *comp_tiers.first()?;
+
+    let reversed_orientation = best_avail.left > best_avail.right && best_comp.left > best_comp.right;
+    let want_disp = book
+        .want_name
+        .clone()
+        .unwrap_or_else(|| book.want_asset.clone());
+    let have_disp = book
+        .have_name
+        .clone()
+        .unwrap_or_else(|| book.have_asset.clone());
+
+    let (item_name, quote_name, buy_section, sell_section, buy_tiers, sell_tiers) =
+        if reversed_orientation {
+            (have_disp, want_disp, "available", "competing", avail_tiers, comp_tiers)
+        } else {
+            (want_disp, have_disp, "competing", "available", comp_tiers, avail_tiers)
+        };
+
+    let mut buy_tier = buy_tiers[0];
+    let mut sell_tier = sell_tiers[0];
+    let mut skipped_thin_sell = false;
+
+    if strategy != "instant_sweep"
+        && sell_tiers.len() >= 2
+        && sell_tiers[0].stock > 0
+        && (sell_tiers[0].stock as f64) < (100.0_f64).max((sell_tiers[1].stock as f64) * 0.08)
+        && sell_tiers[1].stock >= sell_tiers[0].stock * 5
+    {
+        skipped_thin_sell = true;
+        sell_tier = sell_tiers[1];
+    }
+
+    if strategy == "patient_wall" && buy_tiers.len() >= 2 && buy_tiers[0].stock > 0 {
+        for cand in buy_tiers.iter().skip(1).take(3) {
+            if cand.stock >= buy_tiers[0].stock * 4 {
+                buy_tier = cand;
+                break;
+            }
+        }
+    }
+
+    let raw_buy = tier_price_oriented(buy_tier, reversed_orientation)?;
+    let raw_sell = tier_price_oriented(sell_tier, reversed_orientation)?;
+    if raw_buy <= 0.0 || raw_sell <= 0.0 {
+        return None;
+    }
+
+    let raw_spread = raw_sell - raw_buy;
+    let (rec_buy, rec_sell) = if (strategy == "fast_undercut" || strategy == "patient_wall") && raw_spread > 0.0 {
+        let bt = pick_tick(raw_buy, raw_spread);
+        let st = pick_tick(raw_sell, raw_spread);
+        (((raw_buy + bt) * 10000.0).round() / 10000.0, ((raw_sell - st) * 10000.0).round() / 10000.0)
+    } else {
+        ((raw_buy * 10000.0).round() / 10000.0, (raw_sell * 10000.0).round() / 10000.0)
+    };
+
+    let spread_quote = rec_sell - rec_buy;
+    let roi_pct = if rec_buy > 0.0 {
+        (spread_quote / rec_buy) * 100.0
+    } else {
+        0.0
+    };
+
+    let div_rate = if divine_to_exalt > 0.0 { divine_to_exalt } else { 150.0 };
+    let chaos_rate = if chaos_to_exalt > 0.0 { chaos_to_exalt } else { 4.0 };
+    let quote_anchor = canonical_anchor(&quote_name);
+    let quote_exalt = quote_anchor
+        .map(|a| anchor_exalt_value(a, div_rate, chaos_rate))
+        .unwrap_or(1.0);
+    let budget_anchor = canonical_anchor(budget_currency);
+    let budget_exalt = budget_anchor
+        .map(|a| anchor_exalt_value(a, div_rate, chaos_rate))
+        .unwrap_or(1.0);
+
+    let mut step0_text = None;
+    let budget_in_quote = if let (Some(ba), Some(qa)) = (budget_anchor, quote_anchor) {
+        if ba != qa {
+            let conv_rate = budget_exalt / quote_exalt.max(1e-9);
+            let b_int = (budget.max(0.0).floor() as u64).max(1);
+            let conv_q = ((b_int as f64) * conv_rate + 1e-9).floor() as u64;
+            step0_text = Some(format!(
+                "Convert (Have: {} {} -> Want: {} {}) @ 1:{:.2}",
+                b_int,
+                anchor_display(ba),
+                conv_q,
+                quote_name,
+                conv_rate
+            ));
+            conv_q as f64
+        } else {
+            (budget.max(0.0) * budget_exalt) / quote_exalt.max(1e-9)
+        }
+    } else {
+        (budget.max(0.0) * budget_exalt) / quote_exalt.max(1e-9)
+    };
+
+    let budget_int_cap = (budget_in_quote + 1e-9).floor().max(0.0) as u64;
+    let solved = solve_integer_spread(rec_buy, rec_sell, budget_int_cap);
+    let whole_units = if solved.executable { solved.units } else { 0 };
+    let (deployed_quote, reserve_quote, gross_return_quote, budget_profit_quote, dep_u, gross_u, units_disp) =
+        if solved.executable {
+            let dep = solved.buy_quote as f64;
+            let gross = solved.sell_quote as f64;
+            (
+                dep,
+                (budget_in_quote - dep).max(0.0),
+                gross,
+                (solved.sell_quote - solved.buy_quote) as f64,
+                solved.buy_quote,
+                solved.sell_quote,
+                solved.units,
+            )
+        } else {
+            (
+                0.0,
+                budget_in_quote.max(0.0),
+                0.0,
+                0.0,
+                solved.min_buy_quote,
+                solved.min_sell_quote,
+                solved.min_units,
+            )
+        };
+
+    let budget_profit_exalt = budget_profit_quote * quote_exalt;
+    let budget_profit_divine = budget_profit_exalt / div_rate;
+
+    let (step1_text, step2_text) = if reversed_orientation {
+        (
+            format!("Swap pair (Want: {} {}, Have: {} {}) @ {:.2}", units_disp, item_name, dep_u, quote_name, rec_buy),
+            format!("On THIS screen (Want: {} {}, Have: {} {}) @ {:.2}", gross_u, quote_name, units_disp, item_name, rec_sell),
+        )
+    } else {
+        (
+            format!("On THIS screen (Want: {} {}, Have: {} {}) @ {:.2}", units_disp, item_name, dep_u, quote_name, rec_buy),
+            format!("Swap pair (Want: {} {}, Have: {} {}) @ {:.2}", gross_u, quote_name, units_disp, item_name, rec_sell),
+        )
+    };
+
+    let s_label = strategy_label(strategy);
+    let (verdict, verdict_reason) = if slope_24h_pct.map(|s| s <= -8.0).unwrap_or(false) {
+        ("AVOID", format!("Falling knife ({:+.1}% 24h)", slope_24h_pct.unwrap_or(0.0)))
+    } else if spread_quote <= 0.0 {
+        ("AVOID", "Negative / zero spread".to_string())
+    } else if whole_units < 1 {
+        ("NO_BUDGET", format!("Need >= {} {} for 1 whole unit", dep_u, quote_name))
+    } else if roi_pct < 1.5 {
+        ("TIGHT", format!("Tight margin (+{:.2}%)", roi_pct))
+    } else {
+        ("FLIP", format!("+{:.1}% ({})", roi_pct, s_label))
+    };
+
+    Some(TradePlan {
+        strategy: strategy.to_string(),
+        strategy_label: s_label.to_string(),
+        item_name,
+        quote_name,
+        reversed_orientation,
+        buy_section: buy_section.to_string(),
+        sell_section: sell_section.to_string(),
+        recommended_buy_price: rec_buy,
+        recommended_sell_price: rec_sell,
+        spread_quote,
+        roi_pct,
+        whole_units,
+        deployed_quote,
+        reserve_quote,
+        gross_return_quote,
+        budget_profit_quote,
+        budget_profit_exalt,
+        budget_profit_divine,
+        step0_text,
+        step1_text,
+        step2_text,
+        verdict: verdict.to_string(),
+        verdict_reason,
+        skipped_thin_sell,
+        min_buy_quote: solved.min_buy_quote,
+        min_units: solved.min_units,
+        min_sell_quote: solved.min_sell_quote,
+    })
 }
 
 /// Solves Taker (instant execution) and Maker (1-tick undercut spread capture) pathways from a
@@ -408,7 +1065,23 @@ pub fn solve_live_book_pathways(
 
         // Determine whole-number Maker entry sized to `held_have_qty`
         let (mut maker_want, mut maker_have) = if budget_u64 > 0 {
-            size_whole_order_for_budget(maker_buy_hpw, budget_u64, None)
+            let effective_ask_hpw = if avail_bait.is_some() && avail_tiers.len() >= 2 {
+                tier_have_per_want(avail_tiers[1]).unwrap_or(avail_top_hpw)
+            } else {
+                avail_top_hpw
+            };
+            let sell_tick = if spread > 0.02 {
+                (spread * 0.10).clamp(0.01, 0.25)
+            } else {
+                0.0
+            };
+            let maker_sell_hpw = (effective_ask_hpw - sell_tick).max(maker_buy_hpw);
+            let solved = solve_integer_spread(maker_buy_hpw, maker_sell_hpw, budget_u64);
+            if solved.executable {
+                (solved.units, solved.buy_quote)
+            } else {
+                size_whole_order_for_budget(maker_buy_hpw, budget_u64, None)
+            }
         } else {
             (0, 0)
         };
@@ -717,6 +1390,10 @@ mod tests {
             timestamp_ms: 1_700_000_000_000,
             want_asset: "Divine Orb".into(),
             have_asset: "Exalted Orb".into(),
+            want_name: None,
+            have_name: None,
+            want_icon_url: None,
+            have_icon_url: None,
             market_ratio: 108.80,
             available: vec![
                 TierPayload {
@@ -803,5 +1480,87 @@ mod tests {
         assert!((opps[0].roi_pct - 20.0).abs() < 1e-6);
         assert!(opps[0].total_gold > 0);
         assert!(opps[0].profit_per_10k_gold > 0.0);
+    }
+
+    #[test]
+    fn solve_integer_spread_rejects_impossible_fractional_budget() {
+        // Buy at 108.5 ex, sell at 110.2 ex, budget 50 ex -> cannot buy 1 unit
+        let sol = solve_integer_spread(108.5, 110.2, 50);
+        assert!(!sol.executable);
+        assert_eq!(sol.units, 0);
+        assert_eq!(sol.min_units, 1);
+        assert_eq!(sol.min_buy_quote, 109);
+        assert_eq!(sol.min_sell_quote, 110);
+
+        // With 250 ex budget -> 2 units: buy ceil(217)=217, sell floor(220.4)=220 (+3 ex)
+        let sol_ok = solve_integer_spread(108.5, 110.2, 250);
+        assert!(sol_ok.executable);
+        assert_eq!(sol_ok.units, 2);
+        assert_eq!(sol_ok.buy_quote, 217);
+        assert_eq!(sol_ok.sell_quote, 220);
+    }
+
+    #[test]
+    fn simulate_route_execution_step0_auto_convert_and_multi_hop() {
+        let legs = vec![
+            RouteLegInput {
+                have_asset: "exalted".into(),
+                want_asset: "chaos".into(),
+                have_name: "Exalted Orb".into(),
+                want_name: "Chaos Orb".into(),
+                effective_ratio: 0.25, // 4 ex per chaos
+                source: "GGG_1H".into(),
+                fillable_pct: 100.0,
+            },
+            RouteLegInput {
+                have_asset: "chaos".into(),
+                want_asset: "exalted".into(),
+                have_name: "Chaos Orb".into(),
+                want_name: "Exalted Orb".into(),
+                effective_ratio: 4.5, // sell 1 chaos for 4.5 ex
+                source: "GGG_1H".into(),
+                fillable_pct: 100.0,
+            },
+        ];
+        // Start with 2 Divine Orbs @ 150 ex/div = 300 ex
+        let plan = simulate_route_execution(&legs, 2.0, "divine", 150.0, 4.0);
+        assert!(plan.executable);
+        assert_eq!(plan.steps[0].kind, "convert");
+        assert_eq!(plan.steps[0].have_qty, 2);
+        assert_eq!(plan.steps[0].want_qty, 300);
+        assert_eq!(plan.whole_units, 75);
+        assert_eq!(plan.deployed_quote_int, 300);
+        assert_eq!(plan.gross_return_quote_int, 337);
+        assert_eq!(plan.net_profit_quote_int, 37);
+    }
+
+    #[test]
+    fn build_trade_plan_handles_strategies_and_no_budget() {
+        let book = LiveOrderBook {
+            id: "b1".into(),
+            timestamp_ms: 1_700_000_000_000,
+            want_asset: "divine".into(),
+            have_asset: "exalted".into(),
+            want_name: Some("Divine Orb".into()),
+            have_name: Some("Exalted Orb".into()),
+            want_icon_url: None,
+            have_icon_url: None,
+            market_ratio: 150.0,
+            available: vec![
+                TierPayload { left: 1.0, right: 155.0, stock: 50, is_tail: false, bbox: None },
+            ],
+            competing: vec![
+                TierPayload { left: 1.0, right: 145.0, stock: 40, is_tail: false, bbox: None },
+            ],
+            is_live: true,
+        };
+        let plan = build_trade_plan(&book, "fast_undercut", 200.0, "exalted", 150.0, 4.0, None).unwrap();
+        assert_eq!(plan.verdict, "FLIP");
+        assert_eq!(plan.whole_units, 1);
+        assert!(plan.budget_profit_quote > 0.0);
+
+        let no_budget = build_trade_plan(&book, "fast_undercut", 50.0, "exalted", 150.0, 4.0, None).unwrap();
+        assert_eq!(no_budget.verdict, "NO_BUDGET");
+        assert_eq!(no_budget.whole_units, 0);
     }
 }

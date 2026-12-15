@@ -377,7 +377,7 @@ mod tests {
                 .update(SecretUpdate {
                     discord_token: Some("bot-token-abc".to_string()),
                     discord_webhook_url: Some("https://discord.com/api/webhooks/1/2".to_string()),
-                    ai_api_key: Some("sk-openlux-test".to_string()),
+                    ai_api_key: Some("sk-compat-test".to_string()),
                 })
                 .unwrap();
 
@@ -396,7 +396,7 @@ mod tests {
         // Raw file must NOT contain plaintext secrets.
         let raw_file = fs::read(&path).unwrap();
         let raw_lossy = String::from_utf8_lossy(&raw_file);
-        assert!(!raw_lossy.contains("sk-openlux-test"));
+        assert!(!raw_lossy.contains("sk-compat-test"));
         assert!(!raw_lossy.contains("bot-token-abc"));
 
         // Reopen and verify persistence & verification.
@@ -404,7 +404,7 @@ mod tests {
         assert!(reopened.verify_mcp_token(&mcp_token));
         assert!(!reopened.verify_mcp_token("wrong-token"));
         assert!(reopened.verify_hub_token(&hub_token));
-        assert_eq!(reopened.ai_api_key(), Some("sk-openlux-test"));
+        assert_eq!(reopened.ai_api_key(), Some("sk-compat-test"));
         assert_eq!(reopened.discord_token(), Some("bot-token-abc"));
 
         let _ = fs::remove_dir_all(&dir);

@@ -272,6 +272,10 @@ fn scenario_ratio_png_pauses_slot_diffing_and_solves_arbitrary_pairs() {
         timestamp_ms: 1_000,
         want_asset: "divine_orb".into(),
         have_asset: "exalted_orb".into(),
+        want_name: None,
+        have_name: None,
+        want_icon_url: None,
+        have_icon_url: None,
         market_ratio: 108.80,
         available: vec![
             TierPayload { left: 1.0, right: 108.80, stock: 20, is_tail: false, bbox: None },

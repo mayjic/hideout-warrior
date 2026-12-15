@@ -4,8 +4,10 @@ import {
   Check,
   Edit3,
   PauseCircle,
+  Play,
   Plus,
   RefreshCw,
+  Square,
   X,
 } from 'lucide-react';
 import {
@@ -19,6 +21,7 @@ import {
   Input,
   Tabs,
 } from '@/components/ui';
+import { CurrencyCombobox } from '@/components/CurrencyCombobox';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
 import { StashPickerModal } from '@/components/StashPickerModal';
 import { api } from '@/lib/api';
@@ -30,13 +33,21 @@ import {
   formatTimeShort,
   normalizeAssetKey,
 } from '@/lib/format';
-import type { AssetBalance, ObservedSlot, WalletSummary } from '@/types';
+import type {
+  AssetBalance,
+  CurrencyCatalogItem,
+  ObservedSlot,
+  WalletSummary,
+} from '@/types';
 
 export interface ExchangeLedgerPageProps {
   slots: ObservedSlot[];
   altTooltipActive: boolean;
   wallet: WalletSummary;
+  currencyCatalog: CurrencyCatalogItem[];
+  sessionActive: boolean;
   onScanSlots: () => Promise<void>;
+  onToggleSession: (active: boolean) => Promise<void>;
   onWalletUpdated: (wallet: WalletSummary) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }
@@ -73,12 +84,16 @@ export function ExchangeLedgerPage({
   slots,
   altTooltipActive,
   wallet,
+  currencyCatalog,
+  sessionActive,
   onScanSlots,
+  onToggleSession,
   onWalletUpdated,
   onNotify,
 }: ExchangeLedgerPageProps) {
   const [activeTab, setActiveTab] = useState<ExchangeTab>('slots');
   const [scanning, setScanning] = useState(false);
+  const [togglingSession, setTogglingSession] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   // Inline wallet edit state
@@ -90,9 +105,20 @@ export function ExchangeLedgerPage({
 
   // Quick add arbitrary currency
   const [addingAsset, setAddingAsset] = useState(false);
-  const [newAssetName, setNewAssetName] = useState('');
+  const [selectedCatalogItem, setSelectedCatalogItem] = useState<CurrencyCatalogItem | null>(null);
   const [newAssetQty, setNewAssetQty] = useState('');
   const [newAssetCost, setNewAssetCost] = useState('');
+
+  const iconByAsset = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of currencyCatalog) {
+      if (item.iconUrl) {
+        map.set(normalizeAssetKey(item.assetId), item.iconUrl);
+        map.set(normalizeAssetKey(item.displayName), item.iconUrl);
+      }
+    }
+    return map;
+  }, [currencyCatalog]);
 
   const normalizedSlots = useMemo(() => {
     const out: ObservedSlot[] = [];
@@ -211,14 +237,18 @@ export function ExchangeLedgerPage({
   }
 
   async function handleAddNewAsset() {
-    const clean = newAssetName.trim();
-    const freeQty = Number(newAssetQty);
-    const avgCostEx = Number(newAssetCost || '0');
-    if (!clean || !Number.isFinite(freeQty) || freeQty < 0) {
-      onNotify('Provide a currency name and starting quantity.', 'rose');
+    if (!selectedCatalogItem) {
+      onNotify('Select a currency from the dropdown.', 'rose');
       return;
     }
-    const assetId = normalizeAssetKey(clean);
+    const clean = selectedCatalogItem.displayName;
+    const freeQty = Number(newAssetQty);
+    const avgCostEx = Number(newAssetCost || String(selectedCatalogItem.priceEx || 0));
+    if (!Number.isFinite(freeQty) || freeQty < 0) {
+      onNotify('Provide a valid starting quantity.', 'rose');
+      return;
+    }
+    const assetId = selectedCatalogItem.assetId || normalizeAssetKey(clean);
     try {
       const updated = await api.updateWalletBalance({
         assetId,
@@ -247,7 +277,7 @@ export function ExchangeLedgerPage({
       onNotify(`Added ${clean} locally.`, 'gold');
     }
     setAddingAsset(false);
-    setNewAssetName('');
+    setSelectedCatalogItem(null);
     setNewAssetQty('');
     setNewAssetCost('');
   }
@@ -350,10 +380,33 @@ export function ExchangeLedgerPage({
                 Multiset order diffing handles PoE 2 slot compaction and 2-step partial claims without double-counting.
               </span>
             </div>
-            <Button variant="gold" size="sm" disabled={scanning} onClick={() => void handleScanClick()}>
-              <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
-              {scanning ? 'Scanning...' : 'Scan Slots Now'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant={sessionActive ? 'danger' : 'gold'}
+                size="sm"
+                disabled={togglingSession}
+                onClick={() => {
+                  setTogglingSession(true);
+                  void onToggleSession(!sessionActive).finally(() => setTogglingSession(false));
+                }}
+              >
+                {sessionActive ? (
+                  <>
+                    <Square className="h-3.5 w-3.5" />
+                    Stop Session
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5" />
+                    Start Trading Session
+                  </>
+                )}
+              </Button>
+              <Button variant="default" size="sm" disabled={scanning} onClick={() => void handleScanClick()}>
+                <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                {scanning ? 'Scanning...' : 'Scan Slots Now'}
+              </Button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -406,6 +459,7 @@ export function ExchangeLedgerPage({
                       <CurrencyIcon
                         assetId={slot.wantAsset}
                         displayName={wantName}
+                        iconUrl={iconByAsset.get(normalizeAssetKey(slot.wantAsset)) ?? iconByAsset.get(normalizeAssetKey(wantName))}
                         size="sm"
                         desaturated={slot.buyingDesaturated}
                       />
@@ -436,6 +490,7 @@ export function ExchangeLedgerPage({
                       <CurrencyIcon
                         assetId={slot.haveAsset}
                         displayName={haveName}
+                        iconUrl={iconByAsset.get(normalizeAssetKey(slot.haveAsset)) ?? iconByAsset.get(normalizeAssetKey(haveName))}
                         size="sm"
                         desaturated={slot.sellingDesaturated}
                       />
@@ -506,11 +561,17 @@ export function ExchangeLedgerPage({
           {addingAsset && (
             <CardContent className="border-b border-[#1e1e22] bg-[#0c0c0e] py-3">
               <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  placeholder="Currency name (e.g. Orb of Annulment, Vaal Orb, Mirror Shard)"
-                  value={newAssetName}
-                  onChange={(e) => setNewAssetName(e.target.value)}
-                  className="min-w-[240px] flex-1"
+                <CurrencyCombobox
+                  catalog={currencyCatalog}
+                  value={selectedCatalogItem}
+                  onChange={(item) => {
+                    setSelectedCatalogItem(item);
+                    if (item.priceEx > 0) {
+                      setNewAssetCost(String(item.priceEx));
+                    }
+                  }}
+                  placeholder="Search PoE 2 currency..."
+                  className="min-w-[260px] flex-1"
                 />
                 <Input
                   mono

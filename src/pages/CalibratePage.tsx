@@ -72,8 +72,14 @@ export function CalibratePage({
       return;
     }
     try {
-      await api.startCalibration(target);
-      onNotify(`Drag to draw ${target} override box on screen (Esc to cancel).`, 'gold');
+      const delay = config.calibrationDelaySecs ?? 3;
+      await api.startCalibration(target, delay);
+      onNotify(
+        delay > 0
+          ? `Capturing in ${delay}s — switch to PoE 2 & hold Alt if calibrating Market Ratio.`
+          : `Drag to draw ${target} override box on screen (Esc to cancel).`,
+        'gold'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start calibration overlay';
       onNotify(msg, 'rose');
@@ -179,6 +185,18 @@ export function CalibratePage({
                 <span className="mono text-[11.5px] text-[#a1a1aa]">
                   Box: {formatRect(config.exchangeBox)}
                 </span>
+                <Select
+                  value={String(config.calibrationDelaySecs ?? 3)}
+                  onChange={(e) =>
+                    void onSaveConfig({ ...config, calibrationDelaySecs: Number(e.target.value) })
+                  }
+                  aria-label="Calibration Delay"
+                >
+                  <option value="0">0s Delay</option>
+                  <option value="3">3s Delay</option>
+                  <option value="5">5s Delay</option>
+                  <option value="8">8s Delay</option>
+                </Select>
                 <Button
                   size="sm"
                   variant="default"
@@ -383,6 +401,12 @@ export function CalibratePage({
                 {hudSticky
                   ? 'Active mode: Sticky — HUD stays visible after releasing Alt until your next scan or manual dismiss.'
                   : `Active mode: Auto-Fade — HUD lingers for ${config.hudLingerSecs}s after releasing Alt.`}
+              </div>
+
+              <div className="mono flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[#27272a] bg-[#0c0c0e] px-3.5 py-2.5 text-[11px] text-[#a1a1aa]">
+                <span><strong className="text-[#e5c354]">F8</strong> Rescan Ratio</span>
+                <span><strong className="text-[#e5c354]">F9</strong> Toggle HUD</span>
+                <span><strong className="text-[#e5c354]">F10</strong> Toggle Session</span>
               </div>
             </CardContent>
           </Card>

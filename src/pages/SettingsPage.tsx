@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Camera,
@@ -36,6 +36,7 @@ import type {
   AiToolMode,
   AppConfig,
   DiscordMode,
+  LeagueInfo,
   RuntimeInfo,
   SecretStatus,
   ServerMode,
@@ -48,7 +49,9 @@ export interface SettingsPageProps {
   secrets: SecretStatus;
   runtime: RuntimeInfo;
   storage: StorageInfo;
+  availableLeagues: LeagueInfo[];
   onSaveConfig: (next: AppConfig) => Promise<void>;
+  onSelectLeague: (league: string) => Promise<void>;
   onSecretsUpdated: (next: SecretStatus) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }
@@ -60,19 +63,28 @@ export function SettingsPage({
   secrets,
   runtime,
   storage,
+  availableLeagues,
   onSaveConfig,
+  onSelectLeague,
   onSecretsUpdated,
   onNotify,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [draft, setDraft] = useState<AppConfig>(config);
+  const [isDirty, setIsDirty] = useState(false);
+  const lastConfigJsonRef = useRef<string>(JSON.stringify(config));
   const [savingConfig, setSavingConfig] = useState(false);
 
   useEffect(() => {
-    setDraft(config);
-  }, [config]);
+    const incoming = JSON.stringify(config);
+    if (incoming !== lastConfigJsonRef.current && !isDirty) {
+      setDraft(config);
+      lastConfigJsonRef.current = incoming;
+    }
+  }, [config, isDirty]);
 
   const updateField = <K extends keyof AppConfig>(key: K, val: AppConfig[K]) => {
+    setIsDirty(true);
     setDraft((prev) => ({ ...prev, [key]: val }));
   };
 
@@ -110,6 +122,8 @@ export function SettingsPage({
     setSavingConfig(true);
     try {
       await onSaveConfig(payload);
+      setIsDirty(false);
+      lastConfigJsonRef.current = JSON.stringify(payload);
       onNotify('Settings saved.', 'emerald');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save settings';
@@ -168,6 +182,12 @@ export function SettingsPage({
       const status = await api.saveSecret(key, trimmed);
       onSecretsUpdated(status);
       setDiscordSecretInput('');
+      if (
+        draft.discordMode !== config.discordMode ||
+        draft.discordChannelId !== config.discordChannelId
+      ) {
+        await persistDraft(draft);
+      }
       onNotify('Discord credential sealed via Windows DPAPI.', 'emerald');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save credential';
@@ -349,15 +369,18 @@ export function SettingsPage({
           ]}
         />
 
-        <Button
-          variant="gold"
-          size="sm"
-          disabled={savingConfig}
-          onClick={() => void persistDraft()}
-        >
-          <CheckCircle2 className="h-3.5 w-3.5" />
-          {savingConfig ? 'Saving...' : 'Save Changes'}
-        </Button>
+        <div className="flex items-center gap-2">
+          {isDirty && <Badge variant="amber">Unsaved</Badge>}
+          <Button
+            variant="gold"
+            size="sm"
+            disabled={savingConfig}
+            onClick={() => void persistDraft()}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {savingConfig ? 'Saving...' : 'Save Changes'}
+          </Button>
+        </div>
       </div>
 
       {/* Tab 5.1: General & Updates */}
@@ -378,11 +401,26 @@ export function SettingsPage({
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               <FormField label="Active PoE 2 League">
-                <Input
+                <Select
                   value={draft.league}
-                  onChange={(e) => updateField('league', e.target.value)}
-                  placeholder="Dawn of the Hunt"
-                />
+                  onChange={(e) => {
+                    const nextLeague = e.target.value;
+                    updateField('league', nextLeague);
+                    void onSelectLeague(nextLeague);
+                  }}
+                >
+                  {Array.from(
+                    new Set([draft.league, ...availableLeagues.map((l) => l.name)].filter(Boolean))
+                  ).map((name) => {
+                    const info = availableLeagues.find((l) => l.name === name);
+                    return (
+                      <option key={name} value={name}>
+                        {name}
+                        {info?.isCurrent ? ' (Current)' : ''}
+                      </option>
+                    );
+                  })}
+                </Select>
               </FormField>
 
               <Switch
@@ -807,7 +845,7 @@ export function SettingsPage({
                   checked={draft.allowBrowserAiChat}
                   onCheckedChange={(v) => updateField('allowBrowserAiChat', v)}
                   label="Allow Browser WebUI AI Chat (Opt-In)"
-                  description="Off by default for security. Enable only if you want to chat with your AI provider from remote Tailscale browsers."
+                  description="Off by default for security. Enabling MCP and saving a compat provider Base URL + Model ID unlocks the in-app AI Chat drawer and Advisor tab."
                 />
               </div>
             </CardContent>
@@ -822,7 +860,7 @@ export function SettingsPage({
                   <span>AI Advisor Provider &amp; Model</span>
                 </CardTitle>
                 <CardDescription>
-                  Works with OpenLux, OpenRouter, OpenAI, Anthropic, Gemini, Ollama, and LM Studio.
+                  Connect any OpenAI-compat, Anthropic-compat, or Gemini-compat endpoint (HTTPS or local HTTP).
                 </CardDescription>
               </div>
               <Badge variant={secrets.hasAiApiKey ? 'emerald' : 'zinc'}>
@@ -838,9 +876,9 @@ export function SettingsPage({
                       updateField('aiProtocol', e.target.value as AiProtocol)
                     }
                   >
-                    <option value="openai">OpenAI-Compatible / OpenLux</option>
-                    <option value="anthropic">Anthropic Native</option>
-                    <option value="gemini">Gemini Native</option>
+                    <option value="openai">OpenAI-compat</option>
+                    <option value="anthropic">Anthropic-compat</option>
+                    <option value="gemini">Gemini-compat</option>
                   </Select>
                 </FormField>
 
@@ -862,7 +900,7 @@ export function SettingsPage({
                   mono
                   value={draft.aiBaseUrl}
                   onChange={(e) => updateField('aiBaseUrl', e.target.value)}
-                  placeholder="https://api.openlux.ai/v1"
+                  placeholder="https://api.example.com/v1"
                 />
               </FormField>
 

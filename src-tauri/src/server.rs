@@ -62,6 +62,11 @@ pub fn build_router(state: Arc<dyn ServiceBridge>) -> Router {
             get(handle_market_opportunities),
         )
         .route("/api/market/refresh", post(handle_market_refresh))
+        .route("/api/market/leagues", get(action_get("market_leagues")))
+        .route("/api/market/simulate", post(action_post("market_simulate")))
+        .route("/api/market/history", post(action_post("market_history")))
+        .route("/api/live-books/recompute", post(action_post("live_recompute")))
+        .route("/api/wallet/log-trade", post(action_post("wallet_log_trade")))
         .route(
             "/api/live-books",
             get(handle_get_live_books).post(handle_push_live_book),
@@ -71,10 +76,12 @@ pub fn build_router(state: Arc<dyn ServiceBridge>) -> Router {
         .route("/api/live-books/pin", post(action_post("live_pin")))
         .route("/api/market/pin", post(action_post("market_pin")))
         .route("/api/exchange/scan", post(action_post("exchange_scan")))
+        .route("/api/session/toggle", post(action_post("session_toggle")))
         .route("/api/wallet/scan-picker", post(action_post("wallet_scan_picker")))
         .route("/api/wallet/seed", post(action_post("wallet_seed")))
         .route("/api/wallet/balance", post(action_post("wallet_balance")))
         .route("/api/discord/post", post(action_post("discord_post")))
+        .route("/api/discord/board-preview", get(action_get("discord_board_png")))
         .route("/api/diagnostics/snapshot", post(action_post("diag_snapshot")))
         .route("/api/config", post(action_post("save_config")))
         .route("/api/secrets", post(action_post("save_secret")))
@@ -223,7 +230,7 @@ async fn handle_push_live_book(
 async fn handle_ai_chat(
     State(state): State<Arc<dyn ServiceBridge>>,
     headers: HeaderMap,
-    Json(req): Json<AdvisorChatRequest>,
+    Json(body): Json<Value>,
 ) -> impl IntoResponse {
     if !state.is_browser_ai_chat_allowed() {
         return (
@@ -257,8 +264,58 @@ async fn handle_ai_chat(
         }
     }
 
+    let req: AdvisorChatRequest = if body.get("messages").is_some() {
+        match serde_json::from_value(body) {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("Invalid chat request: {e}") })),
+                );
+            }
+        }
+    } else {
+        let mut messages: Vec<crate::ai_mcp::ChatMessage> = body
+            .get("history")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|h| {
+                        Some(crate::ai_mcp::ChatMessage {
+                            role: h.get("role")?.as_str()?.to_string(),
+                            content: h.get("content")?.as_str()?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(msg) = body.get("message").and_then(|v| v.as_str()) {
+            if !msg.trim().is_empty() {
+                messages.push(crate::ai_mcp::ChatMessage {
+                    role: "user".to_string(),
+                    content: msg.to_string(),
+                });
+            }
+        }
+        AdvisorChatRequest {
+            messages,
+            model_override: body
+                .get("modelOverride")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        }
+    };
+
     match state.ai_chat(req).await {
-        Ok(res) => (StatusCode::OK, Json(json!(res))),
+        Ok(res) => (
+            StatusCode::OK,
+            Json(json!({
+                "reply": res.reply,
+                "modeUsed": res.mode_used,
+                "modelUsed": res.model,
+                "toolCallsCount": res.tool_calls_executed.len(),
+            })),
+        ),
         Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))),
     }
 }

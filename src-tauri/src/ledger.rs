@@ -358,13 +358,88 @@ impl LedgerEngine {
         free_qty: f64,
         now_ms: i64,
     ) {
+        self.set_balance_full(asset_id, display_name, free_qty, None, None, now_ms);
+    }
+
+    pub fn record_manual_trade(
+        &mut self,
+        spent_asset: &str,
+        spent_name: &str,
+        spent_qty: f64,
+        received_asset: &str,
+        received_name: &str,
+        received_qty: f64,
+        note: &str,
+        now_ms: i64,
+    ) {
+        let s_id = canonical_asset_id(spent_asset);
+        let r_id = canonical_asset_id(received_asset);
+        let s_qty = spent_qty.max(0.0);
+        let r_qty = received_qty.max(0.0);
+        let s_price_ex = self.price_ex_of(&s_id);
+        let r_price_ex = self.price_ex_of(&r_id);
+
+        let s_bal = self.ensure_balance(&s_id, Some(spent_name));
+        let s_cost_ex = if s_bal.avg_cost_ex > 0.0 { s_bal.avg_cost_ex } else { s_price_ex };
+        s_bal.free_qty = (s_bal.free_qty - s_qty).max(0.0);
+        s_bal.total_cost_ex = (s_bal.free_qty + s_bal.locked_qty) * s_bal.avg_cost_ex;
+
+        let spent_val_ex = s_qty * s_cost_ex;
+        let recv_val_ex = r_qty * r_price_ex;
+        let pnl_ex = if r_price_ex > 0.0 && s_cost_ex > 0.0 {
+            recv_val_ex - spent_val_ex
+        } else {
+            0.0
+        };
+        self.realized_pnl_ex += pnl_ex;
+
+        let r_bal = self.ensure_balance(&r_id, Some(received_name));
+        let prev_qty = r_bal.free_qty + r_bal.locked_qty;
+        let new_total_qty = prev_qty + r_qty;
+        if new_total_qty > 0.0 && spent_val_ex > 0.0 {
+            r_bal.avg_cost_ex = (r_bal.total_cost_ex + spent_val_ex) / new_total_qty;
+        } else if r_bal.avg_cost_ex <= 0.0 && r_price_ex > 0.0 {
+            r_bal.avg_cost_ex = r_price_ex;
+        }
+        r_bal.free_qty += r_qty;
+        r_bal.total_cost_ex = (r_bal.free_qty + r_bal.locked_qty) * r_bal.avg_cost_ex;
+
+        self.journal.push(JournalEntry {
+            id: Uuid::new_v4().to_string(),
+            timestamp_ms: now_ms,
+            kind: "MANUAL_TRADE".to_string(),
+            spent_asset: Some(s_id),
+            spent_qty: s_qty,
+            received_asset: Some(r_id),
+            received_qty: r_qty,
+            realized_pnl_ex: pnl_ex,
+            note: note.to_string(),
+        });
+    }
+
+    pub fn set_balance_full(
+        &mut self,
+        asset_id: &str,
+        display_name: &str,
+        free_qty: f64,
+        locked_qty: Option<f64>,
+        avg_cost_ex: Option<f64>,
+        now_ms: i64,
+    ) {
         let cid = canonical_asset_id(asset_id);
         let safe_qty = free_qty.max(0.0);
         let price_ex = self.price_ex_of(&cid);
         let bal = self.ensure_balance(&cid, Some(display_name));
         let prev = bal.free_qty;
         bal.free_qty = safe_qty;
-        if bal.avg_cost_ex <= 0.0 && price_ex > 0.0 {
+        if let Some(lq) = locked_qty {
+            bal.locked_qty = lq.max(0.0);
+        }
+        if let Some(cost) = avg_cost_ex {
+            if cost >= 0.0 && cost.is_finite() {
+                bal.avg_cost_ex = cost;
+            }
+        } else if bal.avg_cost_ex <= 0.0 && price_ex > 0.0 {
             bal.avg_cost_ex = price_ex;
         }
         bal.total_cost_ex = (bal.free_qty + bal.locked_qty) * bal.avg_cost_ex;

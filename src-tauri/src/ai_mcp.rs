@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn test_ai_url_https_policy_enforcement() {
         // Allowed: HTTPS remote + local/Tailscale/LAN HTTP
-        assert!(validate_ai_endpoint_url("https://api.openlux.ai/v1").is_ok());
+        assert!(validate_ai_endpoint_url("https://api.example.com/v1").is_ok());
         assert!(validate_ai_endpoint_url("https://openrouter.ai/api/v1").is_ok());
         assert!(validate_ai_endpoint_url("http://localhost:11434/v1").is_ok());
         assert!(validate_ai_endpoint_url("http://127.0.0.1:1234/v1").is_ok());
@@ -1403,7 +1403,7 @@ mod tests {
         assert!(validate_ai_endpoint_url("http://10.0.0.5:8000/v1").is_ok());
 
         // Blocked: plaintext HTTP to public internet hosts
-        assert!(validate_ai_endpoint_url("http://api.openlux.ai/v1").is_err());
+        assert!(validate_ai_endpoint_url("http://api.example.com/v1").is_err());
         assert!(validate_ai_endpoint_url("http://api.openai.com/v1").is_err());
         assert!(validate_ai_endpoint_url("ftp://example.com").is_err());
     }

@@ -35,20 +35,28 @@ use crate::capture::{
     get_virtual_screen_bounds, is_alt_held, save_debug_snapshot as save_debug_png,
     set_exclude_from_capture, ScreenRect,
 };
-use crate::discord_board::{build_board_embed, publish_board};
+use crate::discord_board::{
+    build_board_embed, prefetch_board_icons, publish_board, render_market_board_png,
+};
 use crate::exchange_parser::{
     anchor_from_image, parse_exchange_frame, scan_i_have_picker as scan_picker_from_image,
     ObservedSlot, WalletSeedCandidate,
 };
 use crate::icon_hash::IconHashRegistry;
 use crate::ledger::{LedgerEngine, WalletSummary};
-use crate::market::{MarketFetcher, MarketPair, SourceHealth};
+use crate::market::{
+    default_currency_catalog, default_leagues, CurrencyCatalogItem, LeagueInfo, MarketFetcher,
+    MarketPair, SourceHealth,
+};
 use crate::ocr_onnx::{parse_order_book, resolve_models_dir, OcrEngine};
 use crate::secrets::{SecretStatus, SecretStore, SecretUpdate};
 use crate::server::{start_http_server, BoxFuture, ServiceBridge};
-use crate::solver::{solve_live_book_pathways, FlipPathway, LiveOrderBook};
+use crate::solver::{
+    build_trade_plan, simulate_route_execution, solve_live_book_pathways, FlipPathway,
+    LiveOrderBook, RouteLegInput, TradePlan,
+};
 use crate::storage::{
-    init_logging, AppConfig, DataPaths, Database, MarketSnapshotInput, RectOverride,
+    init_logging, AppConfig, DataPaths, Database, RectOverride,
 };
 use crate::updater::{
     check_github_release, cleanup_old_exe_on_boot, download_and_self_swap,
@@ -76,6 +84,8 @@ fn verify_sqlite_backup(path: &std::path::Path) -> Result<String, String> {
 #[serde(rename_all = "camelCase")]
 pub struct CalibrationStatePayload {
     pub active: bool,
+    pub phase: String,
+    pub remaining_sec: u64,
     pub target: Option<String>,
     pub background_data_url: Option<String>,
     pub screen_width: Option<i32>,
@@ -86,6 +96,8 @@ impl Default for CalibrationStatePayload {
     fn default() -> Self {
         Self {
             active: false,
+            phase: "idle".to_string(),
+            remaining_sec: 0,
             target: None,
             background_data_url: None,
             screen_width: None,
@@ -105,6 +117,7 @@ pub struct OverlayPayload {
     pub sticky: bool,
     pub pinned_book: Option<LiveOrderBook>,
     pub pathways: Vec<FlipPathway>,
+    pub trade_plan: Option<TradePlan>,
 }
 
 pub struct AppState {
@@ -118,8 +131,14 @@ pub struct AppState {
     pub market: MarketFetcher,
     pub opportunities: Mutex<Vec<MarketPair>>,
     pub source_health: Mutex<Vec<SourceHealth>>,
+    pub available_leagues: Mutex<Vec<LeagueInfo>>,
+    pub currency_catalog: Mutex<Vec<CurrencyCatalogItem>>,
+    pub session_active: Mutex<bool>,
     pub pinned_book: Mutex<Option<LiveOrderBook>>,
     pub pathways: Mutex<Vec<FlipPathway>>,
+    pub trade_plan: Mutex<Option<TradePlan>>,
+    pub divine_to_exalt: Mutex<f64>,
+    pub chaos_to_exalt: Mutex<f64>,
     pub scan_history: Mutex<Vec<LiveOrderBook>>,
     pub last_slots: Mutex<Vec<ObservedSlot>>,
     pub alt_tooltip_active: Mutex<bool>,
@@ -265,8 +284,14 @@ impl AppState {
             market: MarketFetcher::new(),
             opportunities: Mutex::new(Vec::new()),
             source_health: Mutex::new(Vec::new()),
+            available_leagues: Mutex::new(default_leagues()),
+            currency_catalog: Mutex::new(default_currency_catalog()),
+            session_active: Mutex::new(false),
             pinned_book: Mutex::new(None),
             pathways: Mutex::new(Vec::new()),
+            trade_plan: Mutex::new(None),
+            divine_to_exalt: Mutex::new(150.0),
+            chaos_to_exalt: Mutex::new(4.0),
             scan_history: Mutex::new(Vec::new()),
             last_slots: Mutex::new(Vec::new()),
             alt_tooltip_active: Mutex::new(false),
@@ -333,11 +358,17 @@ impl AppState {
         let wallet = self.ledger.lock().unwrap().summary();
         let pinned_book = self.pinned_book.lock().unwrap().clone();
         let pathways = self.pathways.lock().unwrap().clone();
+        let trade_plan = self.trade_plan.lock().unwrap().clone();
+        let divine_to_exalt = *self.divine_to_exalt.lock().unwrap();
+        let chaos_to_exalt = *self.chaos_to_exalt.lock().unwrap();
         let scan_history = self.scan_history.lock().unwrap().clone();
         let active_slots = self.last_slots.lock().unwrap().clone();
         let alt_tooltip_active = *self.alt_tooltip_active.lock().unwrap();
         let opps = self.opportunities.lock().unwrap().clone();
         let sources = self.source_health.lock().unwrap().clone();
+        let leagues = self.available_leagues.lock().unwrap().clone();
+        let catalog = self.currency_catalog.lock().unwrap().clone();
+        let session_active = *self.session_active.lock().unwrap();
         let icon_hashes = self.icon_registry.lock().unwrap().entries().to_vec();
         let discord_preview = build_discord_preview_json(&cfg, &opps, &sources);
         let poe_bounds = find_poe2_client_bounds();
@@ -373,12 +404,18 @@ impl AppState {
             },
             "pinnedBook": pinned_book,
             "pathways": pathways,
+            "tradePlan": trade_plan,
+            "divineToExalt": divine_to_exalt,
+            "chaosToExalt": chaos_to_exalt,
             "scanHistory": scan_history,
             "slots": active_slots,
             "altTooltipActive": alt_tooltip_active,
             "wallet": wallet,
             "opportunities": opps,
             "sourceHealth": sources,
+            "availableLeagues": leagues,
+            "currencyCatalog": catalog,
+            "sessionActive": session_active,
             "discordPreview": discord_preview,
             "iconHashes": icon_hashes,
         })
@@ -418,11 +455,13 @@ impl AppState {
         let cfg = self.config.lock().unwrap().clone();
         let pinned = self.pinned_book.lock().unwrap().clone();
         let pathways = self.pathways.lock().unwrap().clone();
+        let trade_plan = self.trade_plan.lock().unwrap().clone();
         let alt_paused = *self.alt_tooltip_active.lock().unwrap();
         let dismissed = *self.overlay_dismissed.lock().unwrap();
         let last_scan = *self.last_alt_scan_ms.lock().unwrap();
         let now_ms = Utc::now().timestamp_millis();
-        let within_linger = cfg.hud_linger_secs == 0
+        let sticky = cfg.hud_sticky || cfg.hud_linger_secs == 0;
+        let within_linger = sticky
             || (last_scan > 0 && (now_ms - last_scan) <= (cfg.hud_linger_secs as i64) * 1000);
 
         OverlayPayload {
@@ -431,41 +470,149 @@ impl AppState {
             alt_paused,
             session_awake: find_poe2_client_bounds().is_some(),
             linger_secs: cfg.hud_linger_secs,
-            sticky: cfg.hud_linger_secs == 0,
+            sticky,
             pinned_book: pinned,
             pathways,
+            trade_plan,
+        }
+    }
+
+    pub fn recompute_pinned_trade_plan(&self) -> Option<TradePlan> {
+        let book = self.pinned_book.lock().unwrap().clone()?;
+        let cfg = self.config.lock().unwrap().clone();
+        let div_ex = *self.divine_to_exalt.lock().unwrap();
+        let chaos_ex = *self.chaos_to_exalt.lock().unwrap();
+        let held_have = self
+            .ledger
+            .lock()
+            .unwrap()
+            .balance_of(&book.have_asset)
+            .map(|b| b.free_qty)
+            .filter(|q| *q > 0.0);
+        let budget = held_have.unwrap_or(cfg.budget_amount);
+        let budget_curr = if held_have.is_some() {
+            book.have_asset.clone()
+        } else {
+            cfg.budget_currency.clone()
+        };
+        let slope = self
+            .opportunities
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|o| {
+                (o.base_asset == book.want_asset && o.quote_asset == book.have_asset)
+                    || (o.base_asset == book.have_asset && o.quote_asset == book.want_asset)
+            })
+            .map(|o| o.slope_24h_pct);
+        let plan = build_trade_plan(
+            &book,
+            &cfg.flip_strategy,
+            budget,
+            &budget_curr,
+            div_ex,
+            chaos_ex,
+            slope,
+        );
+        *self.trade_plan.lock().unwrap() = plan.clone();
+        plan
+    }
+
+    pub async fn refresh_leagues_internal(&self) -> Vec<LeagueInfo> {
+        match self.market.fetch_leagues().await {
+            Ok(leagues) if !leagues.is_empty() => {
+                *self.available_leagues.lock().unwrap() = leagues.clone();
+                leagues
+            }
+            _ => self.available_leagues.lock().unwrap().clone(),
         }
     }
 
     pub async fn refresh_market_internal(&self) -> Result<(Vec<MarketPair>, Vec<SourceHealth>), String> {
-        let league = self.config.lock().unwrap().league.clone();
-        let res = {
-            // Avoid holding Mutex across await by cloning only what we need before/after
-            self.market.refresh_all(&league, None).await
-        };
-        {
+        let cfg = self.config.lock().unwrap().clone();
+        let league = cfg.league.clone();
+        let bundle = self.market.fetch_raw_bundles(&league).await;
+        let mut res = {
             let mut db = self.db.lock().unwrap();
-            let rows: Vec<MarketSnapshotInput> = res
-                .pairs
-                .iter()
-                .map(|p| MarketSnapshotInput {
-                    pair_id: p.id.clone(),
-                    base_asset: p.base_asset.clone(),
-                    quote_asset: p.quote_asset.clone(),
-                    vwap_rate: p.vwap_rate,
-                    low_rate: p.low_rate,
-                    high_rate: p.high_rate,
-                    hourly_volume_div: p.hourly_volume_div,
-                    spread_pct: p.spread_pct,
-                    payload_json: serde_json::to_string(p).unwrap_or_else(|_| "{}".into()),
-                    captured_at: res.updated_at_ms,
-                })
-                .collect();
-            let _ = db.insert_market_snapshots(&res.league, "GGG+SCOUT", &rows);
+            self.market
+                .finalize_refresh_bundle(&league, bundle, Some(&mut db))
+        };
+        if res.divine_to_exalt > 0.0 {
+            *self.divine_to_exalt.lock().unwrap() = res.divine_to_exalt;
         }
+        if res.chaos_to_exalt > 0.0 {
+            *self.chaos_to_exalt.lock().unwrap() = res.chaos_to_exalt;
+        }
+        crate::market::enrich_pairs_with_budget(
+            &mut res.pairs,
+            cfg.budget_amount,
+            &cfg.budget_currency,
+            res.divine_to_exalt,
+            res.chaos_to_exalt,
+        );
         *self.opportunities.lock().unwrap() = res.pairs.clone();
         *self.source_health.lock().unwrap() = res.sources.clone();
+        if !res.catalog_items.is_empty() {
+            *self.currency_catalog.lock().unwrap() = res.catalog_items.clone();
+        }
+        {
+            let mut ledger = self.ledger.lock().unwrap();
+            if res.divine_to_exalt > 0.0 {
+                ledger.set_ex_per_div(res.divine_to_exalt);
+            }
+            for item in &res.catalog_items {
+                if item.price_ex > 0.0 {
+                    ledger.set_asset_price_ex(&item.asset_id, item.price_ex);
+                }
+            }
+        }
         Ok((res.pairs, res.sources))
+    }
+
+    pub fn build_pinned_market_book(&self, pair: &MarketPair) -> (LiveOrderBook, Vec<FlipPathway>) {
+        let mut available = Vec::new();
+        let mut competing = Vec::new();
+        if pair.low_rate > 0.0 && pair.high_rate > 0.0 {
+            let stock = (pair.hourly_volume_div.max(10.0) * 10.0).round() as i64;
+            available.push(crate::ocr_onnx::TierPayload {
+                left: 1.0,
+                right: pair.high_rate,
+                stock,
+                is_tail: false,
+                bbox: None,
+            });
+            competing.push(crate::ocr_onnx::TierPayload {
+                left: 1.0,
+                right: pair.low_rate,
+                stock,
+                is_tail: false,
+                bbox: None,
+            });
+        }
+        let book = LiveOrderBook {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp_ms: Utc::now().timestamp_millis(),
+            want_asset: pair.base_asset.clone(),
+            have_asset: pair.quote_asset.clone(),
+            want_name: Some(pair.base_name.clone()),
+            have_name: Some(pair.quote_name.clone()),
+            want_icon_url: pair.base_icon_url.clone(),
+            have_icon_url: pair.quote_icon_url.clone(),
+            market_ratio: pair.vwap_rate,
+            available,
+            competing,
+            is_live: false,
+        };
+        let held_have = self
+            .ledger
+            .lock()
+            .unwrap()
+            .balance_of(&book.have_asset)
+            .map(|b| b.free_qty)
+            .filter(|q| *q > 0.0)
+            .unwrap_or(100.0);
+        let pathways = solve_live_book_pathways(&book, held_have, Some(pair.vwap_rate));
+        (book, pathways)
     }
 
     pub fn rescan_live_ratio_internal(&self) -> Result<(LiveOrderBook, Vec<FlipPathway>), String> {
@@ -486,11 +633,37 @@ impl AppState {
         let boxes = eng.scan_rgb(&img, 1.0)?;
         let parsed = parse_order_book(&boxes);
 
+        let prev_pinned = self.pinned_book.lock().unwrap().clone();
+        let (want_asset, have_asset, want_name, have_name, want_icon_url, have_icon_url) =
+            if let Some(prev) = prev_pinned {
+                (
+                    prev.want_asset,
+                    prev.have_asset,
+                    prev.want_name,
+                    prev.have_name,
+                    prev.want_icon_url,
+                    prev.have_icon_url,
+                )
+            } else {
+                (
+                    "divine".to_string(),
+                    "exalted".to_string(),
+                    Some("Divine Orb".to_string()),
+                    Some("Exalted Orb".to_string()),
+                    None,
+                    None,
+                )
+            };
+
         let book = LiveOrderBook {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp_ms: Utc::now().timestamp_millis(),
-            want_asset: "divine_orb".to_string(),
-            have_asset: "exalted_orb".to_string(),
+            want_asset,
+            have_asset,
+            want_name,
+            have_name,
+            want_icon_url,
+            have_icon_url,
             market_ratio: parsed
                 .available
                 .first()
@@ -515,6 +688,7 @@ impl AppState {
         *self.pathways.lock().unwrap() = pathways.clone();
         *self.overlay_dismissed.lock().unwrap() = false;
         *self.last_alt_scan_ms.lock().unwrap() = book.timestamp_ms;
+        self.recompute_pinned_trade_plan();
 
         let mut hist = self.scan_history.lock().unwrap();
         hist.insert(0, book.clone());
@@ -550,6 +724,54 @@ impl AppState {
         *self.alt_tooltip_active.lock().unwrap() = frame.alt_tooltip_active;
 
         Ok((frame.slots, frame.alt_tooltip_active, wallet))
+    }
+
+    pub async fn render_board_previews_internal(&self) -> Result<(String, String), String> {
+        let cfg = self.config.lock().unwrap().clone();
+        let opps = self.opportunities.lock().unwrap().clone();
+        let sources = self.source_health.lock().unwrap().clone();
+        let div_ex = self
+            .ledger
+            .lock()
+            .unwrap()
+            .price_ex_of("divine")
+            .max(1.0);
+
+        let ggg_pairs: Vec<MarketPair> = opps
+            .iter()
+            .filter(|p| p.source.to_uppercase().contains("GGG"))
+            .cloned()
+            .collect();
+        let scout_pairs: Vec<MarketPair> = opps
+            .iter()
+            .filter(|p| p.source.to_uppercase().contains("SCOUT"))
+            .cloned()
+            .collect();
+
+        let icons = prefetch_board_icons(&opps, &self.paths.icons_cache_dir).await;
+        let ggg_png = render_market_board_png(
+            "GGG OFFICIAL  •  LIMIT & VWAP",
+            "Hourly Exchange Digest",
+            &cfg.league,
+            &ggg_pairs,
+            &sources,
+            div_ex,
+            &icons,
+        )?;
+        let scout_png = render_market_board_png(
+            "POE2SCOUT  •  INTRA-HOUR PULSE",
+            "Live SnapshotPairs",
+            &cfg.league,
+            &scout_pairs,
+            &sources,
+            div_ex,
+            &icons,
+        )?;
+
+        Ok((
+            format!("data:image/png;base64,{}", BASE64.encode(&ggg_png)),
+            format!("data:image/png;base64,{}", BASE64.encode(&scout_png)),
+        ))
     }
 }
 
@@ -665,7 +887,8 @@ impl ServiceBridge for AppState {
                     let pathways = solve_live_book_pathways(&found, 100.0, None);
                     *self.pinned_book.lock().unwrap() = Some(found.clone());
                     *self.pathways.lock().unwrap() = pathways.clone();
-                    Ok(json!({ "pinnedBook": found, "pathways": pathways }))
+                    let trade_plan = self.recompute_pinned_trade_plan();
+                    Ok(json!({ "pinnedBook": found, "pathways": pathways, "tradePlan": trade_plan }))
                 }
                 "market_pin" => {
                     let pair_id = body.get("pairId").and_then(|v| v.as_str()).unwrap_or("");
@@ -677,20 +900,11 @@ impl ServiceBridge for AppState {
                         .find(|p| p.id == pair_id)
                         .cloned()
                         .ok_or_else(|| "Market pair not found".to_string())?;
-                    let book = LiveOrderBook {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        timestamp_ms: Utc::now().timestamp_millis(),
-                        want_asset: pair.base_asset,
-                        have_asset: pair.quote_asset,
-                        market_ratio: pair.vwap_rate,
-                        available: vec![],
-                        competing: vec![],
-                        is_live: false,
-                    };
-                    let pathways = solve_live_book_pathways(&book, 100.0, Some(pair.vwap_rate));
+                    let (book, pathways) = self.build_pinned_market_book(&pair);
                     *self.pinned_book.lock().unwrap() = Some(book.clone());
                     *self.pathways.lock().unwrap() = pathways.clone();
-                    Ok(json!({ "pinnedBook": book, "pathways": pathways }))
+                    let trade_plan = self.recompute_pinned_trade_plan();
+                    Ok(json!({ "pinnedBook": book, "pathways": pathways, "tradePlan": trade_plan }))
                 }
                 "exchange_scan" => {
                     let (slots, alt_active, wallet) = self.scan_exchange_slots_internal()?;
@@ -731,20 +945,47 @@ impl ServiceBridge for AppState {
                     let asset_id = body.get("assetId").and_then(|v| v.as_str()).unwrap_or("");
                     let display_name = body.get("displayName").and_then(|v| v.as_str()).unwrap_or("");
                     let free_qty = body.get("freeQty").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let locked_qty = body.get("lockedQty").and_then(|v| v.as_f64());
+                    let avg_cost_ex = body.get("avgCostEx").and_then(|v| v.as_f64());
                     let summary = {
                         let mut ledger = self.ledger.lock().unwrap();
-                        ledger.set_balance_free(asset_id, display_name, free_qty, Utc::now().timestamp_millis());
+                        ledger.set_balance_full(
+                            asset_id,
+                            display_name,
+                            free_qty,
+                            locked_qty,
+                            avg_cost_ex,
+                            Utc::now().timestamp_millis(),
+                        );
                         ledger.summary()
                     };
                     self.persist_ledger_to_db(&summary);
                     Ok(serde_json::to_value(summary).unwrap_or(Value::Null))
+                }
+                "session_toggle" => {
+                    let active = body
+                        .get("active")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or_else(|| !*self.session_active.lock().unwrap());
+                    *self.session_active.lock().unwrap() = active;
+                    Ok(json!({ "sessionActive": active }))
                 }
                 "discord_post" => {
                     let cfg = self.config.lock().unwrap().clone();
                     let opps = self.opportunities.lock().unwrap().clone();
                     let sources = self.source_health.lock().unwrap().clone();
                     let secrets_clone = self.secrets.lock().unwrap().clone();
-                    let res = publish_board(&cfg, &secrets_clone, &opps, &sources, true).await?;
+                    let div_ex = self.ledger.lock().unwrap().price_ex_of("divine").max(1.0);
+                    let res = publish_board(
+                        &cfg,
+                        &secrets_clone,
+                        &opps,
+                        &sources,
+                        div_ex,
+                        &self.paths.icons_cache_dir,
+                        true,
+                    )
+                    .await?;
                     if let Some(ref mid) = res.message_id {
                         let mut cfg_mut = self.config.lock().unwrap();
                         cfg_mut.discord_message_id = mid.clone();
@@ -753,6 +994,13 @@ impl ServiceBridge for AppState {
                     Ok(json!({
                         "messageId": res.message_id.unwrap_or_default(),
                         "status": if res.posted { "posted" } else { res.skipped_reason.as_deref().unwrap_or("skipped") }
+                    }))
+                }
+                "discord_board_png" => {
+                    let (ggg_url, scout_url) = self.render_board_previews_internal().await?;
+                    Ok(json!({
+                        "gggDataUrl": ggg_url,
+                        "scoutDataUrl": scout_url,
                     }))
                 }
                 "diag_snapshot" => {
@@ -766,6 +1014,16 @@ impl ServiceBridge for AppState {
                         .map_err(|e| format!("Invalid AppConfig: {e}"))?;
                     self.db.lock().unwrap().save_config(&next)?;
                     *self.config.lock().unwrap() = next.clone();
+                    let div_ex = *self.divine_to_exalt.lock().unwrap();
+                    let chaos_ex = *self.chaos_to_exalt.lock().unwrap();
+                    crate::market::enrich_pairs_with_budget(
+                        &mut self.opportunities.lock().unwrap(),
+                        next.budget_amount,
+                        &next.budget_currency,
+                        div_ex,
+                        chaos_ex,
+                    );
+                    self.recompute_pinned_trade_plan();
                     Ok(serde_json::to_value(next).unwrap_or(Value::Null))
                 }
                 "save_secret" => {
@@ -825,6 +1083,64 @@ impl ServiceBridge for AppState {
                     let cfg_json = generate_mcp_client_config(port, &token);
                     Ok(json!({ "configJson": cfg_json }))
                 }
+                "market_leagues" => {
+                    let leagues = self.refresh_leagues_internal().await;
+                    Ok(serde_json::to_value(leagues).unwrap_or(json!([])))
+                }
+                "market_simulate" => {
+                    let legs: Vec<RouteLegInput> = serde_json::from_value(
+                        body.get("legs").cloned().unwrap_or(json!([])),
+                    )
+                    .map_err(|e| format!("Invalid legs: {e}"))?;
+                    let budget_amount = body.get("budgetAmount").and_then(|v| v.as_f64()).unwrap_or(100.0);
+                    let budget_currency = body.get("budgetCurrency").and_then(|v| v.as_str()).unwrap_or("exalted");
+                    let div_ex = *self.divine_to_exalt.lock().unwrap();
+                    let chaos_ex = *self.chaos_to_exalt.lock().unwrap();
+                    let plan = simulate_route_execution(&legs, budget_amount, budget_currency, div_ex, chaos_ex);
+                    Ok(serde_json::to_value(plan).unwrap_or(Value::Null))
+                }
+                "market_history" => {
+                    let pair_id = body.get("pairId").and_then(|v| v.as_str()).unwrap_or("");
+                    let league = self.config.lock().unwrap().league.clone();
+                    let since_ms = Utc::now().timestamp_millis() - 48 * 3600 * 1000;
+                    let pts = self.db.lock().unwrap().load_pair_history(&league, pair_id, since_ms)?;
+                    Ok(serde_json::to_value(pts).unwrap_or(json!([])))
+                }
+                "live_recompute" => {
+                    if let Some(strat) = body.get("strategy").and_then(|v| v.as_str()) {
+                        let mut cfg = self.config.lock().unwrap();
+                        cfg.flip_strategy = strat.to_string();
+                        let _ = self.db.lock().unwrap().save_config(&cfg);
+                    }
+                    let plan = self.recompute_pinned_trade_plan();
+                    let pathways = self.pathways.lock().unwrap().clone();
+                    Ok(json!({ "tradePlan": plan, "pathways": pathways }))
+                }
+                "wallet_log_trade" => {
+                    let spent_asset = body.get("spentAsset").and_then(|v| v.as_str()).unwrap_or("");
+                    let spent_name = body.get("spentName").and_then(|v| v.as_str()).unwrap_or(spent_asset);
+                    let spent_qty = body.get("spentQty").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let received_asset = body.get("receivedAsset").and_then(|v| v.as_str()).unwrap_or("");
+                    let received_name = body.get("receivedName").and_then(|v| v.as_str()).unwrap_or(received_asset);
+                    let received_qty = body.get("receivedQty").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let note = body.get("note").and_then(|v| v.as_str()).unwrap_or("Manual Live Pathway trade");
+                    let summary = {
+                        let mut ledger = self.ledger.lock().unwrap();
+                        ledger.record_manual_trade(
+                            spent_asset,
+                            spent_name,
+                            spent_qty,
+                            received_asset,
+                            received_name,
+                            received_qty,
+                            note,
+                            Utc::now().timestamp_millis(),
+                        );
+                        ledger.summary()
+                    };
+                    self.persist_ledger_to_db(&summary);
+                    Ok(serde_json::to_value(summary).unwrap_or(Value::Null))
+                }
                 _ => Err(format!("Unknown action '{action}'")),
             }
         })
@@ -841,8 +1157,9 @@ fn get_app_snapshot(state: State<'_, Arc<AppState>>) -> Value {
 #[tauri::command]
 fn rescan_live_ratio(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<Value, String> {
     let (book, pathways) = state.rescan_live_ratio_internal()?;
+    let trade_plan = state.trade_plan.lock().unwrap().clone();
     let hist = state.scan_history.lock().unwrap().clone();
-    let payload = json!({ "pinnedBook": book, "pathways": pathways, "scanHistory": hist });
+    let payload = json!({ "pinnedBook": book, "pathways": pathways, "tradePlan": trade_plan, "scanHistory": hist });
     let _ = app.emit("live-scan-update", &payload);
     let _ = app.emit("overlay-update", state.build_overlay_payload());
     Ok(payload)
@@ -861,7 +1178,8 @@ fn pin_live_book(app: AppHandle, state: State<'_, Arc<AppState>>, book_id: Strin
     let pathways = solve_live_book_pathways(&found, 100.0, None);
     *state.pinned_book.lock().unwrap() = Some(found.clone());
     *state.pathways.lock().unwrap() = pathways.clone();
-    let payload = json!({ "pinnedBook": found, "pathways": pathways });
+    let trade_plan = state.recompute_pinned_trade_plan();
+    let payload = json!({ "pinnedBook": found, "pathways": pathways, "tradePlan": trade_plan });
     let _ = app.emit("live-scan-update", &payload);
     let _ = app.emit("overlay-update", state.build_overlay_payload());
     Ok(payload)
@@ -877,20 +1195,11 @@ fn pin_market_pair(app: AppHandle, state: State<'_, Arc<AppState>>, pair_id: Str
         .find(|p| p.id == pair_id)
         .cloned()
         .ok_or_else(|| "Market pair not found".to_string())?;
-    let book = LiveOrderBook {
-        id: uuid::Uuid::new_v4().to_string(),
-        timestamp_ms: Utc::now().timestamp_millis(),
-        want_asset: pair.base_asset,
-        have_asset: pair.quote_asset,
-        market_ratio: pair.vwap_rate,
-        available: vec![],
-        competing: vec![],
-        is_live: false,
-    };
-    let pathways = solve_live_book_pathways(&book, 100.0, Some(pair.vwap_rate));
+    let (book, pathways) = state.build_pinned_market_book(&pair);
     *state.pinned_book.lock().unwrap() = Some(book.clone());
     *state.pathways.lock().unwrap() = pathways.clone();
-    let payload = json!({ "pinnedBook": book, "pathways": pathways });
+    let trade_plan = state.recompute_pinned_trade_plan();
+    let payload = json!({ "pinnedBook": book, "pathways": pathways, "tradePlan": trade_plan });
     let _ = app.emit("live-scan-update", &payload);
     Ok(payload)
 }
@@ -947,10 +1256,19 @@ fn update_wallet_balance(
     asset_id: String,
     display_name: String,
     free_qty: f64,
+    locked_qty: Option<f64>,
+    avg_cost_ex: Option<f64>,
 ) -> Result<WalletSummary, String> {
     let summary = {
         let mut ledger = state.ledger.lock().unwrap();
-        ledger.set_balance_free(&asset_id, &display_name, free_qty, Utc::now().timestamp_millis());
+        ledger.set_balance_full(
+            &asset_id,
+            &display_name,
+            free_qty,
+            locked_qty,
+            avg_cost_ex,
+            Utc::now().timestamp_millis(),
+        );
         ledger.summary()
     };
     state.persist_ledger_to_db(&summary);
@@ -961,9 +1279,23 @@ fn update_wallet_balance(
 }
 
 #[tauri::command]
+fn toggle_trading_session(
+    state: State<'_, Arc<AppState>>,
+    active: bool,
+) -> Value {
+    *state.session_active.lock().unwrap() = active;
+    json!({ "sessionActive": active })
+}
+
+#[tauri::command]
 async fn refresh_market_feeds(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
     let (opps, sources) = state.refresh_market_internal().await?;
     Ok(json!({ "opportunities": opps, "sourceHealth": sources }))
+}
+
+#[tauri::command]
+async fn get_poe2_leagues(state: State<'_, Arc<AppState>>) -> Result<Vec<LeagueInfo>, String> {
+    Ok(state.refresh_leagues_internal().await)
 }
 
 #[tauri::command]
@@ -972,16 +1304,51 @@ async fn post_discord_board(state: State<'_, Arc<AppState>>) -> Result<Value, St
 }
 
 #[tauri::command]
-fn start_calibration(
+async fn get_discord_board_previews(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    state.api_action("discord_board_png", Value::Null).await
+}
+
+#[tauri::command]
+async fn start_calibration(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     target: String,
+    delay_secs: Option<u64>,
 ) -> Result<CalibrationStatePayload, String> {
-    let img = capture_fullscreen_rgb()?;
+    let delay = delay_secs.unwrap_or_else(|| state.config.lock().unwrap().calibration_delay_secs);
+    if delay > 0 {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.minimize();
+        }
+        if let Some(ov) = app.get_webview_window("overlay") {
+            let _ = ov.set_ignore_cursor_events(true);
+            let _ = ov.show();
+        }
+        for rem in (1..=delay).rev() {
+            let cd = CalibrationStatePayload {
+                active: true,
+                phase: "countdown".to_string(),
+                remaining_sec: rem,
+                target: Some(target.clone()),
+                background_data_url: None,
+                screen_width: None,
+                screen_height: None,
+            };
+            *state.calibration.lock().unwrap() = cd.clone();
+            let _ = app.emit("calibration-state", &cd);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    let img = tokio::task::spawn_blocking(capture_fullscreen_rgb)
+        .await
+        .map_err(|e| format!("Capture task failed: {e}"))??;
     let data_url = rgb_to_png_data_url(&img)?;
     let vb = get_virtual_screen_bounds();
     let payload = CalibrationStatePayload {
         active: true,
+        phase: "snip".to_string(),
+        remaining_sec: 0,
         target: Some(target),
         background_data_url: Some(data_url),
         screen_width: Some(vb.w),
@@ -1021,6 +1388,11 @@ fn complete_calibration(
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.set_ignore_cursor_events(true);
     }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
     let _ = app.emit("calibration-state", &reset);
     Ok(cfg)
 }
@@ -1032,7 +1404,82 @@ fn cancel_calibration(app: AppHandle, state: State<'_, Arc<AppState>>) {
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.set_ignore_cursor_events(true);
     }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
     let _ = app.emit("calibration-state", &reset);
+}
+
+#[tauri::command]
+async fn simulate_execution(
+    state: State<'_, Arc<AppState>>,
+    legs: Vec<RouteLegInput>,
+    budget_amount: f64,
+    budget_currency: String,
+) -> Result<Value, String> {
+    state
+        .api_action(
+            "market_simulate",
+            json!({ "legs": legs, "budgetAmount": budget_amount, "budgetCurrency": budget_currency }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_pair_history(
+    state: State<'_, Arc<AppState>>,
+    pair_id: String,
+) -> Result<Value, String> {
+    state
+        .api_action("market_history", json!({ "pairId": pair_id }))
+        .await
+}
+
+#[tauri::command]
+async fn log_manual_trade(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    spent_asset: String,
+    spent_name: String,
+    spent_qty: f64,
+    received_asset: String,
+    received_name: String,
+    received_qty: f64,
+    note: String,
+) -> Result<Value, String> {
+    let wallet = state
+        .api_action(
+            "wallet_log_trade",
+            json!({
+                "spentAsset": spent_asset,
+                "spentName": spent_name,
+                "spentQty": spent_qty,
+                "receivedAsset": received_asset,
+                "receivedName": received_name,
+                "receivedQty": received_qty,
+                "note": note,
+            }),
+        )
+        .await?;
+    let slots = state.last_slots.lock().unwrap().clone();
+    let alt = *state.alt_tooltip_active.lock().unwrap();
+    let _ = app.emit("ledger-update", json!({ "slots": slots, "altTooltipActive": alt, "wallet": wallet }));
+    Ok(wallet)
+}
+
+#[tauri::command]
+async fn recompute_live_plan(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    strategy: String,
+) -> Result<Value, String> {
+    let res = state
+        .api_action("live_recompute", json!({ "strategy": strategy }))
+        .await?;
+    let _ = app.emit("overlay-update", state.build_overlay_payload());
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1058,6 +1505,16 @@ async fn save_debug_snapshot(state: State<'_, Arc<AppState>>, label: String) -> 
 async fn save_config(state: State<'_, Arc<AppState>>, config: AppConfig) -> Result<AppConfig, String> {
     state.db.lock().unwrap().save_config(&config)?;
     *state.config.lock().unwrap() = config.clone();
+    let div_ex = *state.divine_to_exalt.lock().unwrap();
+    let chaos_ex = *state.chaos_to_exalt.lock().unwrap();
+    crate::market::enrich_pairs_with_budget(
+        &mut state.opportunities.lock().unwrap(),
+        config.budget_amount,
+        &config.budget_currency,
+        div_ex,
+        chaos_ex,
+    );
+    state.recompute_pinned_trade_plan();
     Ok(config)
 }
 
@@ -1193,16 +1650,18 @@ fn dismiss_overlay(app: AppHandle, state: State<'_, Arc<AppState>>) {
 }
 
 /// Runs Hideout Warrior in pure headless server mode (`--headless`) without opening Tauri GUI windows.
-pub fn run_headless(data_dir_override: Option<String>) {
+pub fn run_headless(data_dir_override: Option<String>, port_override: Option<u16>) {
     let _ = cleanup_old_exe_on_boot();
     let state = AppState::init(data_dir_override.as_deref(), Some(PathBuf::from("dist")))
         .expect("Failed to initialize Hideout Warrior headless state");
     let cfg = state.config.lock().unwrap().clone();
+    let port = port_override.unwrap_or(cfg.hub_port);
 
     let rt = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
     rt.block_on(async move {
         let state_bg = Arc::clone(&state);
         tokio::spawn(async move {
+            let _ = state_bg.refresh_leagues_internal().await;
             loop {
                 let _ = state_bg.refresh_market_internal().await;
                 let interval = state_bg.config.lock().unwrap().discord_interval_mins.max(5);
@@ -1210,7 +1669,7 @@ pub fn run_headless(data_dir_override: Option<String>) {
             }
         });
         let bridge: Arc<dyn ServiceBridge> = state;
-        let _ = start_http_server(bridge, cfg.hub_port, cfg.bind_tailscale).await;
+        let _ = start_http_server(bridge, port, cfg.bind_tailscale).await;
     });
 }
 
@@ -1233,7 +1692,7 @@ pub fn run() {
     let state_for_poll = Arc::clone(&app_state);
 
     tauri::Builder::default()
-        .manage(app_state)
+        .manage(app_state.clone())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -1248,8 +1707,47 @@ pub fn run() {
                 }
             }
         })
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin({
+            use tauri_plugin_global_shortcut::{Code, ShortcutState};
+            let state_for_hk = Arc::clone(&app_state);
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F8) {
+                        if let Ok((book, pathways)) = state_for_hk.rescan_live_ratio_internal() {
+                            let trade_plan = state_for_hk.trade_plan.lock().unwrap().clone();
+                            let hist = state_for_hk.scan_history.lock().unwrap().clone();
+                            let _ = app.emit(
+                                "live-scan-update",
+                                json!({ "pinnedBook": book, "pathways": pathways, "tradePlan": trade_plan, "scanHistory": hist }),
+                            );
+                            let _ = app.emit("overlay-update", state_for_hk.build_overlay_payload());
+                        }
+                    } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F9) {
+                        let mut dismissed = state_for_hk.overlay_dismissed.lock().unwrap();
+                        *dismissed = !*dismissed;
+                        drop(dismissed);
+                        let _ = app.emit("overlay-update", state_for_hk.build_overlay_payload());
+                    } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F10) {
+                        let mut sess = state_for_hk.session_active.lock().unwrap();
+                        *sess = !*sess;
+                        let active = *sess;
+                        drop(sess);
+                        let _ = app.emit("session-update", json!({ "sessionActive": active }));
+                    }
+                })
+                .build()
+        })
         .setup(move |app| {
+            {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                let gs = app.global_shortcut();
+                let _ = gs.register("F8");
+                let _ = gs.register("F9");
+                let _ = gs.register("F10");
+            }
             let show_item = MenuItem::with_id(app, "tray_show", "Show Hideout Warrior", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "Quit Hideout Warrior", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -1301,17 +1799,41 @@ pub fn run() {
 
             // Embedded Axum HTTP + MCP server
             let cfg = state_for_server.config.lock().unwrap().clone();
+            let state_for_market = Arc::clone(&state_for_server);
+            let app_for_market = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let bridge: Arc<dyn ServiceBridge> = state_for_server;
                 let _ = start_http_server(bridge, cfg.hub_port, cfg.bind_tailscale).await;
             });
 
-            // Background Alt-hold & overlay linger emitter
+            // Auto-refresh leagues & market feeds on boot and every 15 minutes
+            tauri::async_runtime::spawn(async move {
+                let leagues = state_for_market.refresh_leagues_internal().await;
+                loop {
+                    if let Ok((opps, sources)) = state_for_market.refresh_market_internal().await {
+                        let catalog = state_for_market.currency_catalog.lock().unwrap().clone();
+                        let _ = app_for_market.emit(
+                            "market-update",
+                            json!({
+                                "opportunities": opps,
+                                "sourceHealth": sources,
+                                "availableLeagues": leagues,
+                                "currencyCatalog": catalog,
+                            }),
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+                }
+            });
+
+            // Background Alt-hold, active trading session slot poller & overlay linger emitter
             let app_handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut was_alt = false;
+                let mut tick: u32 = 0;
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
+                    tick = tick.wrapping_add(1);
                     let alt = is_alt_held();
                     if alt && !was_alt {
                         if let Ok((book, pathways)) = state_for_poll.rescan_live_ratio_internal() {
@@ -1319,6 +1841,14 @@ pub fn run() {
                             let _ = app_handle.emit(
                                 "live-scan-update",
                                 json!({ "pinnedBook": book, "pathways": pathways, "scanHistory": hist }),
+                            );
+                        }
+                    }
+                    if !alt && tick % 8 == 0 && *state_for_poll.session_active.lock().unwrap() {
+                        if let Ok((slots, alt_active, wallet)) = state_for_poll.scan_exchange_slots_internal() {
+                            let _ = app_handle.emit(
+                                "ledger-update",
+                                json!({ "slots": slots, "altTooltipActive": alt_active, "wallet": wallet }),
                             );
                         }
                     }
@@ -1338,8 +1868,11 @@ pub fn run() {
             scan_i_have_picker,
             seed_wallet_balances,
             update_wallet_balance,
+            toggle_trading_session,
             refresh_market_feeds,
+            get_poe2_leagues,
             post_discord_board,
+            get_discord_board_previews,
             start_calibration,
             complete_calibration,
             cancel_calibration,
@@ -1358,6 +1891,10 @@ pub fn run() {
             start_openrouter_pkce,
             get_overlay_state,
             dismiss_overlay,
+            simulate_execution,
+            get_pair_history,
+            log_manual_trade,
+            recompute_live_plan,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hideout Warrior");
@@ -1387,6 +1924,9 @@ mod tests {
         assert!(obj.get("scanHistory").and_then(|v| v.as_array()).is_some());
         assert!(obj.get("opportunities").and_then(|v| v.as_array()).is_some());
         assert!(obj.get("sourceHealth").and_then(|v| v.as_array()).is_some());
+        assert!(obj.get("availableLeagues").and_then(|v| v.as_array()).is_some());
+        assert!(obj.get("currencyCatalog").and_then(|v| v.as_array()).is_some());
+        assert!(obj.get("sessionActive").and_then(|v| v.as_bool()).is_some());
         assert!(obj.get("iconHashes").and_then(|v| v.as_array()).is_some());
 
         let wallet = obj.get("wallet").and_then(|v| v.as_object()).expect("wallet must be an object");

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { getCurrencyStyle } from '@/lib/format';
 
@@ -18,13 +19,19 @@ export function CurrencyIcon({
   desaturated = false,
   className,
 }: CurrencyIconProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [iconUrl]);
+
   const style = getCurrencyStyle(assetId, displayName);
   const sizeClass =
     size === 'sm'
       ? 'h-[22px] w-[22px] rounded-[6px] text-[9.5px]'
       : 'h-[28px] w-[28px] rounded-[8px] text-[11px]';
 
-  if (iconUrl) {
+  if (iconUrl && !imgFailed) {
     return (
       <span
         className={cn(
@@ -38,6 +45,7 @@ export function CurrencyIcon({
         <img
           src={iconUrl}
           alt={displayName || assetId}
+          onError={() => setImgFailed(true)}
           className="h-full w-full object-contain p-0.5"
         />
       </span>
