@@ -1,21 +1,30 @@
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-venv/
-build/
+# Dependencies & build artifacts
+node_modules/
 dist/
-*.spec.bak
-config.json
-temp/
-.pytest_cache/
-.DS_Store
+dist-release/
+src-tauri/target/
+src-tauri/gen/
+
+# Runtime data, secrets, and logs
+data/
 .env
+.env.*
+*.log
+*.db
+*.db-shm
+*.db-wal
+
+# Local temp & scratch
+temp/
+.DS_Store
+Thumbs.db
+
+# Downloaded ONNX OCR models (staged at build time for embed-models)
+src-tauri/models/*.onnx
+
+# Legacy/local Python virtualenvs if present on disk
+.venv/
 .venv-bot/
 .venv-ocr/
-web/node_modules/
-data/
-desktop/node_modules/
-desktop/dist/
-desktop/src-tauri/target/
-desktop/src-tauri/models/*.onnx
+__pycache__/
+*.py[cod]

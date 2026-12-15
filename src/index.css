@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-canvas: #09090b;
+  --color-sidebar: #0d0d10;
+  --color-surface: #111113;
+  --color-surface-2: #141417;
+  --color-surface-hover: #1a1a1f;
+  --color-inset: #0c0c0e;
+
+  --color-hairline: #27272a;
+  --color-subtle: #1e1e22;
+  --color-strong: #3f3f46;
+
+  --color-gold: #d4af37;
+  --color-gold-bright: #e5c354;
+  --color-emerald: #10b981;
+  --color-rose: #f43f5e;
+  --color-amber: #f59e0b;
+  --color-indigo: #818cf8;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* Shadcn / Cult-UI Obsidian & Gold Tokens */
+  --bg-canvas: #09090b;
+  --bg-sidebar: #0d0d10;
+  --bg-surface: #111113;
+  --bg-surface-2: #141417;
+  --bg-surface-hover: #1a1a1f;
+  --bg-inset: #0c0c0e;
+
+  --border-hairline: #27272a;
+  --border-subtle: #1e1e22;
+  --border-strong: #3f3f46;
+
+  --text-primary: #fafafa;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --gold: #d4af37;
+  --gold-soft: rgba(212, 175, 55, 0.11);
+  --gold-border: rgba(212, 175, 55, 0.32);
+  --gold-bright: #e5c354;
+
+  --emerald: #10b981;
+  --emerald-soft: rgba(16, 185, 129, 0.11);
+  --emerald-border: rgba(16, 185, 129, 0.28);
+
+  --rose: #f43f5e;
+  --rose-soft: rgba(244, 63, 94, 0.11);
+  --rose-border: rgba(244, 63, 94, 0.3);
+
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.11);
+  --amber-border: rgba(245, 158, 11, 0.28);
+
+  --indigo: #818cf8;
+  --indigo-soft: rgba(129, 140, 248, 0.11);
+  --indigo-border: rgba(129, 140, 248, 0.28);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+}
+
+html,
+body {
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-hairline);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}

@@ -1,14 +1,25 @@
-name: Test and Build Hideout Warrior
+name: Build and Release Hideout Warrior
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
-  release:
-    types: [published]
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_mode:
+        description: "GitHub Release publishing mode"
+        type: choice
+        default: "none"
+        options:
+          - none
+          - prerelease
+          - release
+      tag:
+        description: "Release tag name (e.g. v1.0.0 or v1.0.0-rc.1); required when release_mode != none"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -21,15 +32,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-          cache-dependency-path: |
-            requirements-bot.txt
-            requirements-dev.txt
-
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -41,71 +43,99 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop/src-tauri
+          workspaces: src-tauri
 
-      - name: Build 8bitcn WebUI (web/dist)
-        working-directory: web
+      - name: Set up Python 3.11 for ONNX model staging
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install frontend dependencies & build UI
         run: |
-          npm ci
+          npm install
           npm run build
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt -r requirements-bot.txt
-
-      - name: Run Python automated tests & bot self-test
-        run: |
-          pytest -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PYTHONPATH = "src"
-          python -m hideout_warrior.bot --self-test
-
-      - name: Stage PP-OCRv4 ONNX models for compile-time embedding
+      - name: Stage PP-OCRv4 ONNX models for embed-models
         shell: pwsh
         run: |
-          pip install --no-deps rapidocr-onnxruntime
-          $modelsDir = python -c "import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path('purelib')) / 'rapidocr_onnxruntime' / 'models')"
-          New-Item -ItemType Directory -Force -Path "desktop/src-tauri/models" | Out-Null
-          Copy-Item -Force "$modelsDir/ch_PP-OCRv4_det_infer.onnx" "desktop/src-tauri/models/"
-          Copy-Item -Force "$modelsDir/ch_PP-OCRv4_rec_infer.onnx" "desktop/src-tauri/models/"
+          $det = "src-tauri/models/ch_PP-OCRv4_det_infer.onnx"
+          $rec = "src-tauri/models/ch_PP-OCRv4_rec_infer.onnx"
+          if (-not ((Test-Path $det) -and (Test-Path $rec))) {
+            pip install --no-deps rapidocr-onnxruntime
+            $modelsDir = python -c "import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path('purelib')) / 'rapidocr_onnxruntime' / 'models')"
+            New-Item -ItemType Directory -Force -Path "src-tauri/models" | Out-Null
+            Copy-Item -Force "$modelsDir/ch_PP-OCRv4_det_infer.onnx" "src-tauri/models/"
+            Copy-Item -Force "$modelsDir/ch_PP-OCRv4_rec_infer.onnx" "src-tauri/models/"
+          }
+          Get-Item "src-tauri/models/*.onnx" | Select-Object Name, Length
 
-      - name: Build 8bitcn Tauri Desktop UI & Overlay
-        working-directory: desktop
-        run: |
-          npm ci
-          npm run build
+      - name: Run Rust unit & fixture tests
+        working-directory: src-tauri
+        run: cargo test
 
-      - name: Build standalone Rust ONNX + Tauri Desktop Executable
-        working-directory: desktop/src-tauri
+      - name: Build single-binary hideout-warrior.exe
+        working-directory: src-tauri
         run: cargo build --release --features custom-protocol,embed-models
 
-      - name: Stage standalone HideoutWarrior-Desktop.exe
+      - name: Stage release binary and generate SHA256SUMS.txt
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Copy-Item -Force "desktop/src-tauri/target/release/hideout-warrior-desktop.exe" "dist/HideoutWarrior-Desktop.exe"
+          New-Item -ItemType Directory -Force -Path "dist-release" | Out-Null
+          Copy-Item -Force "src-tauri/target/release/hideout-warrior.exe" "dist-release/hideout-warrior.exe"
+          $hash = (Get-FileHash -Algorithm SHA256 "dist-release/hideout-warrior.exe").Hash.ToLower()
+          Set-Content -Path "dist-release/SHA256SUMS.txt" -Value "$hash  hideout-warrior.exe" -Encoding ascii
+          Get-Content "dist-release/SHA256SUMS.txt"
 
-      - name: Upload standalone desktop artifact
+      - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HideoutWarrior-Desktop-windows
-          path: dist/HideoutWarrior-Desktop.exe
+          name: hideout-warrior-windows
+          path: |
+            dist-release/hideout-warrior.exe
+            dist-release/SHA256SUMS.txt
 
-      - name: Attach to GitHub Release on tag or release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
+      - name: Resolve GitHub Release metadata
+        id: release_meta
+        shell: pwsh
+        run: |
+          $event = "${{ github.event_name }}"
+          $refName = "${{ github.ref_name }}"
+          $ref = "${{ github.ref }}"
+          $mode = "${{ inputs.release_mode }}"
+          $inputTag = "${{ inputs.tag }}".Trim()
+
+          $shouldRelease = "false"
+          $tagName = ""
+          $isPrerelease = "false"
+
+          if ($event -eq "push" -and $ref.StartsWith("refs/tags/v")) {
+            $shouldRelease = "true"
+            $tagName = $refName
+          } elseif ($event -eq "workflow_dispatch" -and $mode -and $mode -ne "none") {
+            $shouldRelease = "true"
+            if ($inputTag) {
+              $tagName = $inputTag
+            } else {
+              $tagName = "v1.0.0-build.${{ github.run_number }}"
+            }
+          }
+
+          if ($mode -eq "prerelease" -or $tagName -match "-(alpha|beta|rc)") {
+            $isPrerelease = "true"
+          }
+
+          "should_release=$shouldRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag_name=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish or overwrite GitHub Release assets
+        if: steps.release_meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
-          files: dist/HideoutWarrior-Desktop.exe
+          tag_name: ${{ steps.release_meta.outputs.tag_name }}
+          prerelease: ${{ steps.release_meta.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ steps.release_meta.outputs.is_prerelease != 'true' && 'true' || 'false' }}
           generate_release_notes: true
-
-      - name: Update rolling latest Release on main
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Hideout Warrior (Latest)
-          body: "Automated build from main branch (Standalone Tauri Rust ONNX Desktop + WebUI)."
-          prerelease: true
-          files: dist/HideoutWarrior-Desktop.exe
+          files: |
+            dist-release/hideout-warrior.exe
+            dist-release/SHA256SUMS.txt

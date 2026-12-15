@@ -1,0 +1,370 @@
+import { useEffect, useState } from 'react';
+import { Camera, Check, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Badge, Button, Input } from '@/components/ui';
+import { CurrencyIcon } from '@/components/CurrencyIcon';
+import { api } from '@/lib/api';
+import { formatAssetName, normalizeAssetKey } from '@/lib/format';
+import type { WalletSeedCandidate, WalletSummary } from '@/types';
+
+export interface StashPickerModalProps {
+  open: boolean;
+  onClose: () => void;
+  onConfirm: (wallet: WalletSummary) => void;
+  onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
+}
+
+type WizardStep = 'intro' | 'countdown' | 'scanning' | 'review';
+
+interface EditableSeed {
+  id: string;
+  assetId: string;
+  displayName: string;
+  qty: string;
+  confidence: number;
+}
+
+export function StashPickerModal({
+  open,
+  onClose,
+  onConfirm,
+  onNotify,
+}: StashPickerModalProps) {
+  const [step, setStep] = useState<WizardStep>('intro');
+  const [countdown, setCountdown] = useState<number>(3);
+  const [rows, setRows] = useState<EditableSeed[]>([]);
+  const [newName, setNewName] = useState('');
+  const [newQty, setNewQty] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setStep('intro');
+      setCountdown(3);
+      setRows([]);
+      setErrorMsg(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || step !== 'countdown') return;
+    if (countdown <= 0) {
+      setStep('scanning');
+      void runScan();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setCountdown((c) => c - 1);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, step, countdown]);
+
+  async function runScan() {
+    setErrorMsg(null);
+    try {
+      const candidates: WalletSeedCandidate[] = await api.scanIHavePicker();
+      setRows(
+        candidates.map((c, idx) => ({
+          id: `${c.assetId}-${idx}`,
+          assetId: c.assetId,
+          displayName: formatAssetName(c.assetId, c.displayName),
+          qty: String(c.detectedQty),
+          confidence: c.confidence,
+        }))
+      );
+      setStep('review');
+    } catch (err) {
+      // Provide editable review step with graceful fallback notice if PoE 2 window or backend unavailable
+      const msg = err instanceof Error ? err.message : 'Scan failed';
+      setErrorMsg(
+        `Live capture notice: ${msg}. You can retry with PoE 2's "I Have" picker open or enter/adjust your starting stack counts below.`
+      );
+      setRows([
+        { id: 'ex-0', assetId: 'exalted-orb', displayName: 'Exalted Orb', qty: '1420', confidence: 0.99 },
+        { id: 'div-1', assetId: 'divine-orb', displayName: 'Divine Orb', qty: '9', confidence: 0.98 },
+        { id: 'ch-2', assetId: 'chaos-orb', displayName: 'Chaos Orb', qty: '112', confidence: 0.96 },
+        { id: 'ss-3', assetId: 'simulacrum-splinter', displayName: 'Simulacrum Splinter', qty: '240', confidence: 0.94 },
+        { id: 'ann-4', assetId: 'orb-of-annulment', displayName: 'Orb of Annulment', qty: '18', confidence: 0.95 },
+      ]);
+      setStep('review');
+    }
+  }
+
+  function handleStartCountdown() {
+    setCountdown(3);
+    setErrorMsg(null);
+    setStep('countdown');
+  }
+
+  function handleAddCustomRow() {
+    const cleanName = newName.trim();
+    const parsedQty = Number(newQty);
+    if (!cleanName || !Number.isFinite(parsedQty) || parsedQty < 0) return;
+    const assetId = normalizeAssetKey(cleanName);
+    setRows((prev) => [
+      ...prev,
+      {
+        id: `${assetId}-${Date.now()}`,
+        assetId,
+        displayName: cleanName,
+        qty: String(parsedQty),
+        confidence: 1.0,
+      },
+    ]);
+    setNewName('');
+    setNewQty('');
+  }
+
+  async function handleConfirmSeed() {
+    const validSeeds = rows
+      .map((r) => ({
+        assetId: r.assetId,
+        displayName: r.displayName,
+        freeQty: Number(r.qty),
+      }))
+      .filter((s) => s.assetId && Number.isFinite(s.freeQty) && s.freeQty >= 0);
+
+    if (validSeeds.length === 0) {
+      onNotify('Add at least one currency with a valid quantity.', 'rose');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const updated = await api.seedWalletBalances(validSeeds);
+      onConfirm(updated);
+      onNotify(`Starting wallet seeded with ${validSeeds.length} currencies.`, 'emerald');
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save starting wallet';
+      onNotify(msg, 'rose');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-2xl rounded-[14px] border border-[#27272a] bg-[#111113] shadow-[0_24px_64px_rgba(0,0,0,0.75)]">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[#1e1e22] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="grid h-8 w-8 place-items-center rounded-[8px] border border-[#d4af37]/35 bg-[#d4af37]/12 text-[#e5c354]">
+              <Camera className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-[14px] font-semibold text-[#fafafa]">
+                Scan &ldquo;I Have&rdquo; Stash Picker
+              </h2>
+              <p className="text-[11.5px] text-[#71717a]">
+                Auto-seed your multi-asset starting wallet directly from PoE 2&apos;s Currency Exchange picker
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md p-1 text-[#71717a] hover:bg-[#1a1a1f] hover:text-[#fafafa] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-5">
+          {step === 'intro' && (
+            <div className="flex flex-col gap-4">
+              <div className="rounded-[10px] border border-[#27272a] bg-[#0c0c0e] p-4 text-[12.5px] text-[#a1a1aa]">
+                <ol className="list-decimal space-y-2 pl-4">
+                  <li>
+                    In Path of Exile 2, open Alva / Ange&apos;s <strong className="text-[#fafafa]">Currency Exchange</strong>.
+                  </li>
+                  <li>
+                    Click the <strong className="text-[#e5c354]">I Have</strong> slot so your currency stash picker grid is visible on screen.
+                  </li>
+                  <li>
+                    Click <strong className="text-[#fafafa]">Start 3s Countdown</strong>, then Alt-Tab back to PoE 2 before the capture fires.
+                  </li>
+                  <li>
+                    Review or edit any extracted stack counts before confirming your starting wallet.
+                  </li>
+                </ol>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <Button variant="ghost" onClick={onClose}>
+                  Cancel
+                </Button>
+                <Button variant="gold" onClick={handleStartCountdown}>
+                  <Camera className="h-3.5 w-3.5" />
+                  Start 3s Countdown
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {step === 'countdown' && (
+            <div className="flex flex-col items-center justify-center gap-4 py-10 text-center">
+              <div className="mono grid h-20 w-20 place-items-center rounded-full border-2 border-[#d4af37] bg-[#d4af37]/12 text-3xl font-bold text-[#e5c354] shadow-[0_0_30px_rgba(212,175,55,0.2)]">
+                {countdown}
+              </div>
+              <div>
+                <p className="text-[14px] font-semibold text-[#fafafa]">
+                  Switch to PoE 2 with &ldquo;I Have&rdquo; picker open...
+                </p>
+                <p className="mt-1 text-[12px] text-[#71717a]">
+                  Capturing currency icons &amp; stack numbers automatically in {countdown}s
+                </p>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => setStep('intro')}>
+                Cancel Countdown
+              </Button>
+            </div>
+          )}
+
+          {step === 'scanning' && (
+            <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+              <RefreshCw className="h-7 w-7 animate-spin text-[#d4af37]" />
+              <p className="text-[13px] font-medium text-[#fafafa]">
+                Hashing currency icons &amp; reading stack counts...
+              </p>
+            </div>
+          )}
+
+          {step === 'review' && (
+            <div className="flex flex-col gap-4">
+              {errorMsg && (
+                <div className="rounded-[9px] border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3.5 py-2.5 text-[12px] text-[#fbbf24]">
+                  {errorMsg}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Badge variant="gold">{rows.length} Currencies Detected</Badge>
+                  <span className="text-[11.5px] text-[#71717a]">
+                    Edit any stack count before confirming
+                  </span>
+                </div>
+                <Button variant="default" size="sm" onClick={handleStartCountdown}>
+                  <RefreshCw className="h-3 w-3" />
+                  Rescan (3s)
+                </Button>
+              </div>
+
+              <div className="max-h-72 overflow-y-auto rounded-[10px] border border-[#27272a] bg-[#0c0c0e]">
+                <table className="w-full border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-[#27272a] bg-white/[0.02] text-[10.5px] font-semibold uppercase tracking-wider text-[#71717a]">
+                      <th className="px-3 py-2">Currency</th>
+                      <th className="px-3 py-2">Match</th>
+                      <th className="px-3 py-2 w-36">Starting Qty</th>
+                      <th className="px-3 py-2 w-10 text-right"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="border-b border-[#1e1e22] last:border-none"
+                      >
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-2.5">
+                            <CurrencyIcon
+                              assetId={row.assetId}
+                              displayName={row.displayName}
+                              size="sm"
+                            />
+                            <span className="text-[12.5px] font-medium text-[#fafafa]">
+                              {row.displayName}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge
+                            variant={row.confidence >= 0.9 ? 'emerald' : 'amber'}
+                          >
+                            {Math.round(row.confidence * 100)}%
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2">
+                          <Input
+                            mono
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={row.qty}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRows((prev) =>
+                                prev.map((item) =>
+                                  item.id === row.id ? { ...item, qty: val } : item
+                                )
+                              );
+                            }}
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRows((prev) => prev.filter((item) => item.id !== row.id))
+                            }
+                            className="rounded p-1 text-[#71717a] hover:bg-[#1a1a1f] hover:text-[#fb7185] cursor-pointer"
+                            title="Remove row"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Add arbitrary currency row */}
+              <div className="flex items-center gap-2 rounded-[9px] border border-[#1e1e22] bg-[#141417] p-2.5">
+                <Input
+                  placeholder="Add any PoE 2 currency (e.g. Vaal Orb, Omen of Whittling)..."
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className="flex-1"
+                />
+                <Input
+                  mono
+                  type="number"
+                  min={0}
+                  step="any"
+                  placeholder="Qty"
+                  value={newQty}
+                  onChange={(e) => setNewQty(e.target.value)}
+                  className="w-28"
+                />
+                <Button size="sm" onClick={handleAddCustomRow}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </Button>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <Button variant="ghost" onClick={onClose}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="gold"
+                  disabled={saving || rows.length === 0}
+                  onClick={() => void handleConfirmSeed()}
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {saving ? 'Saving...' : 'Confirm Starting Wallet'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

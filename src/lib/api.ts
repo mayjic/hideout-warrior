@@ -1,0 +1,452 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  AdvisorChatResponse,
+  AppConfig,
+  AppSnapshot,
+  CalibrationState,
+  CalibrationTarget,
+  FlipPathway,
+  LiveOrderBook,
+  MarketPair,
+  ObservedSlot,
+  OverlayPayload,
+  ProviderTestResult,
+  ScreenRect,
+  SecretStatus,
+  SourceHealth,
+  UpdateInfo,
+  WalletSeedCandidate,
+  WalletSummary,
+} from '@/types';
+
+export function isTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export type SecretKeyName =
+  | 'discord_token'
+  | 'discord_webhook_url'
+  | 'ai_api_key'
+  | 'hub_access_token';
+
+async function httpJson<T>(
+  path: string,
+  options?: { method?: string; body?: unknown; bearerToken?: string }
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (options?.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const storedToken =
+    options?.bearerToken ??
+    (typeof window !== 'undefined'
+      ? window.localStorage.getItem('hw_hub_token') ?? undefined
+      : undefined);
+  if (storedToken) {
+    headers['Authorization'] = `Bearer ${storedToken}`;
+  }
+
+  const res = await fetch(path, {
+    method: options?.method ?? 'GET',
+    headers,
+    body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  if (!res.ok) {
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const errJson = (await res.json()) as { error?: string; message?: string };
+      detail = errJson.error ?? errJson.message ?? detail;
+    } catch {
+      const text = await res.text().catch(() => '');
+      if (text) detail = text;
+    }
+    throw new Error(detail);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  // ---- Full State Snapshot ----
+  async getSnapshot(): Promise<AppSnapshot> {
+    if (isTauri()) {
+      return invoke<AppSnapshot>('get_app_snapshot');
+    }
+    return httpJson<AppSnapshot>('/api/snapshot');
+  },
+
+  async checkHealth(): Promise<{ status: string; version: string }> {
+    if (isTauri()) {
+      return { status: 'ok', version: '1.0.0' };
+    }
+    return httpJson<{ status: string; version: string }>('/api/health');
+  },
+
+  // ---- Live Pathway & Scanning ----
+  async rescanLiveRatio(): Promise<{
+    pinnedBook: LiveOrderBook;
+    pathways: FlipPathway[];
+  }> {
+    if (isTauri()) {
+      return invoke<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
+        'rescan_live_ratio'
+      );
+    }
+    return httpJson<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
+      '/api/live-books/rescan',
+      { method: 'POST' }
+    );
+  },
+
+  async pinLiveBook(bookId: string): Promise<{
+    pinnedBook: LiveOrderBook;
+    pathways: FlipPathway[];
+  }> {
+    if (isTauri()) {
+      return invoke<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
+        'pin_live_book',
+        { bookId }
+      );
+    }
+    return httpJson<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
+      '/api/live-books/pin',
+      { method: 'POST', body: { bookId } }
+    );
+  },
+
+  async pinMarketPair(pairId: string): Promise<{
+    pinnedBook: LiveOrderBook;
+    pathways: FlipPathway[];
+  }> {
+    if (isTauri()) {
+      return invoke<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
+        'pin_market_pair',
+        { pairId }
+      );
+    }
+    return httpJson<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
+      '/api/market/pin',
+      { method: 'POST', body: { pairId } }
+    );
+  },
+
+  // ---- Exchange Slots & Multi-Asset Wallet ----
+  async scanExchangeSlots(): Promise<{
+    slots: ObservedSlot[];
+    altTooltipActive: boolean;
+    wallet: WalletSummary;
+  }> {
+    if (isTauri()) {
+      return invoke<{
+        slots: ObservedSlot[];
+        altTooltipActive: boolean;
+        wallet: WalletSummary;
+      }>('scan_exchange_slots');
+    }
+    return httpJson<{
+      slots: ObservedSlot[];
+      altTooltipActive: boolean;
+      wallet: WalletSummary;
+    }>('/api/exchange/scan', { method: 'POST' });
+  },
+
+  async scanIHavePicker(): Promise<WalletSeedCandidate[]> {
+    if (isTauri()) {
+      return invoke<WalletSeedCandidate[]>('scan_i_have_picker');
+    }
+    return httpJson<WalletSeedCandidate[]>('/api/wallet/scan-picker', {
+      method: 'POST',
+    });
+  },
+
+  async seedWalletBalances(
+    seeds: Array<{ assetId: string; displayName: string; freeQty: number }>
+  ): Promise<WalletSummary> {
+    if (isTauri()) {
+      return invoke<WalletSummary>('seed_wallet_balances', { seeds });
+    }
+    return httpJson<WalletSummary>('/api/wallet/seed', {
+      method: 'POST',
+      body: { seeds },
+    });
+  },
+
+  async updateWalletBalance(entry: {
+    assetId: string;
+    displayName: string;
+    freeQty: number;
+    lockedQty: number;
+    avgCostEx: number;
+  }): Promise<WalletSummary> {
+    if (isTauri()) {
+      return invoke<WalletSummary>('update_wallet_balance', entry);
+    }
+    return httpJson<WalletSummary>('/api/wallet/balance', {
+      method: 'POST',
+      body: entry,
+    });
+  },
+
+  // ---- Market Board & Discord ----
+  async refreshMarketFeeds(): Promise<{
+    opportunities: MarketPair[];
+    sourceHealth: SourceHealth[];
+  }> {
+    if (isTauri()) {
+      return invoke<{
+        opportunities: MarketPair[];
+        sourceHealth: SourceHealth[];
+      }>('refresh_market_feeds');
+    }
+    return httpJson<{
+      opportunities: MarketPair[];
+      sourceHealth: SourceHealth[];
+    }>('/api/market/refresh', { method: 'POST' });
+  },
+
+  async postDiscordBoard(): Promise<{ messageId: string; status: string }> {
+    if (isTauri()) {
+      return invoke<{ messageId: string; status: string }>('post_discord_board');
+    }
+    return httpJson<{ messageId: string; status: string }>('/api/discord/post', {
+      method: 'POST',
+    });
+  },
+
+  // ---- Calibration & Diagnostics ----
+  async startCalibration(target: CalibrationTarget): Promise<CalibrationState> {
+    if (!isTauri()) {
+      throw new Error('Screen calibration snip overlay requires the desktop app.');
+    }
+    return invoke<CalibrationState>('start_calibration', { target });
+  },
+
+  async completeCalibration(
+    target: CalibrationTarget,
+    rect: ScreenRect
+  ): Promise<AppConfig> {
+    if (!isTauri()) {
+      throw new Error('Screen calibration requires the desktop app.');
+    }
+    return invoke<AppConfig>('complete_calibration', { target, rect });
+  },
+
+  async cancelCalibration(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke<void>('cancel_calibration');
+  },
+
+  async testExchangeAnchor(): Promise<{
+    ok: boolean;
+    slotsDetected: number;
+    anchorRect: ScreenRect;
+    message: string;
+  }> {
+    if (!isTauri()) {
+      throw new Error('Exchange anchor capture requires the desktop app.');
+    }
+    return invoke<{
+      ok: boolean;
+      slotsDetected: number;
+      anchorRect: ScreenRect;
+      message: string;
+    }>('test_exchange_anchor');
+  },
+
+  async saveDebugSnapshot(label: string): Promise<{ path: string }> {
+    if (isTauri()) {
+      return invoke<{ path: string }>('save_debug_snapshot', { label });
+    }
+    return httpJson<{ path: string }>('/api/diagnostics/snapshot', {
+      method: 'POST',
+      body: { label },
+    });
+  },
+
+  // ---- Config, Secrets, Updates, Storage ----
+  async saveConfig(config: AppConfig): Promise<AppConfig> {
+    if (isTauri()) {
+      return invoke<AppConfig>('save_config', { config });
+    }
+    return httpJson<AppConfig>('/api/config', {
+      method: 'POST',
+      body: config,
+    });
+  },
+
+  async saveSecret(key: SecretKeyName, value: string): Promise<SecretStatus> {
+    if (isTauri()) {
+      return invoke<SecretStatus>('save_secret', { key, value });
+    }
+    return httpJson<SecretStatus>('/api/secrets', {
+      method: 'POST',
+      body: { key, value },
+    });
+  },
+
+  async checkForUpdates(includePrerelease: boolean): Promise<UpdateInfo> {
+    if (isTauri()) {
+      return invoke<UpdateInfo>('check_for_updates', { includePrerelease });
+    }
+    return httpJson<UpdateInfo>(
+      `/api/updates/check?prerelease=${includePrerelease ? '1' : '0'}`
+    );
+  },
+
+  async installUpdate(
+    downloadUrl: string,
+    expectedSha256?: string | null
+  ): Promise<{ status: string }> {
+    if (!isTauri()) {
+      throw new Error('Self-update swap is only available in the Windows desktop app.');
+    }
+    return invoke<{ status: string }>('install_update', {
+      downloadUrl,
+      expectedSha256: expectedSha256 ?? null,
+    });
+  },
+
+  async openLogsFolder(): Promise<void> {
+    if (!isTauri()) {
+      throw new Error('Opening local folder requires the desktop app.');
+    }
+    await invoke<void>('open_logs_folder');
+  },
+
+  async verifyDbBackup(filename: string): Promise<{ ok: boolean; message: string }> {
+    if (isTauri()) {
+      return invoke<{ ok: boolean; message: string }>('verify_db_backup', {
+        filename,
+      });
+    }
+    return httpJson<{ ok: boolean; message: string }>('/api/storage/verify-backup', {
+      method: 'POST',
+      body: { filename },
+    });
+  },
+
+  // ---- AI Advisor & MCP ----
+  async sendAdvisorChat(
+    message: string,
+    history: Array<{ role: string; content: string }>
+  ): Promise<AdvisorChatResponse> {
+    if (isTauri()) {
+      return invoke<AdvisorChatResponse>('send_advisor_chat', {
+        message,
+        history,
+      });
+    }
+    return httpJson<AdvisorChatResponse>('/api/ai/chat', {
+      method: 'POST',
+      body: { message, history },
+    });
+  },
+
+  async fetchAiModels(): Promise<string[]> {
+    if (isTauri()) {
+      return invoke<string[]>('fetch_ai_models');
+    }
+    return httpJson<string[]>('/api/ai/models');
+  },
+
+  async testAiConnection(): Promise<ProviderTestResult> {
+    if (isTauri()) {
+      return invoke<ProviderTestResult>('test_ai_connection');
+    }
+    return httpJson<ProviderTestResult>('/api/ai/test', { method: 'POST' });
+  },
+
+  async getMcpClientConfig(): Promise<string> {
+    if (isTauri()) {
+      return invoke<string>('get_mcp_client_config');
+    }
+    const res = await httpJson<{ configJson: string }>('/api/mcp/config');
+    return res.configJson;
+  },
+
+  async startOpenRouterPkce(): Promise<{ authUrl: string }> {
+    if (!isTauri()) {
+      throw new Error('OpenRouter PKCE callback requires the desktop app.');
+    }
+    return invoke<{ authUrl: string }>('start_openrouter_pkce');
+  },
+
+  // ---- Overlay Window ----
+  async getOverlayState(): Promise<OverlayPayload> {
+    if (!isTauri()) {
+      throw new Error('Overlay state is desktop-only.');
+    }
+    return invoke<OverlayPayload>('get_overlay_state');
+  },
+
+  async dismissOverlay(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke<void>('dismiss_overlay');
+  },
+};
+
+export interface LiveScanEventPayload {
+  pinnedBook: LiveOrderBook;
+  pathways: FlipPathway[];
+  scanHistory?: LiveOrderBook[];
+}
+
+export interface LedgerEventPayload {
+  slots: ObservedSlot[];
+  altTooltipActive: boolean;
+  wallet: WalletSummary;
+}
+
+export async function subscribeAppEvents(handlers: {
+  onLiveScan?: (payload: LiveScanEventPayload) => void;
+  onLedgerUpdate?: (payload: LedgerEventPayload) => void;
+  onOverlayUpdate?: (payload: OverlayPayload) => void;
+  onCalibrationState?: (payload: CalibrationState) => void;
+}): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+
+  const unlisteners: UnlistenFn[] = [];
+  if (handlers.onLiveScan) {
+    unlisteners.push(
+      await listen<LiveScanEventPayload>('live-scan-update', (ev) =>
+        handlers.onLiveScan?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onLedgerUpdate) {
+    unlisteners.push(
+      await listen<LedgerEventPayload>('ledger-update', (ev) =>
+        handlers.onLedgerUpdate?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onOverlayUpdate) {
+    unlisteners.push(
+      await listen<OverlayPayload>('overlay-update', (ev) =>
+        handlers.onOverlayUpdate?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onCalibrationState) {
+    unlisteners.push(
+      await listen<CalibrationState>('calibration-state', (ev) =>
+        handlers.onCalibrationState?.(ev.payload)
+      )
+    );
+  }
+
+  return () => {
+    for (const unlisten of unlisteners) {
+      unlisten();
+    }
+  };
+}

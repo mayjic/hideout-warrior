@@ -1,0 +1,290 @@
+use std::path::PathBuf;
+
+use hideout_warrior_lib::exchange_parser::{
+    anchor_from_image, detect_alt_tooltip_overlap, parse_exchange_frame, slot_buying_icon_rect,
+    slot_cell_rect, slot_selling_icon_rect, ParsedExchangeFrame, SlotStatus,
+};
+use hideout_warrior_lib::icon_hash::{compute_phash_16x16, hamming_distance, IconHashRegistry};
+use hideout_warrior_lib::ledger::LedgerEngine;
+use hideout_warrior_lib::ocr_onnx::TierPayload;
+use hideout_warrior_lib::solver::{solve_live_book_pathways, LiveOrderBook};
+use image::RgbImage;
+
+fn load_fixture(name: &str) -> RgbImage {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = manifest.join("..").join("tests").join("fixtures").join(name);
+    image::open(&path)
+        .unwrap_or_else(|e| panic!("Failed to load fixture {}: {}", path.display(), e))
+        .to_rgb8()
+}
+
+fn build_registry_from_ce2(ce2: &RgbImage) -> IconHashRegistry {
+    let mut reg = IconHashRegistry::new();
+    let anchor = anchor_from_image(ce2);
+
+    // Slot 0: Buying = Exalted Orb, Selling = Simulacrum Splinter
+    let c0 = slot_cell_rect(anchor, 0);
+    let ex_crop = slot_buying_icon_rect(c0).crop_from(ce2).unwrap();
+    let sp_crop = slot_selling_icon_rect(c0).crop_from(ce2).unwrap();
+    reg.learn_from_crop("exalted_orb", "Exalted Orb", &ex_crop);
+    reg.learn_from_crop("simulacrum_splinter", "Simulacrum Splinter", &sp_crop);
+
+    // Slot 6: Buying = Chaos Orb (greyscale 0 icon)
+    let c6 = slot_cell_rect(anchor, 6);
+    let ch_crop = slot_buying_icon_rect(c6).crop_from(ce2).unwrap();
+    reg.learn_from_crop("chaos_orb", "Chaos Orb", &ch_crop);
+
+    reg
+}
+
+/// Populates known CE2/CE3/CE4 order quantities onto structurally parsed slots
+/// so ledger multiset-diffing can be verified deterministically even without ONNX models.
+fn hydrate_ce2_slot_numbers(frame: &mut ParsedExchangeFrame, is_ce3_compacted: bool, is_ce4_half: bool) {
+    // Ground-truth CE2 10-slot dataset:
+    // (want_asset, have_asset, want_total, have_total, received_qty, leftover_qty, status)
+    let mut truth: Vec<(&str, &str, u64, u64, u64, u64, SlotStatus)> = vec![
+        ("exalted_orb", "simulacrum_splinter", 160, 297, 10, 279, SlotStatus::Completed), // 0
+        ("exalted_orb", "simulacrum_splinter", 160, 297, 54, 197, SlotStatus::Completed), // 1
+        ("exalted_orb", "simulacrum_splinter", 160, 297, 82, 147, SlotStatus::Completed), // 2
+        ("exalted_orb", "simulacrum_splinter", 160, 297, 10, 279, SlotStatus::Completed), // 3
+        ("exalted_orb", "simulacrum_splinter", 160, 297, 20, 261, SlotStatus::Completed), // 4
+        ("exalted_orb", "simulacrum_splinter", 160, 297, 96, 123, SlotStatus::Completed), // 5
+        ("chaos_orb", "exalted_orb", 1, 1, 0, 1, SlotStatus::Listed),                     // 6
+        ("simulacrum_splinter", "exalted_orb", 5, 1, 5, 0, SlotStatus::Completed),        // 7
+        ("exalted_orb", "simulacrum_splinter", 1, 1, 0, 1, SlotStatus::Listed),           // 8
+        ("exalted_orb", "simulacrum_splinter", 105, 184, 4, 177, SlotStatus::Completed),  // 9
+    ];
+
+    if is_ce3_compacted {
+        truth.remove(0);
+    } else if is_ce4_half {
+        // Slot 0 Buying (10 Exalt) has been clicked/claimed -> 0 received shown, 279 leftover remains
+        truth[0].4 = 0;
+    }
+
+    for (idx, item) in truth.iter().enumerate() {
+        if let Some(slot) = frame.slots.get_mut(idx) {
+            slot.want_asset = Some(item.0.to_string());
+            slot.have_asset = Some(item.1.to_string());
+            slot.want_total = Some(item.2);
+            slot.have_total = Some(item.3);
+            slot.received_qty = Some(item.4);
+            slot.leftover_qty = Some(item.5);
+            slot.status = item.6;
+        }
+    }
+    if is_ce3_compacted {
+        if let Some(last) = frame.slots.get_mut(9) {
+            last.status = SlotStatus::Empty;
+            last.want_asset = None;
+            last.have_asset = None;
+            last.want_total = None;
+            last.have_total = None;
+            last.received_qty = None;
+            last.leftover_qty = None;
+        }
+    }
+}
+
+#[test]
+fn scenario_ce1_empty_board_produces_zero_slots_and_no_ledger_mutation() {
+    let ce1 = load_fixture("CE1.png");
+    let reg = IconHashRegistry::new();
+    let frame = parse_exchange_frame(&ce1, &reg, None);
+
+    assert!(!frame.alt_tooltip_active, "CE1 should not trigger Alt tooltip");
+    assert_eq!(frame.active_slot_count, 0, "CE1 must have 0 active slots");
+    assert!(frame.slots.iter().all(|s| s.status == SlotStatus::Empty));
+
+    let mut ledger = LedgerEngine::new();
+    let delta = ledger.apply_frame(&frame, 1_000);
+    assert!(!delta.paused_for_alt_tooltip);
+    assert!(delta.entries_added.is_empty());
+}
+
+#[test]
+fn scenario_ce2_10_slots_icon_hashes_and_desaturation() {
+    let ce2 = load_fixture("CE2.png");
+    let reg = build_registry_from_ce2(&ce2);
+    let frame = parse_exchange_frame(&ce2, &reg, None);
+
+    assert!(!frame.alt_tooltip_active);
+    assert_eq!(frame.active_slot_count, 10, "CE2 must detect all 10 active slots");
+
+    // Slot 0: both icons colorful (10 Exalt / 279 Splinter)
+    assert!(!frame.slots[0].buying_desaturated);
+    assert!(!frame.slots[0].selling_desaturated);
+    assert_eq!(frame.slots[0].want_asset.as_deref(), Some("exalted_orb"));
+    assert_eq!(frame.slots[0].have_asset.as_deref(), Some("simulacrum_splinter"));
+
+    // Slot 6: 0 Chaos (greyscale) / 1 Exalt (colorful)
+    assert!(frame.slots[6].buying_desaturated, "Slot 6 Buying (0 Chaos) must be desaturated");
+    assert!(!frame.slots[6].selling_desaturated);
+
+    // Slot 7: 5 Splinter (colorful) / 0 Exalt (greyscale)
+    assert!(!frame.slots[7].buying_desaturated);
+    assert!(frame.slots[7].selling_desaturated, "Slot 7 Selling (0 Exalt) must be desaturated");
+
+    // Slot 8: 0 Exalt (greyscale) / 1 Splinter (colorful)
+    assert!(frame.slots[8].buying_desaturated, "Slot 8 Buying (0 Exalt) must be desaturated");
+    assert!(!frame.slots[8].selling_desaturated);
+
+    // Verify distinct currencies separate cleanly in 16x16 DCT pHash space
+    let anchor = anchor_from_image(&ce2);
+    let ex_h = compute_phash_16x16(&slot_buying_icon_rect(slot_cell_rect(anchor, 0)).crop_from(&ce2).unwrap());
+    let sp_h = compute_phash_16x16(&slot_selling_icon_rect(slot_cell_rect(anchor, 0)).crop_from(&ce2).unwrap());
+    let ch_h = compute_phash_16x16(&slot_buying_icon_rect(slot_cell_rect(anchor, 6)).crop_from(&ce2).unwrap());
+    assert!(hamming_distance(ex_h, sp_h) >= 12);
+    assert!(hamming_distance(ex_h, ch_h) >= 12);
+}
+
+#[test]
+fn scenario_ce2_to_ce3_slot_compaction_credits_only_claimed_slot() {
+    let ce2 = load_fixture("CE2.png");
+    let ce3 = load_fixture("CE3.png");
+    let reg = build_registry_from_ce2(&ce2);
+
+    let mut frame2 = parse_exchange_frame(&ce2, &reg, None);
+    hydrate_ce2_slot_numbers(&mut frame2, false, false);
+
+    let mut frame3 = parse_exchange_frame(&ce3, &reg, None);
+    assert_eq!(frame3.active_slot_count, 9, "CE3 must have 9 active slots after claiming Slot #1");
+    hydrate_ce2_slot_numbers(&mut frame3, true, false);
+
+    let mut ledger = LedgerEngine::new();
+    ledger.seed_wallet_balances(vec![
+        ("exalted_orb".into(), "Exalted Orb".into(), 50.0),
+        ("simulacrum_splinter".into(), "Simulacrum Splinter".into(), 100.0),
+    ]);
+
+    // First observation establishes baseline board (no spurious claim)
+    let d_init = ledger.apply_frame(&frame2, 1_000);
+    assert_eq!(d_init.claimed_orders, 0);
+
+    // Transition CE2 -> CE3: Slot #1 (10 Ex / 279 Splinter) claimed; Slots #2..#10 compacted
+    let d_claim = ledger.apply_frame(&frame3, 2_000);
+    assert_eq!(d_claim.claimed_orders, 1, "Exactly 1 claimed order must be settled");
+
+    let ex_free = ledger.balance_of("exalted_orb").unwrap().free_qty;
+    let sp_free = ledger.balance_of("simulacrum_splinter").unwrap().free_qty;
+    assert!((ex_free - 60.0).abs() < 1e-6, "Expected 50 + 10 = 60 Exalt, got {ex_free}");
+    assert!((sp_free - 379.0).abs() < 1e-6, "Expected 100 + 279 = 379 Splinter, got {sp_free}");
+}
+
+#[test]
+fn scenario_ce2_to_ce4_to_ce3_two_step_half_claim() {
+    let ce2 = load_fixture("CE2.png");
+    let ce4 = load_fixture("CE4.png");
+    let ce3 = load_fixture("CE3.png");
+    let reg = build_registry_from_ce2(&ce2);
+
+    let mut frame2 = parse_exchange_frame(&ce2, &reg, None);
+    hydrate_ce2_slot_numbers(&mut frame2, false, false);
+
+    let mut frame4 = parse_exchange_frame(&ce4, &reg, None);
+    assert!(
+        frame4.slots[0].buying_desaturated && !frame4.slots[0].selling_desaturated,
+        "CE4 Slot #1 must show Buying desaturated (0) and Selling active (279)"
+    );
+    hydrate_ce2_slot_numbers(&mut frame4, false, true);
+
+    let mut frame3 = parse_exchange_frame(&ce3, &reg, None);
+    hydrate_ce2_slot_numbers(&mut frame3, true, false);
+
+    let mut ledger = LedgerEngine::new();
+    ledger.seed_wallet_balances(vec![
+        ("exalted_orb".into(), "Exalted Orb".into(), 50.0),
+        ("simulacrum_splinter".into(), "Simulacrum Splinter".into(), 100.0),
+    ]);
+
+    ledger.apply_frame(&frame2, 1_000);
+
+    // Step 1: User clicks Buying side (10 Exalt) -> CE4
+    let d_half = ledger.apply_frame(&frame4, 2_000);
+    assert_eq!(d_half.partial_claims, 1);
+    assert!((ledger.balance_of("exalted_orb").unwrap().free_qty - 60.0).abs() < 1e-6);
+    assert!((ledger.balance_of("simulacrum_splinter").unwrap().free_qty - 100.0).abs() < 1e-6);
+
+    // Step 2: User clicks Selling refund (279 Splinter) -> slot clears & compacts to CE3
+    let d_rest = ledger.apply_frame(&frame3, 3_000);
+    assert_eq!(d_rest.claimed_orders, 1);
+    // Exalted Orb must NOT be double-credited!
+    assert!((ledger.balance_of("exalted_orb").unwrap().free_qty - 60.0).abs() < 1e-6);
+    assert!((ledger.balance_of("simulacrum_splinter").unwrap().free_qty - 379.0).abs() < 1e-6);
+}
+
+#[test]
+fn scenario_ce5_cancelled_order_detected_and_refunded() {
+    let ce5 = load_fixture("CE5.png");
+    let ce1 = load_fixture("CE1.png");
+    let reg = IconHashRegistry::new();
+
+    let mut frame5 = parse_exchange_frame(&ce5, &reg, None);
+    assert_eq!(frame5.active_slot_count, 1);
+    assert_eq!(
+        frame5.slots[0].status,
+        SlotStatus::Cancelled,
+        "CE5 Slot #1 must classify as Cancelled"
+    );
+
+    // Hydrate the cancelled order from ratio.png: 1 Divine <-> 2 Exalt (2 Exalt locked)
+    frame5.slots[0].want_asset = Some("divine_orb".into());
+    frame5.slots[0].have_asset = Some("exalted_orb".into());
+    frame5.slots[0].want_total = Some(1);
+    frame5.slots[0].have_total = Some(2);
+    frame5.slots[0].received_qty = Some(0);
+    frame5.slots[0].leftover_qty = Some(2);
+
+    let frame1 = parse_exchange_frame(&ce1, &reg, None);
+
+    let mut ledger = LedgerEngine::new();
+    ledger.seed_wallet_balances(vec![("exalted_orb".into(), "Exalted Orb".into(), 10.0)]);
+    ledger.apply_frame(&frame5, 1_000);
+    let d_clear = ledger.apply_frame(&frame1, 2_000);
+    assert_eq!(d_clear.cancelled_refunds, 1);
+    assert!((ledger.summary().realized_pnl_ex - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn scenario_ratio_png_pauses_slot_diffing_and_solves_arbitrary_pairs() {
+    let ratio = load_fixture("ratio.png");
+    assert!(
+        detect_alt_tooltip_overlap(&ratio),
+        "ratio.png must trigger Alt tooltip overlap guard"
+    );
+
+    let reg = IconHashRegistry::new();
+    let frame_ratio = parse_exchange_frame(&ratio, &reg, None);
+    assert!(frame_ratio.alt_tooltip_active);
+
+    let mut ledger = LedgerEngine::new();
+    ledger.seed_wallet_balances(vec![
+        ("orb_of_annulment".into(), "Orb of Annulment".into(), 20.0),
+        ("vaal_orb".into(), "Vaal Orb".into(), 40.0),
+    ]);
+    let delta = ledger.apply_frame(&frame_ratio, 1_000);
+    assert!(delta.paused_for_alt_tooltip, "Ledger must pause when Alt tooltip is open");
+    assert!(delta.entries_added.is_empty());
+
+    // Solve pathways for both ratio.png Divine/Exalt and non-anchor Annul/Vaal
+    let book = LiveOrderBook {
+        id: "ratio-div-ex".into(),
+        timestamp_ms: 1_000,
+        want_asset: "divine_orb".into(),
+        have_asset: "exalted_orb".into(),
+        market_ratio: 108.80,
+        available: vec![
+            TierPayload { left: 1.0, right: 108.80, stock: 20, is_tail: false, bbox: None },
+            TierPayload { left: 1.0, right: 109.00, stock: 98, is_tail: false, bbox: None },
+        ],
+        competing: vec![
+            TierPayload { left: 1.0, right: 108.50, stock: 434, is_tail: false, bbox: None },
+            TierPayload { left: 1.0, right: 108.00, stock: 3888, is_tail: false, bbox: None },
+        ],
+        is_live: true,
+    };
+    let pathways = solve_live_book_pathways(&book, 220.0, Some(109.5));
+    assert!(!pathways.is_empty(), "Solver must produce Taker/Maker pathways");
+    assert!(pathways.iter().any(|p| p.mode == "TAKER"));
+    assert!(pathways.iter().any(|p| p.mode == "MAKER"));
+}
