@@ -16,10 +16,12 @@ import type {
   FlipStrategy,
   MarketPair,
   RouteLegInput,
+  WalletSummary,
 } from '@/types';
 
 export interface OpportunityDrawerProps {
   pair: MarketPair | null;
+  wallet: WalletSummary;
   budgetAmount: number;
   budgetCurrency: string;
   strategy: FlipStrategy | string;
@@ -31,6 +33,7 @@ export interface OpportunityDrawerProps {
 
 export function OpportunityDrawer({
   pair,
+  wallet,
   budgetAmount,
   budgetCurrency,
   strategy,
@@ -146,19 +149,50 @@ export function OpportunityDrawer({
         </div>
 
         {/* Simulation Controls */}
-        <Card>
-          <CardContent className="grid grid-cols-1 gap-3 pt-4 sm:grid-cols-3">
-            <div>
-              <div className="mb-1 text-[11px] text-[#71717a]">Trade Budget</div>
-              <Input
-                mono
-                type="number"
-                min={1}
-                step={1}
-                value={simAmount}
-                onChange={(e) => setSimAmount(Math.max(1, Math.round(Number(e.target.value) || 1)))}
-              />
-            </div>
+        {(() => {
+          const aliasesByKey: Record<string, string[]> = {
+            exalted: ['exalted', 'exalted_orb', 'exalted orb'],
+            chaos: ['chaos', 'chaos_orb', 'chaos orb'],
+            divine: ['divine', 'divine_orb', 'divine orb'],
+          };
+          const aliases = aliasesByKey[simCurrency] ?? [simCurrency];
+          const heldRow = wallet.balances.find(
+            (b) =>
+              aliases.includes(b.assetId.toLowerCase()) ||
+              aliases.includes(b.displayName.toLowerCase())
+          );
+          const walletHeld = Math.floor(heldRow?.freeQty ?? 0);
+          return (
+            <Card>
+              <CardContent className="grid grid-cols-1 gap-3 pt-4 sm:grid-cols-3">
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[11px] text-[#71717a]">
+                    <span>Trade Budget</span>
+                    {walletHeld > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSimAmount(walletHeld)}
+                        className="mono text-[#34d399] hover:underline cursor-pointer"
+                        title="Use full wallet balance"
+                      >
+                        Wallet: {formatInt(walletHeld)} (Max)
+                      </button>
+                    )}
+                  </div>
+                  <Input
+                    mono
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={simAmount}
+                    onChange={(e) => setSimAmount(Math.max(1, Math.round(Number(e.target.value) || 1)))}
+                  />
+                  {wallet.balances.length > 0 && simAmount > walletHeld && (
+                    <div className="mt-1 text-[10.5px] text-[#fbbf24]">
+                      Exceeds wallet ({formatInt(walletHeld)} free)
+                    </div>
+                  )}
+                </div>
             <div>
               <div className="mb-1 text-[11px] text-[#71717a]">Budget Currency</div>
               <Select value={simCurrency} onChange={(e) => setSimCurrency(e.target.value)}>
@@ -179,8 +213,10 @@ export function OpportunityDrawer({
                 <option value="instant_sweep">Instant Sweep</option>
               </Select>
             </div>
-          </CardContent>
-        </Card>
+              </CardContent>
+            </Card>
+          );
+        })()}
 
         {/* Integer KPIs */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -234,10 +270,12 @@ export function OpportunityDrawer({
                   {s.kind === 'convert' ? 'STEP 0 · CONVERT' : `STEP ${s.step}`}
                 </Badge>
                 <span className="mono font-semibold text-[#fafafa]">
+                  <span className="text-[10px] font-normal text-[#71717a]">I HAVE </span>
                   {formatInt(s.haveQty)} {s.haveName}
                 </span>
                 <ArrowRight className="h-3.5 w-3.5 text-[#d4af37]" />
                 <span className="mono font-semibold text-[#34d399]">
+                  <span className="text-[10px] font-normal text-[#71717a]">I WANT </span>
                   {formatInt(s.wantQty)} {s.wantName}
                 </span>
               </div>

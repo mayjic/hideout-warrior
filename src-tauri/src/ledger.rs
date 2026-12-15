@@ -473,6 +473,19 @@ impl LedgerEngine {
         self.realized_pnl_ex = realized_pnl_ex;
     }
 
+    pub fn remove_balance(&mut self, asset_id: &str) {
+        let cid = canonical_asset_id(asset_id);
+        self.balances.remove(&cid);
+        self.balances.remove(asset_id);
+    }
+
+    pub fn reset_all(&mut self) {
+        self.balances.clear();
+        self.journal.clear();
+        self.active_orders.clear();
+        self.realized_pnl_ex = 0.0;
+    }
+
     /// Double-entry settlement for claiming filled `want_asset` units while consuming proportional
     /// locked `have_asset` units. Supports ANY arbitrary PoE 2 currency pair!
     fn settle_fill_claim(

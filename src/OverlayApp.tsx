@@ -162,6 +162,8 @@ export function OverlayApp() {
   const handleConfirmSnip = useCallback(
     async (rect: ScreenRect) => {
       if (!calibration.target || rect.w < 12 || rect.h < 12) return;
+      const originX = calibration.originX ?? 0;
+      const originY = calibration.originY ?? 0;
       const sx = calibration.screenWidth
         ? calibration.screenWidth / Math.max(1, window.innerWidth)
         : 1;
@@ -169,20 +171,22 @@ export function OverlayApp() {
         ? calibration.screenHeight / Math.max(1, window.innerHeight)
         : 1;
       const scaledRect: ScreenRect = {
-        x: Math.round(rect.x * sx),
-        y: Math.round(rect.y * sy),
+        x: originX + Math.round(rect.x * sx),
+        y: originY + Math.round(rect.y * sy),
         w: Math.round(rect.w * sx),
         h: Math.round(rect.h * sy),
       };
       try {
         await api.completeCalibration(calibration.target, scaledRect);
+      } catch {
+        void api.cancelCalibration();
       } finally {
         setCalibration({ active: false, phase: 'idle', remainingSec: 0, target: null, backgroundDataUrl: null });
         setDrag(null);
         setSelectedRect(null);
       }
     },
-    [calibration.target, calibration.screenWidth, calibration.screenHeight]
+    [calibration.target, calibration.originX, calibration.originY, calibration.screenWidth, calibration.screenHeight]
   );
 
   const handleDismissHud = useCallback(() => {
@@ -215,6 +219,22 @@ export function OverlayApp() {
   // =========================================================================
   if (calibration.active) {
     const activeRect = drag ? normalizeDrag(drag) : selectedRect;
+    const originX = calibration.originX ?? 0;
+    const originY = calibration.originY ?? 0;
+    const sx = calibration.screenWidth
+      ? calibration.screenWidth / Math.max(1, window.innerWidth)
+      : 1;
+    const sy = calibration.screenHeight
+      ? calibration.screenHeight / Math.max(1, window.innerHeight)
+      : 1;
+    const activePhysicalRect = activeRect
+      ? {
+          x: originX + Math.round(activeRect.x * sx),
+          y: originY + Math.round(activeRect.y * sy),
+          w: Math.round(activeRect.w * sx),
+          h: Math.round(activeRect.h * sy),
+        }
+      : null;
 
     return (
       <div
@@ -251,20 +271,41 @@ export function OverlayApp() {
             setSelectedRect(rect);
           }
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setCalibration({ active: false, phase: 'idle', remainingSec: 0, target: null, backgroundDataUrl: null });
+          setDrag(null);
+          setSelectedRect(null);
+          void api.cancelCalibration();
+        }}
       >
         {/* Dimmer scrim */}
         <div className="pointer-events-none absolute inset-0 bg-black/45" />
 
         {/* Top Instruction Pill */}
-        <div className="pointer-events-auto fixed top-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-full border border-[#d4af37]/45 bg-[#111113]/95 px-4 py-2 text-[12.5px] text-[#fafafa] shadow-2xl">
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          className="pointer-events-auto fixed top-5 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-full border border-[#d4af37]/45 bg-[#111113]/95 px-4 py-2 text-[12.5px] text-[#fafafa] shadow-2xl"
+        >
           <Crosshair className="h-4 w-4 text-[#d4af37]" />
           <span>
             Drag to draw <strong className="text-[#e5c354]">{calibration.target}</strong> override
             box
           </span>
-          {activeRect && (
+          {calibration.isBlackFrame && (
+            <span className="rounded-full border border-[#fbbf24]/40 bg-[#fbbf24]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#fbbf24]">
+              Black capture — switch PoE 2 to Windowed Fullscreen
+            </span>
+          )}
+          {!calibration.backgroundDataUrl && (
+            <span className="rounded-full border border-[#f43f5e]/40 bg-[#f43f5e]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#fecdd3]">
+              Screenshot unavailable — press Esc to cancel
+            </span>
+          )}
+          {activePhysicalRect && (
             <span className="mono rounded bg-[#0c0c0e] px-2 py-0.5 text-[11px] text-[#e5c354]">
-              ({activeRect.x}, {activeRect.y}) {activeRect.w}&times;{activeRect.h}
+              ({activePhysicalRect.x}, {activePhysicalRect.y}) {activePhysicalRect.w}&times;{activePhysicalRect.h}
             </span>
           )}
           <button
@@ -275,7 +316,7 @@ export function OverlayApp() {
             }}
             className="rounded-full border border-[#27272a] bg-[#1a1a1f] px-2.5 py-0.5 text-[11px] text-[#a1a1aa] hover:text-[#fafafa] cursor-pointer"
           >
-            Esc to Cancel
+            Esc / Right-Click to Cancel
           </button>
         </div>
 
@@ -295,6 +336,8 @@ export function OverlayApp() {
         {/* Confirm Bar once mouse released */}
         {selectedRect && !drag && (
           <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseUp={(e) => e.stopPropagation()}
             className="pointer-events-auto fixed z-30 flex items-center gap-2 rounded-[10px] border border-[#d4af37]/45 bg-[#111113] p-2 shadow-2xl"
             style={{
               left: Math.min(window.innerWidth - 230, Math.max(12, selectedRect.x)),

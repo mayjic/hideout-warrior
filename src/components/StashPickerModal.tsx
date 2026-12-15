@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Camera, Check, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { Badge, Button, Input } from '@/components/ui';
+import { CurrencyCombobox } from '@/components/CurrencyCombobox';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
 import { api } from '@/lib/api';
 import { formatAssetName, normalizeAssetKey } from '@/lib/format';
-import type { WalletSeedCandidate, WalletSummary } from '@/types';
+import type { CurrencyCatalogItem, WalletSeedCandidate, WalletSummary } from '@/types';
 
 export interface StashPickerModalProps {
   open: boolean;
+  currencyCatalog: CurrencyCatalogItem[];
   onClose: () => void;
   onConfirm: (wallet: WalletSummary) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
@@ -23,8 +25,32 @@ interface EditableSeed {
   confidence: number;
 }
 
+function playCaptureBeep() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(1174.66, now + 0.08);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.22);
+    window.setTimeout(() => void ctx.close().catch(() => {}), 300);
+  } catch {
+    // Ignore audio errors if WebView blocks autoplay
+  }
+}
+
 export function StashPickerModal({
   open,
+  currencyCatalog,
   onClose,
   onConfirm,
   onNotify,
@@ -32,17 +58,21 @@ export function StashPickerModal({
   const [step, setStep] = useState<WizardStep>('intro');
   const [countdown, setCountdown] = useState<number>(3);
   const [rows, setRows] = useState<EditableSeed[]>([]);
-  const [newName, setNewName] = useState('');
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCatalogItem | null>(null);
   const [newQty, setNewQty] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [captureBanner, setCaptureBanner] = useState<{ tone: 'emerald' | 'amber'; text: string } | null>(null);
 
   useEffect(() => {
     if (!open) {
       setStep('intro');
       setCountdown(3);
       setRows([]);
+      setSelectedCurrency(null);
+      setNewQty('');
       setErrorMsg(null);
+      setCaptureBanner(null);
     }
   }, [open]);
 
@@ -62,8 +92,10 @@ export function StashPickerModal({
 
   async function runScan() {
     setErrorMsg(null);
+    setCaptureBanner(null);
     try {
       const candidates: WalletSeedCandidate[] = await api.scanIHavePicker();
+      playCaptureBeep();
       setRows(
         candidates.map((c, idx) => ({
           id: `${c.assetId}-${idx}`,
@@ -73,20 +105,32 @@ export function StashPickerModal({
           confidence: c.confidence,
         }))
       );
+      if (candidates.length > 0) {
+        setCaptureBanner({
+          tone: 'emerald',
+          text: `Screen captured — detected ${candidates.length} owned currencies.`,
+        });
+        onNotify(`Captured "I Have" picker — ${candidates.length} currencies detected.`, 'emerald');
+      } else {
+        setCaptureBanner({
+          tone: 'amber',
+          text: 'Screen captured, but 0 currencies matched. Make sure PoE 2 is in Windowed Fullscreen with the "I Have" → "Owned" tab open, or enter counts manually below.',
+        });
+        onNotify('Capture completed — 0 currencies matched. Check Windowed Fullscreen & retry.', 'gold');
+      }
       setStep('review');
     } catch (err) {
-      // Provide editable review step with graceful fallback notice if PoE 2 window or backend unavailable
-      const msg = err instanceof Error ? err.message : 'Scan failed';
+      playCaptureBeep();
+      const msg =
+        typeof err === 'string'
+          ? err
+          : err instanceof Error
+            ? err.message
+            : String(err);
       setErrorMsg(
-        `Live capture notice: ${msg}. You can retry with PoE 2's "I Have" picker open or enter/adjust your starting stack counts below.`
+        `Scan failed: ${msg}. You can retry or select currencies below.`
       );
-      setRows([
-        { id: 'ex-0', assetId: 'exalted-orb', displayName: 'Exalted Orb', qty: '1420', confidence: 0.99 },
-        { id: 'div-1', assetId: 'divine-orb', displayName: 'Divine Orb', qty: '9', confidence: 0.98 },
-        { id: 'ch-2', assetId: 'chaos-orb', displayName: 'Chaos Orb', qty: '112', confidence: 0.96 },
-        { id: 'ss-3', assetId: 'simulacrum-splinter', displayName: 'Simulacrum Splinter', qty: '240', confidence: 0.94 },
-        { id: 'ann-4', assetId: 'orb-of-annulment', displayName: 'Orb of Annulment', qty: '18', confidence: 0.95 },
-      ]);
+      setRows([]);
       setStep('review');
     }
   }
@@ -98,10 +142,17 @@ export function StashPickerModal({
   }
 
   function handleAddCustomRow() {
-    const cleanName = newName.trim();
+    if (!selectedCurrency) {
+      onNotify('Select a currency from the dropdown.', 'rose');
+      return;
+    }
+    const cleanName = selectedCurrency.displayName;
     const parsedQty = Number(newQty);
-    if (!cleanName || !Number.isFinite(parsedQty) || parsedQty < 0) return;
-    const assetId = normalizeAssetKey(cleanName);
+    if (!Number.isFinite(parsedQty) || parsedQty < 0) {
+      onNotify('Enter a valid non-negative quantity.', 'rose');
+      return;
+    }
+    const assetId = selectedCurrency.assetId || normalizeAssetKey(cleanName);
     setRows((prev) => [
       ...prev,
       {
@@ -112,7 +163,7 @@ export function StashPickerModal({
         confidence: 1.0,
       },
     ]);
-    setNewName('');
+    setSelectedCurrency(null);
     setNewQty('');
   }
 
@@ -137,7 +188,12 @@ export function StashPickerModal({
       onNotify(`Starting wallet seeded with ${validSeeds.length} currencies.`, 'emerald');
       onClose();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to save starting wallet';
+      const msg =
+        typeof err === 'string'
+          ? err
+          : err instanceof Error
+            ? err.message
+            : 'Failed to save starting wallet';
       onNotify(msg, 'rose');
     } finally {
       setSaving(false);
@@ -183,7 +239,7 @@ export function StashPickerModal({
                     In Path of Exile 2, open Alva / Ange&apos;s <strong className="text-[#fafafa]">Currency Exchange</strong>.
                   </li>
                   <li>
-                    Click the <strong className="text-[#e5c354]">I Have</strong> slot so your currency stash picker grid is visible on screen.
+                    Click the <strong className="text-[#e5c354]">I Have</strong> slot, then click the <strong className="text-[#fafafa]">Owned</strong> tab on the left so your owned currency cards are visible.
                   </li>
                   <li>
                     Click <strong className="text-[#fafafa]">Start 3s Countdown</strong>, then Alt-Tab back to PoE 2 before the capture fires.
@@ -235,6 +291,17 @@ export function StashPickerModal({
 
           {step === 'review' && (
             <div className="flex flex-col gap-4">
+              {captureBanner && (
+                <div
+                  className={`rounded-[9px] border px-3.5 py-2.5 text-[12px] ${
+                    captureBanner.tone === 'emerald'
+                      ? 'border-[#10b981]/35 bg-[#10b981]/10 text-[#6ee7b7]'
+                      : 'border-[#f59e0b]/35 bg-[#f59e0b]/10 text-[#fbbf24]'
+                  }`}
+                >
+                  {captureBanner.text}
+                </div>
+              )}
               {errorMsg && (
                 <div className="rounded-[9px] border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3.5 py-2.5 text-[12px] text-[#fbbf24]">
                   {errorMsg}
@@ -324,12 +391,13 @@ export function StashPickerModal({
                 </table>
               </div>
 
-              {/* Add arbitrary currency row */}
+              {/* Add currency from catalog */}
               <div className="flex items-center gap-2 rounded-[9px] border border-[#1e1e22] bg-[#141417] p-2.5">
-                <Input
-                  placeholder="Add any PoE 2 currency (e.g. Vaal Orb, Omen of Whittling)..."
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
+                <CurrencyCombobox
+                  catalog={currencyCatalog}
+                  value={selectedCurrency}
+                  onChange={setSelectedCurrency}
+                  placeholder="Select PoE 2 currency..."
                   className="flex-1"
                 />
                 <Input

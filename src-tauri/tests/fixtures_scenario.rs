@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
 use hideout_warrior_lib::exchange_parser::{
-    anchor_from_image, detect_alt_tooltip_overlap, parse_exchange_frame, slot_buying_icon_rect,
-    slot_cell_rect, slot_selling_icon_rect, ParsedExchangeFrame, SlotStatus,
+    anchor_from_image, detect_alt_tooltip_overlap, parse_exchange_frame, scan_i_have_picker,
+    slot_buying_icon_rect, slot_cell_rect, slot_selling_icon_rect, ParsedExchangeFrame,
+    SlotStatus,
 };
 use hideout_warrior_lib::icon_hash::{compute_phash_16x16, hamming_distance, IconHashRegistry};
 use hideout_warrior_lib::ledger::LedgerEngine;
-use hideout_warrior_lib::ocr_onnx::TierPayload;
+use hideout_warrior_lib::ocr_onnx::{resolve_models_dir, OcrEngine, TierPayload};
 use hideout_warrior_lib::solver::{solve_live_book_pathways, LiveOrderBook};
 use image::RgbImage;
 
@@ -291,4 +292,58 @@ fn scenario_ratio_png_pauses_slot_diffing_and_solves_arbitrary_pairs() {
     assert!(!pathways.is_empty(), "Solver must produce Taker/Maker pathways");
     assert!(pathways.iter().any(|p| p.mode == "TAKER"));
     assert!(pathways.iter().any(|p| p.mode == "MAKER"));
+}
+
+#[test]
+fn scenario_ihave_jpg_parses_owned_cards() {
+    let img = load_fixture("ihave.jpg");
+    assert_eq!(img.width(), 2560);
+    assert_eq!(img.height(), 1440);
+
+    // Without OCR models, empty registry returns gracefully without panicking.
+    let no_ocr = scan_i_have_picker(&img, &IconHashRegistry::new(), None);
+    assert!(no_ocr.is_empty());
+
+    if let Ok(dir) = resolve_models_dir("") {
+        if let Ok(mut eng) = OcrEngine::load(&dir) {
+            let candidates = scan_i_have_picker(&img, &IconHashRegistry::new(), Some(&mut eng));
+            for c in &candidates {
+                eprintln!("ihave card: {} ({}) = {}", c.display_name, c.asset_id, c.detected_qty);
+            }
+            assert!(
+                candidates.len() >= 10,
+                "Expected >= 10 owned currency cards from ihave.jpg, got {}",
+                candidates.len()
+            );
+            let ex = candidates.iter().find(|c| c.asset_id == "exalted_orb");
+            assert!(ex.is_some(), "Expected exalted_orb in ihave.jpg candidates");
+            assert_eq!(ex.unwrap().detected_qty, 25);
+
+            let ch = candidates.iter().find(|c| c.asset_id == "chaos_orb");
+            assert!(ch.is_some(), "Expected chaos_orb in ihave.jpg candidates");
+            assert_eq!(ch.unwrap().detected_qty, 208);
+
+            let aug = candidates.iter().find(|c| c.asset_id == "orb_of_augmentation");
+            assert!(aug.is_some(), "Expected orb_of_augmentation in ihave.jpg candidates");
+            assert_eq!(aug.unwrap().detected_qty, 2);
+
+            let vaal = candidates.iter().find(|c| c.asset_id == "vaal_orb");
+            assert!(vaal.is_some(), "Expected vaal_orb in ihave.jpg candidates");
+            assert!(vaal.unwrap().detected_qty >= 1);
+
+            let gcp = candidates.iter().find(|c| c.asset_id == "gemcutter_s_prism");
+            assert!(gcp.is_some(), "Expected gemcutter_s_prism in ihave.jpg candidates");
+            assert_eq!(gcp.unwrap().detected_qty, 19);
+
+            let alch = candidates.iter().find(|c| c.asset_id == "orb_of_alchemy");
+            assert!(alch.is_some(), "Expected orb_of_alchemy in ihave.jpg candidates");
+            assert_eq!(alch.unwrap().detected_qty, 13);
+
+            let scroll = candidates
+                .iter()
+                .find(|c| c.asset_id == "scroll_of_wisdom" || c.asset_id == "scrollofwisdom");
+            assert!(scroll.is_some(), "Expected scroll_of_wisdom in ihave.jpg candidates");
+            assert_eq!(scroll.unwrap().detected_qty, 135);
+        }
+    }
 }

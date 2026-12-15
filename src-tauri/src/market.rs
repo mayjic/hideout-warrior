@@ -1885,8 +1885,18 @@ pub fn analyze_ggg_snapshots(
 
     let mut seen_cycles: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (anchor, budget_qty) in [("exalted", 100.0), ("chaos", 25.0), ("divine", 5.0)] {
-        let cycles = crate::solver::find_multi_hop_opportunities(&edges, anchor, budget_qty, 3);
-        for cyc in cycles.into_iter().filter(|c| c.roi_pct > 0.5 && c.roi_pct <= 45.0).take(5) {
+        let cycles = crate::solver::find_multi_hop_opportunities(&edges, anchor, budget_qty, 5);
+        let mut counts_by_len: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::new();
+        for cyc in cycles
+            .into_iter()
+            .filter(|c| c.roi_pct > 0.5 && c.roi_pct <= 45.0)
+        {
+            let hop_len = cyc.legs.len();
+            let entry = counts_by_len.entry(hop_len).or_insert(0);
+            if *entry >= 4 {
+                continue;
+            }
             let sig_key: String = cyc
                 .legs
                 .iter()
@@ -1896,6 +1906,7 @@ pub fn analyze_ggg_snapshots(
             if !seen_cycles.insert(sig_key) {
                 continue;
             }
+            *entry += 1;
             let mut path_names = Vec::new();
             let mut legs = Vec::new();
             for (idx, l) in cyc.legs.iter().enumerate() {

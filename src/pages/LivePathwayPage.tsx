@@ -361,8 +361,8 @@ export function LivePathwayPage({
       {activeTab === 'execution' && (
         <div className="flex flex-col gap-4">
           {tradePlan && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#d4af37]/35 bg-[#111113] px-4 py-3">
-              <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-2.5 rounded-[10px] border border-[#d4af37]/35 bg-[#111113] px-4 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge
                     variant={
@@ -383,46 +383,60 @@ export function LivePathwayPage({
                   {tradePlan.skippedThinSell && (
                     <Badge variant="amber">Thin Wall Skipped</Badge>
                   )}
+                  <span className="mono text-[11.5px] text-[#a1a1aa]">
+                    &middot; Net {formatSigned(tradePlan.budgetProfitQuote, ` ${tradePlan.quoteName}`, 1)} ({formatPct(tradePlan.roiPct)})
+                  </span>
                 </div>
-                {tradePlan.step0Text && (
-                  <div className="mono text-[11.5px] text-[#fbbf24]">{tradePlan.step0Text}</div>
+                {pinnedBook && (makerPath || takerPath) && (
+                  <Button
+                    size="sm"
+                    variant="gold"
+                    disabled={loggingTrade}
+                    onClick={async () => {
+                      const activeP = recommendedMode === 'MAKER' ? makerPath ?? takerPath : takerPath ?? makerPath;
+                      const leg = activeP?.legs[0];
+                      if (!leg) return;
+                      setLoggingTrade(true);
+                      try {
+                        const updated = await api.logManualTrade({
+                          spentAsset: leg.fromAsset,
+                          spentName: haveLabel,
+                          spentQty: leg.haveQty,
+                          receivedAsset: leg.toAsset,
+                          receivedName: wantLabel,
+                          receivedQty: leg.wantQty,
+                          note: `Live Pathway (${tradePlan.strategyLabel})`,
+                        });
+                        onWalletUpdated(updated);
+                        onNotify(`Logged ${leg.haveQty} ${haveLabel} → ${leg.wantQty} ${wantLabel} to Ledger.`, 'emerald');
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : 'Failed to log trade', 'rose');
+                      } finally {
+                        setLoggingTrade(false);
+                      }
+                    }}
+                  >
+                    {loggingTrade ? 'Logging...' : 'Log Trade to Ledger'}
+                  </Button>
                 )}
-                <div className="mono text-[11.5px] text-[#a1a1aa]">
-                  1) {tradePlan.step1Text} &nbsp;|&nbsp; 2) {tradePlan.step2Text}
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                {tradePlan.step0Text && (
+                  <div className="mono flex items-center gap-2 rounded-[7px] border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-1.5 text-[11.5px] text-[#fbbf24]">
+                    <Badge variant="amber">STEP 0 · CONVERT</Badge>
+                    <span>{tradePlan.step0Text}</span>
+                  </div>
+                )}
+                <div className="mono flex items-center gap-2 rounded-[7px] border border-[#1e1e22] bg-[#0c0c0e] px-3 py-1.5 text-[11.5px] text-[#e4e4e7]">
+                  <Badge variant="gold">STEP 1</Badge>
+                  <span>{tradePlan.step1Text}</span>
+                </div>
+                <div className="mono flex items-center gap-2 rounded-[7px] border border-[#1e1e22] bg-[#0c0c0e] px-3 py-1.5 text-[11.5px] text-[#e4e4e7]">
+                  <Badge variant="emerald">STEP 2</Badge>
+                  <span>{tradePlan.step2Text}</span>
                 </div>
               </div>
-              {pinnedBook && (makerPath || takerPath) && (
-                <Button
-                  size="sm"
-                  variant="gold"
-                  disabled={loggingTrade}
-                  onClick={async () => {
-                    const activeP = recommendedMode === 'MAKER' ? makerPath ?? takerPath : takerPath ?? makerPath;
-                    const leg = activeP?.legs[0];
-                    if (!leg) return;
-                    setLoggingTrade(true);
-                    try {
-                      const updated = await api.logManualTrade({
-                        spentAsset: leg.fromAsset,
-                        spentName: haveLabel,
-                        spentQty: leg.haveQty,
-                        receivedAsset: leg.toAsset,
-                        receivedName: wantLabel,
-                        receivedQty: leg.wantQty,
-                        note: `Live Pathway (${tradePlan.strategyLabel})`,
-                      });
-                      onWalletUpdated(updated);
-                      onNotify(`Logged ${leg.haveQty} ${haveLabel} → ${leg.wantQty} ${wantLabel} to Ledger.`, 'emerald');
-                    } catch (err) {
-                      onNotify(err instanceof Error ? err.message : 'Failed to log trade', 'rose');
-                    } finally {
-                      setLoggingTrade(false);
-                    }
-                  }}
-                >
-                  {loggingTrade ? 'Logging...' : 'Log Trade to Ledger'}
-                </Button>
-              )}
             </div>
           )}
 
@@ -586,30 +600,42 @@ export function LivePathwayPage({
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-3 py-2.5">
-                  <div className="text-[11px] text-[#71717a]">LIVE Alt Ratio</div>
-                  <div className="mono mt-1 text-[15px] font-semibold text-[#fafafa]">
-                    {pinnedBook ? formatNumber(pinnedBook.marketRatio, 3) : '—'}
-                  </div>
-                </div>
-                <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-3 py-2.5">
-                  <div className="text-[11px] text-[#71717a]">GGG 1h VWAP</div>
-                  <div className="mono mt-1 text-[15px] font-semibold text-[#a1a1aa]">
-                    {matchingOpp ? formatNumber(matchingOpp.vwapRate, 3) : '—'}
-                  </div>
-                </div>
-                <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-3 py-2.5">
-                  <div className="text-[11px] text-[#71717a]">LIVE vs GGG 1h Drift</div>
-                  <div className="mono mt-1 text-[15px] font-semibold text-[#e5c354]">
-                    {pinnedBook && matchingOpp && matchingOpp.vwapRate > 0
-                      ? formatPct(
-                          ((pinnedBook.marketRatio - matchingOpp.vwapRate) /
-                            matchingOpp.vwapRate) *
-                            100
-                        )
-                      : '0.0%'}
-                  </div>
-                </div>
+                {(() => {
+                  const rawLive = pinnedBook?.marketRatio ?? 0;
+                  const refRate = matchingOpp?.vwapRate ?? 0;
+                  const alignedLive =
+                    rawLive > 0 &&
+                    refRate > 0 &&
+                    ((rawLive < 1 && refRate > 1) || (rawLive > 1 && refRate < 1))
+                      ? 1 / rawLive
+                      : rawLive;
+                  const driftPct =
+                    alignedLive > 0 && refRate > 0
+                      ? ((alignedLive - refRate) / refRate) * 100
+                      : 0;
+                  return (
+                    <>
+                      <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-3 py-2.5">
+                        <div className="text-[11px] text-[#71717a]">LIVE Alt Ratio</div>
+                        <div className="mono mt-1 text-[15px] font-semibold text-[#fafafa]">
+                          {pinnedBook ? formatNumber(alignedLive, 3) : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-3 py-2.5">
+                        <div className="text-[11px] text-[#71717a]">GGG 1h VWAP</div>
+                        <div className="mono mt-1 text-[15px] font-semibold text-[#a1a1aa]">
+                          {matchingOpp ? formatNumber(refRate, 3) : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-3 py-2.5">
+                        <div className="text-[11px] text-[#71717a]">LIVE vs GGG 1h Drift</div>
+                        <div className="mono mt-1 text-[15px] font-semibold text-[#e5c354]">
+                          {alignedLive > 0 && refRate > 0 ? formatPct(driftPct) : '0.0%'}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
                 <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-3 py-2.5">
                   <div className="text-[11px] text-[#71717a]">Top-3 Book Depth</div>
                   <div className="mono mt-1 text-[15px] font-semibold text-[#34d399]">

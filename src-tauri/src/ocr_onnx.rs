@@ -48,11 +48,14 @@ pub fn resolve_models_dir(configured: &str) -> Result<PathBuf, String> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("models"));
             candidates.push(dir.join("resources").join("models"));
+            candidates.push(dir.join("..").join("..").join("models"));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("models"));
         candidates.push(cwd.join("src-tauri").join("models"));
+        candidates.push(cwd.join("..").join("models"));
+        candidates.push(cwd.join("..").join("src-tauri").join("models"));
     }
 
     for cand in &candidates {

@@ -1,4 +1,4 @@
-use crate::capture::{mask_poe_digits, ScreenRect};
+use crate::capture::{mask_poe_digits, mask_white_stack_digits, ScreenRect};
 use crate::icon_hash::{
     compute_phash_16x16, format_phash_hex, is_desaturated_icon, IconHashRegistry,
 };
@@ -621,11 +621,15 @@ pub fn parse_exchange_frame(
         let mut leftover_qty = if selling_desaturated { Some(0) } else { None };
         let mut raw_parts: Vec<String> = Vec::new();
 
+        let had_ocr = ocr.is_some();
+        let mut ocr_saw_status = false;
+
         if let Some(engine) = ocr.as_deref_mut() {
             if let Some(status_crop) = slot_status_rect(cell).crop_from(img) {
                 if let Some((txt, _)) = ocr_text_joined(engine, &status_crop, 1.5) {
                     if let Some(ocr_status) = classify_slot_status_ocr(&txt) {
                         status = ocr_status;
+                        ocr_saw_status = true;
                     }
                     raw_parts.push(txt);
                 }
@@ -662,6 +666,32 @@ pub fn parse_exchange_frame(
             }
         }
 
+        if had_ocr
+            && !ocr_saw_status
+            && want_total.is_none()
+            && have_total.is_none()
+            && want_asset.is_none()
+            && have_asset.is_none()
+        {
+            active_slot_count = active_slot_count.saturating_sub(1);
+            slots.push(ObservedSlot {
+                slot_index,
+                status: SlotStatus::Empty,
+                want_asset: None,
+                have_asset: None,
+                want_icon_hash: None,
+                have_icon_hash: None,
+                buying_desaturated: false,
+                selling_desaturated: false,
+                want_total: None,
+                have_total: None,
+                received_qty: None,
+                leftover_qty: None,
+                raw_ocr: None,
+            });
+            continue;
+        }
+
         let raw_ocr = if raw_parts.is_empty() {
             None
         } else {
@@ -695,45 +725,301 @@ pub fn parse_exchange_frame(
     }
 }
 
-/// Scans PoE 2's `I Have` currency stash picker grid into editable wallet seed candidates.
+fn is_picker_section_header(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() || low.chars().count() < 3 {
+        return true;
+    }
+    matches!(
+        low.as_str(),
+        "currency"
+            | "jewellers' currency"
+            | "jewellers currency"
+            | "currency shards"
+            | "quality currency"
+            | "identification currency"
+            | "abyssal bones"
+            | "essences"
+            | "fragments"
+            | "delirium"
+            | "breach"
+            | "abyss"
+            | "atziri's temple"
+            | "runes"
+            | "ritual"
+            | "soul cores"
+            | "idols"
+            | "uncut gems"
+            | "expedition"
+            | "gems"
+            | "conquerors"
+            | "all"
+            | "owned"
+            | "i have"
+            | "i want"
+            | "type keywords here..."
+            | "type keywords here"
+    ) || low.starts_with("type keywords")
+}
+
+fn canonical_asset_id(display_name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_us = false;
+    for ch in display_name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+fn is_all_caps_header(text: &str) -> bool {
+    let trimmed = text.trim();
+    if is_picker_section_header(trimmed) {
+        return true;
+    }
+    let alpha_cnt = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    alpha_cnt >= 5
+        && trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .all(|c| c.is_ascii_uppercase())
+}
+
+fn split_leading_qty_and_name(text: &str) -> (Option<u64>, &str) {
+    let trimmed = text.trim();
+    let mut split_idx = None;
+    for (i, ch) in trimmed.char_indices() {
+        if ch.is_ascii_digit() || ch == ',' {
+            continue;
+        }
+        if ch.is_whitespace() && i > 0 {
+            let rest = trimmed[i..].trim_start();
+            if rest.chars().any(|c| c.is_ascii_alphabetic()) {
+                split_idx = Some(i);
+            }
+        }
+        break;
+    }
+    if let Some(idx) = split_idx {
+        let digits: String = trimmed[..idx].chars().filter(|c| c.is_ascii_digit()).collect();
+        let qty = digits.parse::<u64>().ok().filter(|&q| q > 0);
+        return (qty, trimmed[idx..].trim_start());
+    }
+    (None, trimmed)
+}
+
+/// Scans PoE 2's `I Have` currency stash picker into editable wallet seed candidates.
 ///
-/// Slides across the picker icon grid using H-scaled cell geometry, ignores empty/dark cells
-/// and desaturated `0`-count currencies, matches each held currency via `IconHashRegistry`,
-/// and reads stack counts via `mask_poe_digits` + OCR (or falls back gracefully when OCR is `None`).
+/// Matches PoE 2's 3-column card layout (`tests/fixtures/ihave.jpg`) where each card displays
+/// the stack count on the top-left of its icon and the currency name beside it.
+/// Uses PP-OCRv4 directly on the 3 column strips when `ocr` is available, and falls back to
+/// `IconHashRegistry` grid matching when `ocr` is `None`.
 pub fn scan_i_have_picker(
     img: &RgbImage,
     registry: &IconHashRegistry,
     mut ocr: Option<&mut OcrEngine>,
 ) -> Vec<WalletSeedCandidate> {
-    if img.width() < 64 || img.height() < 64 || registry.is_empty() {
+    if img.width() < 64 || img.height() < 64 {
         return Vec::new();
     }
 
     let w = img.width() as f32;
     let h = img.height() as f32;
 
-    // Picker icon tiles in PoE 2 are square cells roughly 5.6% of window height (or ~64px on 1140p).
-    let tile = (h * 0.058).round().clamp(36.0, 96.0) as i32;
+    if let Some(engine) = ocr.as_deref_mut() {
+        // H-scaled 16:9 reference width so ultrawide monitors center the modal accurately.
+        let u = (h * (16.0 / 9.0)).min(w);
+        let ox = ((w - u) * 0.5).max(0.0);
+
+        let col_spans: [(f32, f32); 3] = [
+            (0.204, 0.324),
+            (0.324, 0.441),
+            (0.441, 0.560),
+        ];
+        let y_start = (h * 0.145).round() as i32;
+        let y_end = (h * 0.840).round() as i32;
+        let col_h = (y_end - y_start).max(16);
+        let cluster_gap = (h * 0.010).round().max(5.0) as i32;
+        let max_card_h = (h * 0.042).round().max(24.0) as i32;
+
+        let mut best_by_asset: HashMap<String, WalletSeedCandidate> = HashMap::new();
+
+        for (rx0, rx1) in col_spans {
+            let x0 = (ox + u * rx0).round() as i32;
+            let x1 = (ox + u * rx1).round() as i32;
+            let col_w = (x1 - x0).max(16);
+            let col_rect = ScreenRect::new(x0, y_start, col_w, col_h);
+            let Some(col_crop) = col_rect.crop_from(img) else {
+                continue;
+            };
+
+            let Ok(raw_boxes) = engine.scan_rgb(&col_crop, 1.0) else {
+                continue;
+            };
+            let mut boxes: Vec<DetectedBox> = raw_boxes
+                .into_iter()
+                .filter(|b| !is_all_caps_header(&b.text))
+                .collect();
+            if boxes.is_empty() {
+                continue;
+            }
+
+            boxes.sort_by(|a, b| a.bbox[1].cmp(&b.bbox[1]).then_with(|| a.bbox[0].cmp(&b.bbox[0])));
+
+            // Cluster OCR boxes belonging to the same currency card.
+            let mut groups: Vec<Vec<DetectedBox>> = Vec::new();
+            let mut cur_min_y = 0_i32;
+            let mut cur_max_y = 0_i32;
+            for b in boxes {
+                if let Some(last_group) = groups.last_mut() {
+                    if b.bbox[1] - cur_max_y <= cluster_gap && b.bbox[3] - cur_min_y <= max_card_h {
+                        cur_min_y = cur_min_y.min(b.bbox[1]);
+                        cur_max_y = cur_max_y.max(b.bbox[3]);
+                        last_group.push(b);
+                        continue;
+                    }
+                }
+                cur_min_y = b.bbox[1];
+                cur_max_y = b.bbox[3];
+                groups.push(vec![b]);
+            }
+
+            let qty_max_x = ((col_w as f32) * 0.25).round() as i32;
+            let qty_crop_w = ((col_w as f32) * 0.132).round().max(16.0) as i32;
+            let qty_crop_h = (h * 0.017).round().max(14.0) as i32;
+            let qty_up_off = (h * 0.019).round() as i32;
+            let row_bucket = (h * 0.012).round().max(6.0) as i32;
+
+            for mut group in groups {
+                group.sort_by(|a, b| {
+                    let row_a = a.bbox[1] / row_bucket;
+                    let row_b = b.bbox[1] / row_bucket;
+                    row_a.cmp(&row_b).then_with(|| a.bbox[0].cmp(&b.bbox[0]))
+                });
+
+                let mut name_parts: Vec<String> = Vec::new();
+                let mut qty_boxes: Vec<DetectedBox> = Vec::new();
+                let mut inline_qty: Option<u64> = None;
+                let mut name_top = i32::MAX;
+                let mut name_bot = i32::MIN;
+                let mut conf_sum = 0.0_f32;
+                let mut conf_cnt = 0usize;
+
+                for b in &group {
+                    let t = b.text.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let is_pure_digits = t.chars().all(|c| c.is_ascii_digit() || c == ',');
+                    if is_pure_digits {
+                        if b.bbox[0] < qty_max_x {
+                            qty_boxes.push(b.clone());
+                        }
+                    } else if t.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 2 {
+                        name_top = name_top.min(b.bbox[1]);
+                        name_bot = name_bot.max(b.bbox[3]);
+                        let (lead_qty, name_part) = split_leading_qty_and_name(t);
+                        if lead_qty.is_some() && inline_qty.is_none() {
+                            inline_qty = lead_qty;
+                        }
+                        if !name_part.is_empty() {
+                            name_parts.push(name_part.to_string());
+                            conf_sum += b.confidence;
+                            conf_cnt += 1;
+                        }
+                    }
+                }
+
+                let raw_name = name_parts.join(" ");
+                let display_name = clean_currency_label(&raw_name);
+                if is_all_caps_header(&display_name) {
+                    continue;
+                }
+                let asset_id = canonical_asset_id(&display_name);
+                if asset_id.is_empty() {
+                    continue;
+                }
+
+                let mut detected_qty = parse_uint_from_boxes(&qty_boxes).or(inline_qty);
+                if detected_qty.is_none() && name_top < i32::MAX && name_bot > i32::MIN {
+                    let card_mid_y = (name_top + name_bot) / 2;
+                    let qty_rect = ScreenRect::new(
+                        0,
+                        (card_mid_y - qty_up_off).max(0),
+                        qty_crop_w,
+                        qty_crop_h,
+                    );
+                    if let Some(qty_crop) = qty_rect.crop_from(&col_crop) {
+                        let masked = mask_white_stack_digits(&qty_crop);
+                        if let Some((_, d_boxes)) = ocr_text_joined(engine, &masked, 2.5) {
+                            detected_qty = parse_uint_from_boxes(&d_boxes);
+                        }
+                        if detected_qty.is_none() {
+                            if let Some((_, d_boxes)) = ocr_text_joined(engine, &qty_crop, 2.5) {
+                                detected_qty = parse_uint_from_boxes(&d_boxes);
+                            }
+                        }
+                    }
+                }
+
+                let avg_conf = if conf_cnt > 0 {
+                    (conf_sum / (conf_cnt as f32)).clamp(0.4, 0.99)
+                } else {
+                    0.75
+                };
+                let (qty, confidence) = match detected_qty {
+                    Some(q) if q > 0 => (q, avg_conf),
+                    _ => (1, (avg_conf * 0.72).min(0.65)),
+                };
+
+                let cand = WalletSeedCandidate {
+                    asset_id: asset_id.clone(),
+                    display_name,
+                    detected_qty: qty,
+                    confidence,
+                };
+                match best_by_asset.get(&asset_id) {
+                    Some(existing) if existing.confidence >= cand.confidence => {}
+                    _ => {
+                        best_by_asset.insert(asset_id, cand);
+                    }
+                }
+            }
+        }
+
+        let mut out: Vec<WalletSeedCandidate> = best_by_asset.into_values().collect();
+        out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        return out;
+    }
+
+    if registry.is_empty() {
+        return Vec::new();
+    }
+
+    // Fallback icon-hash grid scan when OCR engine is unavailable
+    let tile = (h * 0.032).round().clamp(24.0, 64.0) as i32;
     let step = ((tile as f32) * 1.12).round() as i32;
     if step <= 0 {
         return Vec::new();
     }
 
-    // Scan the inner content region of the picker modal (skip top search header & outer borders)
-    let start_x = (w * 0.04).round() as i32;
-    let end_x = (w * 0.96).round() as i32 - tile;
+    let start_x = (w * 0.20).round() as i32;
+    let end_x = (w * 0.56).round() as i32 - tile;
     let start_y = (h * 0.14).round() as i32;
-    let end_y = (h * 0.94).round() as i32 - tile;
+    let end_y = (h * 0.85).round() as i32 - tile;
 
     let mut best_by_asset: HashMap<String, WalletSeedCandidate> = HashMap::new();
-
     let mut y = start_y;
     while y <= end_y {
         let mut x = start_x;
         while x <= end_x {
             let cell = ScreenRect::new(x, y, tile, tile);
             if let Some(crop) = cell.crop_from(img) {
-                // Skip nearly black / empty grid cells and desaturated zero-stock items
                 let mut bright_px = 0usize;
                 let total_px = (crop.width() * crop.height()).max(1) as usize;
                 for px in crop.pixels() {
@@ -745,34 +1031,11 @@ pub fn scan_i_have_picker(
                 if fill_ratio >= 0.18 && !is_desaturated_icon(&crop) {
                     if let Some(matched) = registry.lookup_crop(&crop) {
                         let base_conf = (1.0 - (matched.distance as f32) / 16.0).clamp(0.35, 0.99);
-                        let mut detected_qty = 1u64;
-                        let mut confidence = base_conf * 0.75;
-
-                        if let Some(engine) = ocr.as_deref_mut() {
-                            let qty_rect = ScreenRect::new(
-                                x,
-                                y,
-                                ((tile as f32) * 0.72).round() as i32,
-                                ((tile as f32) * 0.36).round() as i32,
-                            );
-                            if let Some(qty_crop) = qty_rect.crop_from(img) {
-                                let masked = mask_poe_digits(&qty_crop);
-                                if let Some((_, boxes)) = ocr_text_joined(engine, &masked, 2.0) {
-                                    if let Some(q) = parse_uint_from_boxes(&boxes) {
-                                        if q > 0 {
-                                            detected_qty = q;
-                                            confidence = base_conf;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
                         let cand = WalletSeedCandidate {
                             asset_id: matched.asset_id.clone(),
                             display_name: matched.display_name,
-                            detected_qty,
-                            confidence,
+                            detected_qty: 1,
+                            confidence: base_conf * 0.75,
                         };
                         match best_by_asset.get(&matched.asset_id) {
                             Some(existing) if existing.confidence >= cand.confidence => {}

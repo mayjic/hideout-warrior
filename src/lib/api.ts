@@ -201,6 +201,20 @@ export const api = {
     });
   },
 
+  async deleteWalletBalance(assetId: string): Promise<WalletSummary> {
+    if (isTauri()) {
+      return invoke<WalletSummary>('delete_wallet_balance', { assetId });
+    }
+    throw new Error('Deleting wallet balance requires the desktop app.');
+  },
+
+  async resetLedgerAll(): Promise<WalletSummary> {
+    if (isTauri()) {
+      return invoke<WalletSummary>('reset_ledger_all');
+    }
+    throw new Error('Resetting ledger requires the desktop app.');
+  },
+
   async toggleTradingSession(active: boolean): Promise<{ sessionActive: boolean }> {
     if (isTauri()) {
       return invoke<{ sessionActive: boolean }>('toggle_trading_session', { active });
@@ -509,6 +523,7 @@ export async function subscribeAppEvents(handlers: {
   onCalibrationState?: (payload: CalibrationState) => void;
   onMarketUpdate?: (payload: MarketEventPayload) => void;
   onSessionUpdate?: (payload: { sessionActive: boolean }) => void;
+  onConfigUpdate?: (cfg: AppConfig) => void;
 }): Promise<() => void> {
   if (!isTauri()) {
     return () => {};
@@ -554,6 +569,13 @@ export async function subscribeAppEvents(handlers: {
     unlisteners.push(
       await listen<{ sessionActive: boolean }>('session-update', (ev) =>
         handlers.onSessionUpdate?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onConfigUpdate) {
+    unlisteners.push(
+      await listen<AppConfig>('config-update', (ev) =>
+        handlers.onConfigUpdate?.(ev.payload)
       )
     );
   }

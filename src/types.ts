@@ -264,6 +264,7 @@ export interface AppConfig {
   flipStrategy?: FlipStrategy | string;
   budgetAmount?: number;
   budgetCurrency?: string;
+  maxHops?: number;
   autoAnchor: boolean;
   betaEnabled: boolean;
   prereleaseChannel: boolean;
@@ -339,8 +340,11 @@ export interface CalibrationState {
   remainingSec?: number;
   target?: CalibrationTarget | null;
   backgroundDataUrl?: string | null;
+  originX?: number;
+  originY?: number;
   screenWidth?: number;
   screenHeight?: number;
+  isBlackFrame?: boolean;
 }
 
 export interface OverlayPayload {

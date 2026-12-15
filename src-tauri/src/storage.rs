@@ -148,6 +148,8 @@ pub struct AppConfig {
     pub flip_strategy: String,
     pub budget_amount: f64,
     pub budget_currency: String,
+    #[serde(default = "default_max_hops")]
+    pub max_hops: u32,
     pub auto_anchor: bool,
     pub beta_enabled: bool,
     pub prerelease_channel: bool,
@@ -183,6 +185,7 @@ impl Default for AppConfig {
             flip_strategy: "fast_undercut".to_string(),
             budget_amount: 100.0,
             budget_currency: "exalted".to_string(),
+            max_hops: 3,
             auto_anchor: true,
             beta_enabled: false,
             prerelease_channel: false,
@@ -218,6 +221,10 @@ pub struct MarketSnapshotInput {
     pub spread_pct: f64,
     pub payload_json: String,
     pub captured_at: i64,
+}
+
+fn default_max_hops() -> u32 {
+    3
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -745,6 +752,27 @@ impl Database {
         }
         tx.commit()
             .map_err(|e| format!("Failed to commit wallet_balances tx: {}", e))?;
+        Ok(())
+    }
+
+    pub fn delete_wallet_balance(&self, asset_id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM wallet_balances WHERE asset_id = ?1", params![asset_id])
+            .map_err(|e| format!("Failed to delete wallet balance '{}': {}", asset_id, e))?;
+        Ok(())
+    }
+
+    pub fn clear_ledger_all(&mut self) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("Failed to start clear_ledger_all tx: {}", e))?;
+        tx.execute("DELETE FROM wallet_balances", [])
+            .map_err(|e| format!("Failed clearing wallet_balances: {}", e))?;
+        tx.execute("DELETE FROM journal_entries", [])
+            .map_err(|e| format!("Failed clearing journal_entries: {}", e))?;
+        tx.commit()
+            .map_err(|e| format!("Failed committing clear_ledger_all tx: {}", e))?;
         Ok(())
     }
 

@@ -206,7 +206,7 @@ export function App() {
             ...prev,
             pinnedBook: payload.pinnedBook,
             pathways: payload.pathways,
-            tradePlan: payload.tradePlan ?? prev.tradePlan,
+            tradePlan: payload.tradePlan ?? null,
             scanHistory: payload.scanHistory ?? [
               payload.pinnedBook,
               ...prev.scanHistory.filter((b) => b.id !== payload.pinnedBook.id),
@@ -215,6 +215,10 @@ export function App() {
         },
         onSessionUpdate: (payload) => {
           setSnapshot((prev) => ({ ...prev, sessionActive: payload.sessionActive }));
+        },
+        onConfigUpdate: (cfg) => {
+          setSnapshot((prev) => ({ ...prev, config: cfg }));
+          notify('Calibration box override saved.', 'emerald');
         },
         onLedgerUpdate: (payload) => {
           setSnapshot((prev) => ({
@@ -264,6 +268,7 @@ export function App() {
         ...prev,
         pinnedBook: res.pinnedBook,
         pathways: res.pathways,
+        tradePlan: (res as { tradePlan?: TradePlan | null }).tradePlan ?? null,
         scanHistory: [
           res.pinnedBook,
           ...prev.scanHistory.filter((b) => b.id !== res.pinnedBook.id),
@@ -284,6 +289,7 @@ export function App() {
           ...prev,
           pinnedBook: res.pinnedBook,
           pathways: res.pathways,
+          tradePlan: (res as { tradePlan?: TradePlan | null }).tradePlan ?? null,
         }));
         setActiveView('live-pathway');
         notify('Re-pinned scan to Live Pathway.', 'gold');
@@ -307,6 +313,7 @@ export function App() {
           ...prev,
           pinnedBook: res.pinnedBook,
           pathways: res.pathways,
+          tradePlan: (res as { tradePlan?: TradePlan | null }).tradePlan ?? null,
         }));
         setActiveView('live-pathway');
         notify('Pinned market opportunity to Live Pathway.', 'gold');
@@ -765,6 +772,7 @@ export function App() {
                 opportunities={snapshot.opportunities}
                 sourceHealth={snapshot.sourceHealth}
                 availableLeagues={availableLeagues}
+                wallet={snapshot.wallet}
                 config={snapshot.config}
                 storage={snapshot.storage}
                 onRefreshFeeds={handleRefreshFeeds}

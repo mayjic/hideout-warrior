@@ -64,8 +64,9 @@ mod win32 {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetClientRect, GetSystemMetrics, GetWindowTextLengthW,
-        GetWindowTextW, IsIconic, IsWindowVisible, SetWindowDisplayAffinity, SM_CXVIRTUALSCREEN,
-        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE,
+        GetWindowTextW, IsIconic, IsWindowVisible, SetWindowDisplayAffinity, SetWindowPos,
+        HWND_TOPMOST, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
     };
 
     pub fn get_virtual_screen_bounds() -> ScreenRect {
@@ -75,6 +76,14 @@ mod win32 {
             let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
             let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
             ScreenRect::new(x, y, w, h)
+        }
+    }
+
+    pub fn get_primary_monitor_bounds() -> ScreenRect {
+        unsafe {
+            let w = GetSystemMetrics(SM_CXSCREEN);
+            let h = GetSystemMetrics(SM_CYSCREEN);
+            ScreenRect::new(0, 0, w, h)
         }
     }
 
@@ -187,6 +196,24 @@ mod win32 {
         }
     }
 
+    pub fn set_window_bounds_topmost(hwnd: isize, rect: ScreenRect) -> Result<(), String> {
+        if hwnd == 0 {
+            return Err("Null HWND passed to set_window_bounds_topmost".to_string());
+        }
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as *mut c_void),
+                HWND_TOPMOST,
+                rect.x,
+                rect.y,
+                rect.w.max(1),
+                rect.h.max(1),
+                SWP_NOACTIVATE,
+            )
+            .map_err(|e| format!("SetWindowPos failed: {e}"))
+        }
+    }
+
     struct EnumSearchState {
         found: Option<ScreenRect>,
     }
@@ -265,6 +292,10 @@ mod win32 {
         ScreenRect::new(0, 0, 1920, 1080)
     }
 
+    pub fn get_primary_monitor_bounds() -> ScreenRect {
+        ScreenRect::new(0, 0, 1920, 1080)
+    }
+
     pub fn capture_region_rgb(_rect: ScreenRect) -> Result<RgbImage, String> {
         Err("Win32 GDI screen capture is only supported on Windows".to_string())
     }
@@ -277,6 +308,10 @@ mod win32 {
         Ok(())
     }
 
+    pub fn set_window_bounds_topmost(_hwnd: isize, _rect: ScreenRect) -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn find_poe2_client_bounds() -> Option<ScreenRect> {
         None
     }
@@ -284,6 +319,10 @@ mod win32 {
 
 pub fn get_virtual_screen_bounds() -> ScreenRect {
     win32::get_virtual_screen_bounds()
+}
+
+pub fn get_primary_monitor_bounds() -> ScreenRect {
+    win32::get_primary_monitor_bounds()
 }
 
 pub fn capture_region_rgb(rect: ScreenRect) -> Result<RgbImage, String> {
@@ -300,6 +339,10 @@ pub fn is_alt_held() -> bool {
 
 pub fn set_exclude_from_capture(hwnd: isize) -> Result<(), String> {
     win32::set_exclude_from_capture(hwnd)
+}
+
+pub fn set_window_bounds_topmost(hwnd: isize, rect: ScreenRect) -> Result<(), String> {
+    win32::set_window_bounds_topmost(hwnd, rect)
 }
 
 pub fn find_poe2_client_bounds() -> Option<ScreenRect> {
@@ -404,6 +447,79 @@ pub fn mask_poe_digits(img: &RgbImage) -> RgbImage {
                 }
                 if touches_core {
                     out.put_pixel(x, y, Rgb([210, 210, 210]));
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Strictly isolates PoE 2's crisp white top-left stack-count digits (no gold mask)
+/// and pads with a 6px black border so PP-OCRv4 detects 1-3 digit stack counts cleanly.
+pub fn mask_white_stack_digits(img: &RgbImage) -> RgbImage {
+    let w = img.width();
+    let h = img.height();
+    let pad = 6u32;
+    let out_w = w + pad * 2;
+    let out_h = h + pad * 2;
+    let mut out = RgbImage::from_pixel(out_w, out_h, Rgb([0, 0, 0]));
+    if w == 0 || h == 0 {
+        return out;
+    }
+
+    let len = (w as usize) * (h as usize);
+    let mut core = vec![false; len];
+    let mut soft = vec![false; len];
+
+    for y in 0..h {
+        let row_off = (y as usize) * (w as usize);
+        for x in 0..w {
+            let [r, g, b] = img.get_pixel(x, y).0;
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let chroma = max_c - min_c;
+            let luma = 0.299 * (r as f32) + 0.587 * (g as f32) + 0.114 * (b as f32);
+
+            if luma >= 185.0 && chroma <= 65 {
+                core[row_off + (x as usize)] = true;
+            } else if luma >= 135.0 && chroma <= 72 {
+                soft[row_off + (x as usize)] = true;
+            }
+        }
+    }
+
+    let wi = w as isize;
+    let hi = h as isize;
+    for y in 0..h {
+        let row_off = (y as usize) * (w as usize);
+        for x in 0..w {
+            let idx = row_off + (x as usize);
+            if core[idx] {
+                out.put_pixel(x + pad, y + pad, Rgb([255, 255, 255]));
+                continue;
+            }
+            if soft[idx] {
+                let mut touches_core = false;
+                'nbr: for dy in -1..=1 {
+                    let ny = (y as isize) + dy;
+                    if ny < 0 || ny >= hi {
+                        continue;
+                    }
+                    let nrow = (ny as usize) * (w as usize);
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = (x as isize) + dx;
+                        if nx >= 0 && nx < wi && core[nrow + (nx as usize)] {
+                            touches_core = true;
+                            break 'nbr;
+                        }
+                    }
+                }
+                if touches_core {
+                    out.put_pixel(x + pad, y + pad, Rgb([210, 210, 210]));
                 }
             }
         }

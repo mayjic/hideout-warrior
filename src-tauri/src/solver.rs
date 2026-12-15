@@ -1191,12 +1191,21 @@ pub fn find_multi_hop_opportunities(
     let max_hops = max_steps.clamp(2, 5);
     let start_norm = norm_asset(start_asset);
 
-    // Build adjacency list keyed by normalized asset ID
+    // Build adjacency list keyed by normalized asset ID, sorted by liquidity (top 24 per node)
     let mut adj: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, edge) in edges.iter().enumerate() {
         if edge.rate > 0.0 && edge.rate.is_finite() && edge.liquidity_from > 0.0 {
             adj.entry(norm_asset(&edge.from_asset)).or_default().push(idx);
         }
+    }
+    for list in adj.values_mut() {
+        list.sort_by(|&a, &b| {
+            edges[b]
+                .liquidity_from
+                .partial_cmp(&edges[a].liquidity_from)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        list.truncate(24);
     }
 
     let mut found_cycles: Vec<Vec<usize>> = Vec::new();
@@ -1214,7 +1223,7 @@ pub fn find_multi_hop_opportunities(
         path: &mut Vec<usize>,
         out: &mut Vec<Vec<usize>>,
     ) {
-        if path.len() >= max_hops {
+        if path.len() >= max_hops || out.len() >= 2_500 {
             return;
         }
         let Some(next_edges) = adj.get(curr) else {

@@ -24,12 +24,13 @@ import { OpportunityDrawer } from '@/components/OpportunityDrawer';
 import { PriceSparkline } from '@/components/PriceSparkline';
 import { api } from '@/lib/api';
 import { formatAge, formatInt, formatNumber, formatPct, formatSigned } from '@/lib/format';
-import type { AppConfig, FlipStrategy, LeagueInfo, MarketPair, SourceHealth, StorageInfo } from '@/types';
+import type { AppConfig, FlipStrategy, LeagueInfo, MarketPair, SourceHealth, StorageInfo, WalletSummary } from '@/types';
 
 export interface MarketBoardPageProps {
   opportunities: MarketPair[];
   sourceHealth: SourceHealth[];
   availableLeagues: LeagueInfo[];
+  wallet: WalletSummary;
   config: AppConfig;
   storage: StorageInfo;
   onRefreshFeeds: () => Promise<void>;
@@ -55,6 +56,7 @@ export function MarketBoardPage({
   opportunities,
   sourceHealth,
   availableLeagues,
+  wallet,
   config,
   storage,
   onRefreshFeeds,
@@ -95,11 +97,15 @@ export function MarketBoardPage({
     }
   }, [activeTab, opportunities, config.league, loadBoardPreviews]);
 
+  const maxHops = Math.min(5, Math.max(2, config.maxHops ?? 3));
+
   const filteredOpps = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = opportunities.filter((item) => {
       if (hideBait && item.baitWall) return false;
       if (kindFilter !== 'ALL' && (item.kind ?? 'spread') !== kindFilter) return false;
+      const hopCount = item.legs && item.legs.length > 0 ? item.legs.length : 2;
+      if (hopCount > maxHops) return false;
       if (sourceFilter !== 'ALL') {
         const src = item.source.toUpperCase();
         if (sourceFilter === 'GGG_1H' && !src.includes('GGG')) return false;
@@ -126,7 +132,7 @@ export function MarketBoardPage({
           return b.spreadPct - a.spreadPct;
       }
     });
-  }, [opportunities, search, sourceFilter, kindFilter, hideBait, sortBy]);
+  }, [opportunities, search, sourceFilter, kindFilter, maxHops, hideBait, sortBy]);
 
   const volumeSurges = useMemo(
     () =>
@@ -261,6 +267,51 @@ export function MarketBoardPage({
                   {preset}
                 </Button>
               ))}
+              {(() => {
+                const anchors: Array<{ key: string; label: string; aliases: string[] }> = [
+                  { key: 'exalted', label: 'Exalt', aliases: ['exalted', 'exalted_orb', 'exalted orb'] },
+                  { key: 'chaos', label: 'Chaos', aliases: ['chaos', 'chaos_orb', 'chaos orb'] },
+                  { key: 'divine', label: 'Divine', aliases: ['divine', 'divine_orb', 'divine orb'] },
+                ];
+                const held = anchors
+                  .map((a) => {
+                    const row = wallet.balances.find((b) => {
+                      const id = b.assetId.toLowerCase();
+                      const dn = b.displayName.toLowerCase();
+                      return a.aliases.includes(id) || a.aliases.includes(dn);
+                    });
+                    return { ...a, qty: Math.floor(row?.freeQty ?? 0) };
+                  })
+                  .filter((a) => a.qty >= 1);
+                if (held.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 border-l border-[#27272a] pl-2.5">
+                    <span className="text-[11px] text-[#71717a]">Wallet:</span>
+                    {held.map((h) => (
+                      <Button
+                        key={h.key}
+                        size="sm"
+                        variant={
+                          config.budgetCurrency === h.key &&
+                          (config.budgetAmount ?? 0) === h.qty
+                            ? 'emerald'
+                            : 'default'
+                        }
+                        onClick={() =>
+                          void onSaveConfig({
+                            ...config,
+                            budgetCurrency: h.key,
+                            budgetAmount: h.qty,
+                          })
+                        }
+                        title={`Set budget to your ${h.qty} free ${h.label} in wallet`}
+                      >
+                        Use {formatInt(h.qty)} {h.label}
+                      </Button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-2">
@@ -374,6 +425,20 @@ export function MarketBoardPage({
                   </Button>
                 ))}
               </div>
+              <div className="flex items-center gap-1 border-l border-[#27272a] pl-2">
+                <span className="text-[11px] font-medium text-[#71717a] mr-0.5">Hops:</span>
+                {[2, 3, 4, 5].map((h) => (
+                  <Button
+                    key={h}
+                    size="sm"
+                    variant={maxHops === h ? 'gold' : 'default'}
+                    onClick={() => void onSaveConfig({ ...config, maxHops: h })}
+                    title={`Show routes up to ${h} hops`}
+                  >
+                    {h}
+                  </Button>
+                ))}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -463,7 +528,9 @@ export function MarketBoardPage({
                                     : 'zinc'
                               }
                             >
-                              {sig}
+                              {sig === 'MULTIHOP' && pair.legs && pair.legs.length > 0
+                                ? `${pair.legs.length}-HOP`
+                                : sig}
                             </Badge>
                           ))
                         ) : (
@@ -753,6 +820,7 @@ export function MarketBoardPage({
 
       <OpportunityDrawer
         pair={selectedPair}
+        wallet={wallet}
         budgetAmount={config.budgetAmount ?? 100}
         budgetCurrency={config.budgetCurrency ?? 'exalted'}
         strategy={config.flipStrategy ?? 'fast_undercut'}

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
-use image::{ImageFormat, RgbImage};
+use image::RgbImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
@@ -32,8 +32,9 @@ use crate::ai_mcp::{
 };
 use crate::capture::{
     capture_fullscreen_rgb, capture_region_rgb, find_poe2_client_bounds,
-    get_virtual_screen_bounds, is_alt_held, save_debug_snapshot as save_debug_png,
-    set_exclude_from_capture, ScreenRect,
+    get_primary_monitor_bounds, get_virtual_screen_bounds, is_alt_held, is_image_mostly_black,
+    save_debug_snapshot as save_debug_png, set_exclude_from_capture, set_window_bounds_topmost,
+    ScreenRect,
 };
 use crate::discord_board::{
     build_board_embed, prefetch_board_icons, publish_board, render_market_board_png,
@@ -48,7 +49,7 @@ use crate::market::{
     default_currency_catalog, default_leagues, CurrencyCatalogItem, LeagueInfo, MarketFetcher,
     MarketPair, SourceHealth,
 };
-use crate::ocr_onnx::{parse_order_book, resolve_models_dir, OcrEngine};
+use crate::ocr_onnx::{clean_currency_label, parse_order_book, resolve_models_dir, OcrEngine};
 use crate::secrets::{SecretStatus, SecretStore, SecretUpdate};
 use crate::server::{start_http_server, BoxFuture, ServiceBridge};
 use crate::solver::{
@@ -88,8 +89,11 @@ pub struct CalibrationStatePayload {
     pub remaining_sec: u64,
     pub target: Option<String>,
     pub background_data_url: Option<String>,
+    pub origin_x: Option<i32>,
+    pub origin_y: Option<i32>,
     pub screen_width: Option<i32>,
     pub screen_height: Option<i32>,
+    pub is_black_frame: bool,
 }
 
 impl Default for CalibrationStatePayload {
@@ -100,8 +104,11 @@ impl Default for CalibrationStatePayload {
             remaining_sec: 0,
             target: None,
             background_data_url: None,
+            origin_x: None,
+            origin_y: None,
             screen_width: None,
             screen_height: None,
+            is_black_frame: false,
         }
     }
 }
@@ -174,11 +181,13 @@ fn to_rect_override(r: ScreenRect) -> RectOverride {
     }
 }
 
-fn rgb_to_png_data_url(img: &RgbImage) -> Result<String, String> {
+fn rgb_to_jpeg_data_url(img: &RgbImage, quality: u8) -> Result<String, String> {
     let mut bytes = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
-        .map_err(|e| format!("PNG encode failed: {e}"))?;
-    Ok(format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
+    encoder
+        .encode_image(img)
+        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    Ok(format!("data:image/jpeg;base64,{}", BASE64.encode(&bytes)))
 }
 
 fn build_discord_preview_json(
@@ -633,9 +642,45 @@ impl AppState {
         let boxes = eng.scan_rgb(&img, 1.0)?;
         let parsed = parse_order_book(&boxes);
 
+        let ocr_want = cfg
+            .want_box
+            .as_ref()
+            .map(to_screen_rect)
+            .filter(|r| r.is_valid())
+            .and_then(|r| capture_region_rgb(r).ok())
+            .and_then(|crop| eng.scan_rgb(&crop, 1.5).ok())
+            .map(|bs| {
+                let raw = bs.into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
+                clean_currency_label(&raw)
+            })
+            .filter(|s| !s.is_empty());
+
+        let ocr_have = cfg
+            .have_box
+            .as_ref()
+            .map(to_screen_rect)
+            .filter(|r| r.is_valid())
+            .and_then(|r| capture_region_rgb(r).ok())
+            .and_then(|crop| eng.scan_rgb(&crop, 1.5).ok())
+            .map(|bs| {
+                let raw = bs.into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
+                clean_currency_label(&raw)
+            })
+            .filter(|s| !s.is_empty());
+
         let prev_pinned = self.pinned_book.lock().unwrap().clone();
         let (want_asset, have_asset, want_name, have_name, want_icon_url, have_icon_url) =
-            if let Some(prev) = prev_pinned {
+            if ocr_want.is_some() || ocr_have.is_some() {
+                let wn = ocr_want
+                    .or_else(|| prev_pinned.as_ref().and_then(|p| p.want_name.clone()))
+                    .unwrap_or_else(|| "Divine Orb".to_string());
+                let hn = ocr_have
+                    .or_else(|| prev_pinned.as_ref().and_then(|p| p.have_name.clone()))
+                    .unwrap_or_else(|| "Exalted Orb".to_string());
+                let wa = wn.to_ascii_lowercase().replace(' ', "_");
+                let ha = hn.to_ascii_lowercase().replace(' ', "_");
+                (wa, ha, Some(wn), Some(hn), None, None)
+            } else if let Some(prev) = prev_pinned {
                 (
                     prev.want_asset,
                     prev.have_asset,
@@ -1213,12 +1258,52 @@ fn scan_exchange_slots(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
 }
 
 #[tauri::command]
-fn scan_i_have_picker(state: State<'_, Arc<AppState>>) -> Result<Vec<WalletSeedCandidate>, String> {
-    std::thread::sleep(Duration::from_secs(3));
-    let img = capture_fullscreen_rgb()?;
-    let reg = state.icon_registry.lock().unwrap();
-    let mut ocr_guard = state.ocr.lock().unwrap();
-    Ok(scan_picker_from_image(&img, &reg, ocr_guard.as_mut()))
+async fn scan_i_have_picker(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<WalletSeedCandidate>, String> {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.minimize();
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let target_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+    let capture_res = tokio::task::spawn_blocking(move || capture_region_rgb(target_rect))
+        .await
+        .map_err(|e| format!("Capture task failed: {e}"))
+        .and_then(|inner| inner);
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+
+    let img = capture_res?;
+    if is_image_mostly_black(&img) {
+        return Err(
+            "Captured a black frame — switch PoE 2 to Windowed Fullscreen and try again."
+                .to_string(),
+        );
+    }
+
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || -> Result<Vec<WalletSeedCandidate>, String> {
+        let reg = state_bg.icon_registry.lock().unwrap();
+        let mut ocr_guard = state_bg.ocr.lock().unwrap();
+        if ocr_guard.is_none() {
+            *ocr_guard = try_load_ocr_engine();
+        }
+        if ocr_guard.is_none() {
+            let reason = resolve_models_dir("")
+                .err()
+                .unwrap_or_else(|| "ONNX OCR engine failed to initialize".to_string());
+            return Err(format!("ONNX OCR models not loaded: {reason}"));
+        }
+        Ok(scan_picker_from_image(&img, &reg, ocr_guard.as_mut()))
+    })
+    .await
+    .map_err(|e| format!("OCR task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1279,6 +1364,45 @@ fn update_wallet_balance(
 }
 
 #[tauri::command]
+fn delete_wallet_balance(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    asset_id: String,
+) -> Result<WalletSummary, String> {
+    let summary = {
+        let mut ledger = state.ledger.lock().unwrap();
+        ledger.remove_balance(&asset_id);
+        ledger.summary()
+    };
+    state.db.lock().unwrap().delete_wallet_balance(&asset_id)?;
+    let slots = state.last_slots.lock().unwrap().clone();
+    let alt = *state.alt_tooltip_active.lock().unwrap();
+    let _ = app.emit("ledger-update", json!({ "slots": slots, "altTooltipActive": alt, "wallet": summary }));
+    Ok(summary)
+}
+
+#[tauri::command]
+fn reset_ledger_all(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<WalletSummary, String> {
+    let summary = {
+        let mut ledger = state.ledger.lock().unwrap();
+        ledger.reset_all();
+        ledger.summary()
+    };
+    state.db.lock().unwrap().clear_ledger_all()?;
+    let empty_slots: Vec<ObservedSlot> = Vec::new();
+    *state.last_slots.lock().unwrap() = empty_slots.clone();
+    let alt = *state.alt_tooltip_active.lock().unwrap();
+    let _ = app.emit(
+        "ledger-update",
+        json!({ "slots": empty_slots, "altTooltipActive": alt, "wallet": summary }),
+    );
+    Ok(summary)
+}
+
+#[tauri::command]
 fn toggle_trading_session(
     state: State<'_, Arc<AppState>>,
     active: bool,
@@ -1308,6 +1432,42 @@ async fn get_discord_board_previews(state: State<'_, Arc<AppState>>) -> Result<V
     state.api_action("discord_board_png", Value::Null).await
 }
 
+fn position_overlay_rect(ov: &tauri::WebviewWindow, rect: ScreenRect) {
+    let _ = ov.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+        x: rect.x,
+        y: rect.y,
+    }));
+    let _ = ov.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+        width: rect.w.max(1) as u32,
+        height: rect.h.max(1) as u32,
+    }));
+    #[cfg(windows)]
+    if let Ok(hwnd) = ov.hwnd() {
+        let _ = set_window_bounds_topmost(hwnd.0 as isize, rect);
+    }
+}
+
+fn restore_after_calibration(app: &AppHandle, state: &Arc<AppState>) {
+    let reset = CalibrationStatePayload::default();
+    *state.calibration.lock().unwrap() = reset.clone();
+    let overlay_visible = state.build_overlay_payload().visible;
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.set_ignore_cursor_events(true);
+        if !overlay_visible {
+            let _ = win.hide();
+        } else {
+            let hud_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+            position_overlay_rect(&win, hud_rect);
+        }
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    let _ = app.emit_to("overlay", "calibration-state", &reset);
+}
+
 #[tauri::command]
 async fn start_calibration(
     app: AppHandle,
@@ -1316,11 +1476,13 @@ async fn start_calibration(
     delay_secs: Option<u64>,
 ) -> Result<CalibrationStatePayload, String> {
     let delay = delay_secs.unwrap_or_else(|| state.config.lock().unwrap().calibration_delay_secs);
+    let capture_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
     if delay > 0 {
         if let Some(main_win) = app.get_webview_window("main") {
             let _ = main_win.minimize();
         }
         if let Some(ov) = app.get_webview_window("overlay") {
+            position_overlay_rect(&ov, capture_rect);
             let _ = ov.set_ignore_cursor_events(true);
             let _ = ov.show();
         }
@@ -1331,37 +1493,66 @@ async fn start_calibration(
                 remaining_sec: rem,
                 target: Some(target.clone()),
                 background_data_url: None,
+                origin_x: None,
+                origin_y: None,
                 screen_width: None,
                 screen_height: None,
+                is_black_frame: false,
             };
             *state.calibration.lock().unwrap() = cd.clone();
-            let _ = app.emit("calibration-state", &cd);
+            let _ = app.emit_to("overlay", "calibration-state", &cd);
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
-    let img = tokio::task::spawn_blocking(capture_fullscreen_rgb)
-        .await
-        .map_err(|e| format!("Capture task failed: {e}"))??;
-    let data_url = rgb_to_png_data_url(&img)?;
-    let vb = get_virtual_screen_bounds();
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
+    }
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    let capture_res = tokio::task::spawn_blocking(move || -> Result<(String, bool), String> {
+        let img = capture_region_rgb(capture_rect)?;
+        let is_black = is_image_mostly_black(&img);
+        let data_url = rgb_to_jpeg_data_url(&img, 84)?;
+        Ok((data_url, is_black))
+    })
+    .await
+    .map_err(|e| format!("Capture task failed: {e}"))
+    .and_then(|inner| inner);
+
+    let (data_url, is_black_frame) = match capture_res {
+        Ok(res) => res,
+        Err(err) => {
+            restore_after_calibration(&app, state.inner());
+            return Err(err);
+        }
+    };
+
     let payload = CalibrationStatePayload {
         active: true,
         phase: "snip".to_string(),
         remaining_sec: 0,
         target: Some(target),
         background_data_url: Some(data_url),
-        screen_width: Some(vb.w),
-        screen_height: Some(vb.h),
+        origin_x: Some(capture_rect.x),
+        origin_y: Some(capture_rect.y),
+        screen_width: Some(capture_rect.w),
+        screen_height: Some(capture_rect.h),
+        is_black_frame,
+    };
+    let lightweight_payload = CalibrationStatePayload {
+        background_data_url: None,
+        ..payload.clone()
     };
     *state.calibration.lock().unwrap() = payload.clone();
     if let Some(ov) = app.get_webview_window("overlay") {
+        position_overlay_rect(&ov, capture_rect);
         let _ = ov.set_ignore_cursor_events(false);
         let _ = ov.show();
         let _ = ov.set_focus();
     }
-    let _ = app.emit("calibration-state", &payload);
-    Ok(payload)
+    let _ = app.emit_to("overlay", "calibration-state", &payload);
+    Ok(lightweight_payload)
 }
 
 #[tauri::command]
@@ -1380,36 +1571,20 @@ fn complete_calibration(
         "haveBox" => cfg.have_box = Some(ov),
         _ => {}
     }
-    state.db.lock().unwrap().save_config(&cfg)?;
+    if let Err(err) = state.db.lock().unwrap().save_config(&cfg) {
+        restore_after_calibration(&app, state.inner());
+        return Err(err);
+    }
     *state.config.lock().unwrap() = cfg.clone();
+    let _ = app.emit_to("main", "config-update", &cfg);
 
-    let reset = CalibrationStatePayload::default();
-    *state.calibration.lock().unwrap() = reset.clone();
-    if let Some(win) = app.get_webview_window("overlay") {
-        let _ = win.set_ignore_cursor_events(true);
-    }
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.unminimize();
-        let _ = main_win.show();
-        let _ = main_win.set_focus();
-    }
-    let _ = app.emit("calibration-state", &reset);
+    restore_after_calibration(&app, state.inner());
     Ok(cfg)
 }
 
 #[tauri::command]
 fn cancel_calibration(app: AppHandle, state: State<'_, Arc<AppState>>) {
-    let reset = CalibrationStatePayload::default();
-    *state.calibration.lock().unwrap() = reset.clone();
-    if let Some(win) = app.get_webview_window("overlay") {
-        let _ = win.set_ignore_cursor_events(true);
-    }
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.unminimize();
-        let _ = main_win.show();
-        let _ = main_win.set_focus();
-    }
-    let _ = app.emit("calibration-state", &reset);
+    restore_after_calibration(&app, state.inner());
 }
 
 #[tauri::command]
@@ -1868,6 +2043,8 @@ pub fn run() {
             scan_i_have_picker,
             seed_wallet_balances,
             update_wallet_balance,
+            delete_wallet_balance,
+            reset_ledger_all,
             toggle_trading_session,
             refresh_market_feeds,
             get_poe2_leagues,

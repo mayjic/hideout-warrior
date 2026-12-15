@@ -7,7 +7,9 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Square,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -282,6 +284,44 @@ export function ExchangeLedgerPage({
     setNewAssetCost('');
   }
 
+  async function handleDeleteAsset(row: AssetBalance) {
+    try {
+      const updated = await api.deleteWalletBalance(row.assetId);
+      if (editingAssetId === row.assetId) {
+        setEditingAssetId(null);
+      }
+      onWalletUpdated(updated);
+      onNotify(`Removed ${row.displayName} from wallet.`, 'emerald');
+    } catch (err) {
+      const nextBalances = wallet.balances.filter((b) => b.assetId !== row.assetId);
+      onWalletUpdated({ ...wallet, balances: nextBalances });
+      const msg = err instanceof Error ? err.message : 'Removed locally';
+      onNotify(`Removed locally (${msg})`, 'gold');
+    }
+  }
+
+  async function handleResetAll() {
+    if (!window.confirm('Reset all wallet balances, active slots, and trade journal?')) {
+      return;
+    }
+    try {
+      const updated = await api.resetLedgerAll();
+      setEditingAssetId(null);
+      onWalletUpdated(updated);
+      onNotify('Wallet, active slots, and trade journal reset.', 'emerald');
+    } catch (err) {
+      onWalletUpdated({
+        totalNetWorthEx: 0,
+        totalNetWorthDiv: 0,
+        realizedPnlEx: 0,
+        balances: [],
+        journal: [],
+      });
+      const msg = err instanceof Error ? err.message : 'Reset locally';
+      onNotify(`Reset locally (${msg})`, 'gold');
+    }
+  }
+
   return (
     <div className="flex flex-col gap-[18px]">
       {/* 4-KPI Summary Strip */}
@@ -405,6 +445,10 @@ export function ExchangeLedgerPage({
               <Button variant="default" size="sm" disabled={scanning} onClick={() => void handleScanClick()}>
                 <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
                 {scanning ? 'Scanning...' : 'Scan Slots Now'}
+              </Button>
+              <Button variant="danger" size="sm" onClick={() => void handleResetAll()}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset All
               </Button>
             </div>
           </div>
@@ -554,6 +598,10 @@ export function ExchangeLedgerPage({
               <Button variant="gold" size="sm" onClick={() => setPickerOpen(true)}>
                 <Camera className="h-3.5 w-3.5" />
                 Scan &ldquo;I Have&rdquo; Stash Picker
+              </Button>
+              <Button variant="danger" size="sm" onClick={() => void handleResetAll()}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset All
               </Button>
             </div>
           </CardHeader>
@@ -735,14 +783,25 @@ export function ExchangeLedgerPage({
                             </Button>
                           </div>
                         ) : (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => startInlineEdit(row)}
-                            title="Inline edit balance"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </Button>
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => startInlineEdit(row)}
+                              title="Inline edit balance"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void handleDeleteAsset(row)}
+                              title={`Remove ${row.displayName}`}
+                              className="text-[#a1a1aa] hover:text-[#fb7185]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -852,6 +911,7 @@ export function ExchangeLedgerPage({
       {/* Stash Picker Modal */}
       <StashPickerModal
         open={pickerOpen}
+        currencyCatalog={currencyCatalog}
         onClose={() => setPickerOpen(false)}
         onConfirm={onWalletUpdated}
         onNotify={onNotify}
