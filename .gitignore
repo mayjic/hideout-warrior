@@ -28,3 +28,6 @@ src-tauri/models/*.onnx
 .venv-ocr/
 __pycache__/
 *.py[cod]
+
+# Local PP-OCRv4 binaries stay machine-local; v6 bundle files are committed at cutover
+src-tauri/models/ch_PP-OCRv4_*.onnx

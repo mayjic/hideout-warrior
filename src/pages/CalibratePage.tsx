@@ -33,7 +33,7 @@ export interface CalibratePageProps {
   config: AppConfig;
   runtime: RuntimeInfo;
   iconHashes: IconHashEntry[];
-  onSaveConfig: (next: AppConfig) => Promise<void>;
+  onSaveConfig: (next: AppConfig) => Promise<boolean>;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }
 
@@ -88,7 +88,7 @@ export function CalibratePage({
 
   async function handleClearOverride(target: CalibrationTarget) {
     const next: AppConfig = { ...config, [target]: null };
-    await onSaveConfig(next);
+    if (!(await onSaveConfig(next))) return;
     onNotify(`Cleared ${target} override — reverted to H-scaled Auto-Anchor.`, 'emerald');
   }
 

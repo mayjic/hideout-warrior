@@ -42,6 +42,8 @@ import type {
   MarketPair,
   TierPayload,
   TradePlan,
+  WalletBridgeRow,
+  WalletBridgeSnapshot,
   WalletSummary,
 } from '@/types';
 
@@ -53,6 +55,7 @@ export interface LivePathwayPageProps {
   opportunities: MarketPair[];
   wallet: WalletSummary;
   currencyCatalog: CurrencyCatalogItem[];
+  walletBridge: WalletBridgeSnapshot;
   config: AppConfig;
   mcpChatReady: boolean;
   onRescan: () => Promise<void>;
@@ -60,7 +63,17 @@ export interface LivePathwayPageProps {
   onChangeStrategy: (strategy: FlipStrategy) => Promise<void>;
   onWalletUpdated: (wallet: WalletSummary) => void;
   onToggleHudSticky: (sticky: boolean) => Promise<void>;
+  onWalletBridge: (action: 'toggle' | 'arm' | 'cancel', assetId?: string) => Promise<void>;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
+}
+
+function BridgeStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-[8px] border border-[#1e1e22] bg-white/[0.02] px-2.5 py-1.5">
+      <div className="text-[10.5px] text-[#71717a]">{label}</div>
+      <div className="mono mt-0.5 text-[12.5px] font-semibold text-[#fafafa]">{value}</div>
+    </div>
+  );
 }
 
 type LiveTab = 'execution' | 'orderbook' | 'history' | 'advisor';
@@ -78,6 +91,7 @@ export function LivePathwayPage({
   opportunities,
   wallet,
   currencyCatalog,
+  walletBridge,
   config,
   mcpChatReady,
   onRescan,
@@ -85,6 +99,7 @@ export function LivePathwayPage({
   onChangeStrategy,
   onWalletUpdated,
   onToggleHudSticky,
+  onWalletBridge,
   onNotify,
 }: LivePathwayPageProps) {
   const [activeTab, setActiveTab] = useState<LiveTab>('execution');
@@ -132,6 +147,33 @@ export function LivePathwayPage({
   }, [opportunities, pinnedBook]);
 
   const totalTiers = (pinnedBook?.available.length ?? 0) + (pinnedBook?.competing.length ?? 0);
+
+  const bridgeTtlMs = Math.max(1, config.bridgeProofTtlMinutes ?? 5) * 60_000;
+  const selectedBridgeIds = useMemo(
+    () => new Set(walletBridge.selectedAssetIds.map((id) => id.toLowerCase())),
+    [walletBridge.selectedAssetIds]
+  );
+  const fundingOptions = useMemo(() => {
+    const input = (pinnedBook?.haveAsset ?? '').toLowerCase();
+    return wallet.balances.filter(
+      (b) => b.freeQty >= 1 && b.assetId.toLowerCase() !== input
+    );
+  }, [wallet.balances, pinnedBook?.haveAsset]);
+  const proofState = (row: WalletBridgeRow) => {
+    if (row.proofAtMs === null) {
+      return { label: 'Unverified', variant: 'zinc' as const, stale: false };
+    }
+    const age = nowMs - row.proofAtMs;
+    if (age >= 0 && age < bridgeTtlMs) {
+      return { label: 'Proven', variant: 'emerald' as const, stale: false };
+    }
+    const mins = Math.max(0, Math.floor(age / 60_000));
+    return { label: `Stale · ${mins}m ago`, variant: 'amber' as const, stale: true };
+  };
+  const canArmBridge =
+    Boolean(pinnedBook) &&
+    walletBridge.selectedAssetIds.length === 1 &&
+    walletBridge.rows.some((row) => row.source !== null || row.proofAtMs !== null);
 
   const allWarnings = useMemo(() => {
     const set = new Set<string>();
@@ -648,6 +690,131 @@ export function LivePathwayPage({
                   </div>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle>Wallet Bridge Funding</CardTitle>
+                <CardDescription>
+                  Fund the pinned input from another held currency. Estimates use one direct market
+                  conversion; a verified Alt quote replaces the estimate for that bridge only.
+                </CardDescription>
+              </div>
+              <Badge variant={walletBridge.armed ? 'gold' : 'zinc'} dot>
+                {walletBridge.armed ? 'ARMED' : 'IDLE'}
+              </Badge>
+            </CardHeader>
+            <CardContent>
+              {!pinnedBook ? (
+                <p className="text-[12.5px] text-[#a1a1aa]">
+                  Pin a live target to compare bridge funding.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap gap-x-4 gap-y-2">
+                    {fundingOptions.map((asset) => (
+                      <label
+                        key={asset.assetId}
+                        className="flex cursor-pointer items-center gap-1.5 text-[12px] text-[#a1a1aa]"
+                      >
+                        <input
+                          type="checkbox"
+                          className="h-3.5 w-3.5 accent-[#d4af37]"
+                          checked={selectedBridgeIds.has(asset.assetId.toLowerCase())}
+                          onChange={() => void onWalletBridge('toggle', asset.assetId)}
+                        />
+                        <span className="text-[#fafafa]">{asset.displayName}</span>
+                        <span className="mono text-[11px] text-[#71717a]">
+                          {formatInt(asset.freeQty)}
+                        </span>
+                      </label>
+                    ))}
+                    {fundingOptions.length === 0 && (
+                      <span className="text-[12px] text-[#71717a]">
+                        No free-balance currency other than the pinned input.
+                      </span>
+                    )}
+                  </div>
+
+                  {walletBridge.rows.map((row) => {
+                    const proof = proofState(row);
+                    return (
+                      <div
+                        key={`${row.fromAsset}:${row.toAsset}`}
+                        className="rounded-[9px] border border-[#27272a] bg-[#111113] px-3 py-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                            <span className="font-semibold text-[#fafafa]">{row.fromName}</span>
+                            <ArrowRight className="h-3 w-3 text-[#71717a]" />
+                            <span className="font-semibold text-[#fafafa]">{row.toName}</span>
+                            <Badge variant={proof.variant}>{proof.label}</Badge>
+                            {row.source && <Badge variant="zinc">{row.source}</Badge>}
+                          </div>
+                          <span className="mono text-[11.5px] text-[#a1a1aa]">
+                            +{formatInt(row.budgetAdded)} {row.toName}
+                            {row.bridgeGold > 0 ? ` · ${formatInt(row.bridgeGold)} gold` : ''}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                          <BridgeStat
+                            label="Baseline flip profit"
+                            value={
+                              proof.stale
+                                ? '—'
+                                : formatSigned(row.baselineProfit, ` ${row.toName}`, 2)
+                            }
+                          />
+                          <BridgeStat
+                            label="Funded flip profit"
+                            value={
+                              proof.stale
+                                ? '—'
+                                : formatSigned(row.fundedProfit, ` ${row.toName}`, 2)
+                            }
+                          />
+                          <BridgeStat
+                            label="Additional flip profit"
+                            value={
+                              proof.stale || row.incrementalProfit <= 0
+                                ? 'No improvement'
+                                : formatSigned(row.incrementalProfit, ` ${row.toName}`, 2)
+                            }
+                          />
+                        </div>
+                        {row.message && (
+                          <p className="mt-1.5 text-[11.5px] text-[#fbbf24]">{row.message}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="gold"
+                      disabled={!canArmBridge}
+                      onClick={() => void onWalletBridge('arm')}
+                    >
+                      Verify Bridge
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!walletBridge.armed}
+                      onClick={() => void onWalletBridge('cancel')}
+                    >
+                      Cancel
+                    </Button>
+                    {walletBridge.armed && (
+                      <span className="text-[12px] text-[#e5c354]">
+                        Hold Alt over Market Ratio for this bridge.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>

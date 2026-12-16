@@ -150,6 +150,9 @@ pub struct AppConfig {
     pub budget_currency: String,
     #[serde(default = "default_max_hops")]
     pub max_hops: u32,
+    /// Minutes a bridge quote stays fresh (`0 <= age < ttl * 60_000`).
+    #[serde(default = "default_bridge_proof_ttl_minutes")]
+    pub bridge_proof_ttl_minutes: u32,
     pub auto_anchor: bool,
     pub beta_enabled: bool,
     pub prerelease_channel: bool,
@@ -186,6 +189,7 @@ impl Default for AppConfig {
             budget_amount: 100.0,
             budget_currency: "exalted".to_string(),
             max_hops: 3,
+            bridge_proof_ttl_minutes: 5,
             auto_anchor: true,
             beta_enabled: false,
             prerelease_channel: false,
@@ -225,6 +229,10 @@ pub struct MarketSnapshotInput {
 
 fn default_max_hops() -> u32 {
     3
+}
+
+fn default_bridge_proof_ttl_minutes() -> u32 {
+    5
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 use image::{imageops::FilterType, RgbImage};
 use ndarray::Array4;
+use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use regex::Regex;
@@ -20,6 +21,12 @@ pub struct TierPayload {
 const DET_MODEL_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
 const REC_MODEL_NAME: &str = "ch_PP-OCRv4_rec_infer.onnx";
 const REC_BATCH_SIZE: usize = 8;
+
+/// PP-OCRv6 bundle layout produced by `tools/wallet_ocr.py train` (and later committed to
+/// `src-tauri/models/`). One dictionary per bundle: tiny and small do not share a dict file.
+const V6_DET_MODEL_NAME: &str = "det.onnx";
+const V6_REC_MODEL_NAME: &str = "rec.onnx";
+const V6_DICT_NAME: &str = "dict.txt";
 
 #[cfg(feature = "embed-models")]
 const EMBEDDED_DET_MODEL: &[u8] = include_bytes!("../models/ch_PP-OCRv4_det_infer.onnx");
@@ -75,6 +82,9 @@ pub struct OcrEngine {
     charset: Vec<String>,
     allowed_tokens: Vec<bool>,
     pub models_dir: PathBuf,
+    /// PP-OCRv6 detector preprocessing (mean/std normalisation, BGR planes) instead of v4's
+    /// symmetric `(pixel/127.5 - 1)` scaling.
+    det_v6: bool,
 }
 
 impl OcrEngine {
@@ -87,19 +97,8 @@ impl OcrEngine {
         let det_path = models_dir.join(DET_MODEL_NAME);
         let rec_path = models_dir.join(REC_MODEL_NAME);
 
-        let det = Session::builder(&env)
-            .map_err(|e| format!("ort det builder: {e}"))?
-            .with_intra_threads(4)
-            .map_err(|e| format!("ort det threads: {e}"))?
-            .commit_from_file(&det_path)
-            .map_err(|e| format!("Failed loading {}: {e}", det_path.display()))?;
-
-        let rec = Session::builder(&env)
-            .map_err(|e| format!("ort rec builder: {e}"))?
-            .with_intra_threads(4)
-            .map_err(|e| format!("ort rec threads: {e}"))?
-            .commit_from_file(&rec_path)
-            .map_err(|e| format!("Failed loading {}: {e}", rec_path.display()))?;
+        let det = Self::open_session(&env, &det_path, "det")?;
+        let rec = Self::open_session(&env, &rec_path, "rec")?;
 
         let charset = Self::load_charset(&rec, Some(models_dir))?;
         let allowed_tokens = Self::build_allowed_mask(&charset);
@@ -109,7 +108,51 @@ impl OcrEngine {
             charset,
             allowed_tokens,
             models_dir: models_dir.to_path_buf(),
+            det_v6: false,
         })
+    }
+
+    /// Loads a PP-OCRv6 bundle: `det.onnx`, `rec.onnx` and that bundle's own `dict.txt`.
+    pub fn load_v6(models_dir: &Path) -> Result<Self, String> {
+        let det_path = models_dir.join(V6_DET_MODEL_NAME);
+        let rec_path = models_dir.join(V6_REC_MODEL_NAME);
+        let dict_path = models_dir.join(V6_DICT_NAME);
+        for (path, what) in [
+            (&det_path, "v6 detector"),
+            (&rec_path, "v6 recognizer"),
+            (&dict_path, "v6 dictionary"),
+        ] {
+            if !path.is_file() {
+                return Err(format!("{what} missing: {}", path.display()));
+            }
+        }
+
+        let env = ort::init()
+            .with_name("hideout_warrior")
+            .build()
+            .map_err(|e| format!("ort init: {e}"))?;
+
+        let det = Self::open_session(&env, &det_path, "det")?;
+        let rec = Self::open_session(&env, &rec_path, "rec")?;
+        let charset = Self::load_v6_charset(&dict_path)?;
+        let allowed_tokens = Self::build_allowed_mask(&charset);
+        Ok(Self {
+            det,
+            rec,
+            charset,
+            allowed_tokens,
+            models_dir: models_dir.to_path_buf(),
+            det_v6: true,
+        })
+    }
+
+    fn open_session(env: &Environment, path: &Path, what: &str) -> Result<Session, String> {
+        Session::builder(env)
+            .map_err(|e| format!("ort {what} builder: {e}"))?
+            .with_intra_threads(4)
+            .map_err(|e| format!("ort {what} threads: {e}"))?
+            .commit_from_file(path)
+            .map_err(|e| format!("Failed loading {}: {e}", path.display()))
     }
 
     #[cfg(feature = "embed-models")]
@@ -141,6 +184,7 @@ impl OcrEngine {
             charset,
             allowed_tokens,
             models_dir: PathBuf::from("embedded"),
+            det_v6: false,
         })
     }
 
@@ -175,6 +219,50 @@ impl OcrEngine {
         out.extend(chars);
         out.push(" ".to_string());
         Ok(out)
+    }
+
+    /// PP-OCRv6 dictionaries carry the exact vocab the recognizer was exported with: the CTC
+    /// decoder prepends blank and appends nothing (no synthetic space token like v4).
+    fn load_v6_charset(dict_path: &Path) -> Result<Vec<String>, String> {
+        let raw = std::fs::read_to_string(dict_path)
+            .map_err(|e| format!("Failed reading {}: {e}", dict_path.display()))?;
+        let mut chars: Vec<String> = raw
+            .lines()
+            .map(|line| line.trim_end_matches('\r').to_string())
+            .collect();
+        if chars.is_empty() {
+            return Err(format!("Empty character dictionary {}", dict_path.display()));
+        }
+        if chars.iter().any(|c| c.is_empty()) {
+            return Err(format!(
+                "Character dictionary {} has a blank entry",
+                dict_path.display()
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(chars.len());
+        if let Some(dup) = chars.iter().find(|c| !seen.insert(c.as_str())) {
+            return Err(format!(
+                "Character dictionary {} has duplicate entry {dup:?}",
+                dict_path.display()
+            ));
+        }
+        let mut out = Vec::with_capacity(chars.len() + 1);
+        out.push("blank".to_string());
+        out.append(&mut chars);
+        Ok(out)
+    }
+
+    /// Token mask for a recognition pass. `digits_only` keeps blank plus ASCII digits and the
+    /// stack-count comma so a badge crop can only decode as a number.
+    fn token_mask(&self, digits_only: bool) -> Vec<bool> {
+        if !digits_only {
+            return self.allowed_tokens.clone();
+        }
+        self.charset
+            .iter()
+            .enumerate()
+            .map(|(i, tok)| i == 0 || matches!(tok.as_str(), "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | ","))
+            .collect()
     }
 
     fn build_allowed_mask(charset: &[String]) -> Vec<bool> {
@@ -238,7 +326,7 @@ impl OcrEngine {
             ]);
         }
 
-        let rec_results = self.recognize_crops_batched(&crops)?;
+        let rec_results = self.recognize_crops_batched(&crops, false)?;
         let mut out: Vec<DetectedBox> = Vec::with_capacity(crops.len());
         for (bbox, (text, conf)) in crop_bboxes.into_iter().zip(rec_results.into_iter()) {
             let trimmed = text.trim();
@@ -280,11 +368,24 @@ impl OcrEngine {
         let (b_plane, rest) = data.split_at_mut(plane_len);
         let (g_plane, r_plane) = rest.split_at_mut(plane_len);
 
-        let inv = 1.0f32 / 127.5f32;
-        for (i, px) in src.as_raw().chunks_exact(3).enumerate() {
-            b_plane[i] = (px[2] as f32) * inv - 1.0;
-            g_plane[i] = (px[1] as f32) * inv - 1.0;
-            r_plane[i] = (px[0] as f32) * inv - 1.0;
+        if self.det_v6 {
+            // PP-OCRv6 det: Paddle decodes BGR planes, so the mean/std triplets are applied in
+            // B, G, R order.
+            const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+            const STD: [f32; 3] = [0.229, 0.224, 0.225];
+            let inv255 = 1.0f32 / 255.0;
+            for (i, px) in src.as_raw().chunks_exact(3).enumerate() {
+                b_plane[i] = ((px[2] as f32) * inv255 - MEAN[0]) / STD[0];
+                g_plane[i] = ((px[1] as f32) * inv255 - MEAN[1]) / STD[1];
+                r_plane[i] = ((px[0] as f32) * inv255 - MEAN[2]) / STD[2];
+            }
+        } else {
+            let inv = 1.0f32 / 127.5f32;
+            for (i, px) in src.as_raw().chunks_exact(3).enumerate() {
+                b_plane[i] = (px[2] as f32) * inv - 1.0;
+                g_plane[i] = (px[1] as f32) * inv - 1.0;
+                r_plane[i] = (px[0] as f32) * inv - 1.0;
+            }
         }
         let tensor_arr = Array4::from_shape_vec((1, 3, rh, rw), data)
             .map_err(|e| format!("det shape: {e}"))?;
@@ -402,6 +503,34 @@ impl OcrEngine {
     fn recognize_crops_batched(
         &mut self,
         crops: &[RgbImage],
+        digits_only: bool,
+    ) -> Result<Vec<(String, f32)>, String> {
+        let refs: Vec<&RgbImage> = crops.iter().collect();
+        self.recognize_slices(&refs, digits_only)
+    }
+
+    /// OCRs one masked stack-count badge. CTC is restricted to blank + ASCII digits + comma so a
+    /// badge cannot decode as a name; commas are stripped, and empty/overflow/zero/unsure
+    /// readings return `Ok(None)` rather than a guessed count.
+    pub(crate) fn recognize_stack_count(&mut self, img: &RgbImage) -> Result<Option<u64>, String> {
+        if img.width() < 2 || img.height() < 2 {
+            return Ok(None);
+        }
+        let mut res = self.recognize_slices(&[img], true)?;
+        let Some((text, conf)) = res.pop() else {
+            return Ok(None);
+        };
+        if conf < 0.45 {
+            return Ok(None);
+        }
+        let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+        Ok(digits.parse::<u64>().ok().filter(|v| *v > 0))
+    }
+
+    fn recognize_slices(
+        &mut self,
+        crops: &[&RgbImage],
+        digits_only: bool,
     ) -> Result<Vec<(String, f32)>, String> {
         let mut results = vec![(String::new(), 0.0f32); crops.len()];
         if crops.is_empty() {
@@ -416,29 +545,49 @@ impl OcrEngine {
             ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let img_h = 48u32;
+        // Exported recognizers may pin batch/height/width; honour those instead of assuming
+        // 48px high, dynamic-width, dynamic-batch input.
+        let input_shape: Vec<i64> = self.rec.inputs()[0]
+            .dtype()
+            .tensor_shape()
+            .map(|s| s.to_vec())
+            .unwrap_or_default();
+        let fixed = |dim: usize| input_shape.get(dim).copied().filter(|d| *d > 0);
+        let img_h = fixed(2).map(|d| d as u32).unwrap_or(48);
+        let fixed_w = fixed(3).map(|d| d as usize);
+        let fixed_batch = fixed(0).map(|d| d as usize);
+        let batch_cap = fixed_batch.unwrap_or(REC_BATCH_SIZE);
+
+        let allowed = self.token_mask(digits_only);
         let inv = 1.0f32 / 127.5f32;
         let input_name = self.rec.inputs()[0].name().to_string();
 
-        for chunk in order.chunks(REC_BATCH_SIZE) {
-            let batch_n = chunk.len();
-            let mut target_widths = Vec::with_capacity(batch_n);
+        for chunk in order.chunks(batch_cap) {
+            let batch_n = if fixed_batch.is_some() {
+                batch_cap
+            } else {
+                chunk.len()
+            };
+            let mut target_widths = vec![8u32; batch_n];
             let mut max_w = 48u32;
 
-            for &idx in chunk {
-                let c = &crops[idx];
+            for (b, &idx) in chunk.iter().enumerate() {
+                let c = crops[idx];
                 let rw = ((img_h as f32) * (c.width() as f32) / (c.height().max(1) as f32))
                     .ceil()
                     .max(8.0) as u32;
-                target_widths.push(rw);
+                target_widths[b] = rw;
                 max_w = max_w.max(rw);
             }
-            let canvas_w = ((max_w + 7) / 8 * 8).max(48) as usize;
+            let canvas_w = match fixed_w {
+                Some(w) => w.max(8),
+                None => ((max_w + 7) / 8 * 8).max(48) as usize,
+            };
             let plane_len = (img_h as usize) * canvas_w;
             let mut batch_data = vec![0.0f32; batch_n * 3 * plane_len];
 
             for (b, &idx) in chunk.iter().enumerate() {
-                let c = &crops[idx];
+                let c = crops[idx];
                 let rw = target_widths[b].min(canvas_w as u32);
                 let resized = image::imageops::resize(c, rw, img_h, FilterType::Triangle);
                 let raw = resized.as_raw();
@@ -472,11 +621,26 @@ impl OcrEngine {
                 .try_extract_array::<f32>()
                 .map_err(|e| format!("rec extract: {e}"))?;
             let shape = pred_view.shape();
-            if shape.len() < 3 {
-                continue;
+            if shape.len() != 3 {
+                return Err(format!(
+                    "rec output rank {} (expected 3: batch, time, classes)",
+                    shape.len()
+                ));
             }
             let seq_len = shape[1];
             let num_classes = shape[2];
+            if shape[0] != batch_n {
+                return Err(format!(
+                    "rec output batch {} != requested {batch_n}",
+                    shape[0]
+                ));
+            }
+            if num_classes != self.charset.len() {
+                return Err(format!(
+                    "rec output has {num_classes} classes but the decoder has {} tokens",
+                    self.charset.len()
+                ));
+            }
             let pred_slice = pred_view
                 .as_slice()
                 .ok_or_else(|| "Non-contiguous rec output".to_string())?;
@@ -493,7 +657,7 @@ impl OcrEngine {
                     let mut best_idx = 0usize;
                     let mut best_prob = f32::NEG_INFINITY;
                     for (c_idx, &val) in row.iter().enumerate() {
-                        if c_idx < self.allowed_tokens.len() && !self.allowed_tokens[c_idx] {
+                        if !allowed[c_idx] {
                             continue;
                         }
                         if val > best_prob {
@@ -552,6 +716,14 @@ const CANONICAL_CURRENCIES: &[&str] = &[
     "Perfect Jeweller's Orb",
     "Greater Jeweller's Orb",
     "Lesser Jeweller's Orb",
+    "Greater Orb of Augmentation",
+    "Perfect Orb of Augmentation",
+    "Greater Orb of Transmutation",
+    "Greater Regal Orb",
+    "Perfect Regal Orb",
+    "Artificer's Shard",
+    "Scroll of Wisdom",
+    "Gnawed Rib",
     "Gemcutter's Prism",
     "Glassblower's Bauble",
     "Armourer's Scrap",
@@ -604,13 +776,48 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[n]
 }
 
+/// Whole-token tier flags `[greater, perfect, lesser, shard]`. A fuzzy candidate must agree on all
+/// four, so `Perfect Chaos Orb` can never resolve to `Chaos Orb` and shards never mix with orbs.
+fn tier_flags(text: &str) -> [bool; 4] {
+    let low = text.to_ascii_lowercase();
+    let mut flags = [false; 4];
+    for tok in low.split_whitespace() {
+        match tok {
+            "greater" => flags[0] = true,
+            "perfect" => flags[1] = true,
+            "lesser" => flags[2] = true,
+            _ => {
+                if tok.starts_with("shard") {
+                    flags[3] = true;
+                }
+            }
+        }
+    }
+    flags
+}
+
+fn canonical_with_flags() -> &'static [(&'static str, [bool; 4])] {
+    static TABLE: std::sync::LazyLock<Vec<(&'static str, [bool; 4])>> =
+        std::sync::LazyLock::new(|| {
+            CANONICAL_CURRENCIES
+                .iter()
+                .map(|c| (*c, tier_flags(c)))
+                .collect()
+        });
+    TABLE.as_slice()
+}
+
 fn fuzzy_match_currency(cleaned: &str) -> Option<&'static str> {
     let norm = cleaned.to_ascii_lowercase();
     if norm.len() < 4 {
         return None;
     }
+    let wanted = tier_flags(&norm);
     let mut best: Option<(&'static str, f32)> = None;
-    for &cand in CANONICAL_CURRENCIES {
+    for &(cand, cand_flags) in canonical_with_flags() {
+        if cand_flags != wanted {
+            continue;
+        }
         let cn = cand.to_ascii_lowercase();
         if norm == cn {
             return Some(cand);
@@ -625,7 +832,9 @@ fn fuzzy_match_currency(cleaned: &str) -> Option<&'static str> {
     best.map(|(c, _)| c)
 }
 
-pub fn clean_currency_label(raw: &str) -> String {
+/// Label cleanup without any fuzzy correction: symbols, leading stack counts and camel-case
+/// splits only. Proof matching compares this text, so a fuzzy guess can never authenticate a pair.
+pub fn cleanup_currency_label(raw: &str) -> String {
     static SYMBOLS_RE: OnceLock<Regex> = OnceLock::new();
     static STACK_RE: OnceLock<Regex> = OnceLock::new();
     static CAMEL_RE: OnceLock<Regex> = OnceLock::new();
@@ -645,6 +854,11 @@ pub fn clean_currency_label(raw: &str) -> String {
     let spaced = camel.replace_all(&no_stk, "$1 $2");
     let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
 
+    collapsed
+}
+
+pub fn clean_currency_label(raw: &str) -> String {
+    let collapsed = cleanup_currency_label(raw);
     if let Some(matched) = fuzzy_match_currency(&collapsed) {
         return matched.to_string();
     }

@@ -2,12 +2,12 @@ use std::path::PathBuf;
 
 use hideout_warrior_lib::exchange_parser::{
     anchor_from_image, detect_alt_tooltip_overlap, parse_exchange_frame, scan_i_have_picker,
-    slot_buying_icon_rect, slot_cell_rect, slot_selling_icon_rect, ParsedExchangeFrame,
-    SlotStatus,
+    scan_i_have_picker_cards, slot_buying_icon_rect, slot_cell_rect, slot_selling_icon_rect,
+    ParsedExchangeFrame, SlotStatus,
 };
 use hideout_warrior_lib::icon_hash::{compute_phash_16x16, hamming_distance, IconHashRegistry};
 use hideout_warrior_lib::ledger::LedgerEngine;
-use hideout_warrior_lib::ocr_onnx::{resolve_models_dir, OcrEngine, TierPayload};
+use hideout_warrior_lib::ocr_onnx::{parse_order_book, resolve_models_dir, OcrEngine, TierPayload};
 use hideout_warrior_lib::solver::{solve_live_book_pathways, LiveOrderBook};
 use image::RgbImage;
 
@@ -346,4 +346,238 @@ fn scenario_ihave_jpg_parses_owned_cards() {
             assert_eq!(scroll.unwrap().detected_qty, 135);
         }
     }
+}
+
+fn norm_wallet_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// `tests/fixtures/ihave.csv` as (normalized name, amount) pairs. This measures card accuracy,
+/// not per-line accuracy.
+fn wallet_expected_cards() -> Vec<(String, u64)> {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = manifest.join("..").join("tests").join("fixtures").join("ihave.csv");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
+    let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
+    assert_eq!(
+        lines.next().map(str::trim),
+        Some("index,name,amount"),
+        "{}: unexpected header",
+        path.display()
+    );
+    lines
+        .map(|line| {
+            let mut parts = line.split(',');
+            let index = parts.next().unwrap_or("").trim().to_string();
+            let name = parts.next().unwrap_or("").trim();
+            let amount = parts.next().unwrap_or("").trim();
+            assert!(index.parse::<usize>().is_ok(), "bad index in {line:?}");
+            let qty: u64 = amount
+                .parse()
+                .unwrap_or_else(|_| panic!("bad amount in {line:?}"));
+            (norm_wallet_name(name), qty)
+        })
+        .collect()
+}
+
+fn median_ms(run: &mut dyn FnMut()) -> f64 {
+    run(); // warm once, untimed
+    let mut samples = [0.0f64; 3];
+    for sample in samples.iter_mut() {
+        let started = std::time::Instant::now();
+        run();
+        *sample = started.elapsed().as_secs_f64() * 1000.0;
+    }
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    samples[1]
+}
+
+#[cfg(windows)]
+fn peak_working_set_bytes() -> Option<u64> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut counters = PROCESS_MEMORY_COUNTERS::default();
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb).ok()?;
+        Some(counters.PeakWorkingSetSize as u64)
+    }
+}
+
+#[cfg(not(windows))]
+fn peak_working_set_bytes() -> Option<u64> {
+    None
+}
+
+/// Model-backed comparison of one PP-OCRv6 bundle. `HW_OCR_BUNDLE` must point at a directory with
+/// `det.onnx`, `rec.onnx` and `dict.txt`; a missing or unusable bundle is a failure, never a skip.
+#[test]
+#[ignore]
+fn benchmark_wallet_ocr_v6() {
+    let bundle = std::env::var("HW_OCR_BUNDLE").unwrap_or_default();
+    assert!(
+        !bundle.trim().is_empty(),
+        "HW_OCR_BUNDLE must be set to the PP-OCRv6 bundle directory (det.onnx/rec.onnx/dict.txt)"
+    );
+    let bundle_dir = PathBuf::from(bundle.trim());
+    let mut engine = OcrEngine::load_v6(&bundle_dir)
+        .unwrap_or_else(|e| panic!("Failed loading bundle {}: {e}", bundle_dir.display()));
+
+    let bundle_bytes: u64 = ["det.onnx", "rec.onnx", "dict.txt"]
+        .iter()
+        .map(|name| {
+            std::fs::metadata(bundle_dir.join(name))
+                .unwrap_or_else(|e| panic!("bundle file {name}: {e}"))
+                .len()
+        })
+        .sum();
+
+    // --- ihave.jpg: wallet card accuracy against the transcribed fixture ---
+    let ihave = load_fixture("ihave.jpg");
+    let expected = wallet_expected_cards();
+    let cards = scan_i_have_picker_cards(&ihave, &mut engine);
+    let expected_total = expected.len();
+    let detected_total = cards.len();
+
+    let mut remaining: std::collections::BTreeMap<(String, u64), usize> =
+        std::collections::BTreeMap::new();
+    for pair in &expected {
+        *remaining.entry(pair.clone()).or_default() += 1;
+    }
+    let expected_names: std::collections::BTreeSet<&String> = expected.iter().map(|p| &p.0).collect();
+
+    let mut exact_hits = 0usize;
+    let mut name_mismatch = 0usize;
+    let mut count_mismatch = 0usize;
+    for card in &cards {
+        let pair = (norm_wallet_name(&card.display_name), card.detected_qty);
+        let consume = remaining.get_mut(&pair).filter(|left| **left > 0);
+        match consume {
+            Some(left) => {
+                *left -= 1;
+                exact_hits += 1;
+            }
+            None if expected_names.contains(&pair.0) => count_mismatch += 1,
+            None => name_mismatch += 1,
+        }
+    }
+    let extra_cards = detected_total.saturating_sub(exact_hits);
+
+    eprintln!("--- detected cards in reading order ---");
+    for (i, card) in cards.iter().enumerate() {
+        eprintln!(
+            "  {i:02} {} x{} ({:.2})",
+            card.display_name, card.detected_qty, card.confidence
+        );
+    }
+    eprintln!("--- fixture expectation ---");
+    for (i, (name, qty)) in expected.iter().enumerate() {
+        eprintln!("  {i:02} {name} x{qty}");
+    }
+    eprintln!(
+        "exact {exact_hits}/{expected_total} (detected {detected_total}, extra/merged {extra_cards}, \
+         count mismatch {count_mismatch}, name mismatch {name_mismatch})"
+    );
+
+    // --- CE2.png: slot structure + Slot 0 quantity totals (160 Exalt / 297 Splinters) ---
+    let ce2 = load_fixture("CE2.png");
+    let reg = build_registry_from_ce2(&ce2);
+    let ce2_frame = parse_exchange_frame(&ce2, &reg, Some(&mut engine));
+    let ce2_pass = ce2_frame.active_slot_count == 10
+        && ce2_frame.slots.first().is_some_and(|s| {
+            s.want_total == Some(160) && s.have_total == Some(297)
+        });
+    if !ce2_pass {
+        eprintln!(
+            "CE2 mismatch: active {} slot0 {}x{}",
+            ce2_frame.active_slot_count,
+            ce2_frame.slots.first().and_then(|s| s.want_total).unwrap_or(0),
+            ce2_frame.slots.first().and_then(|s| s.have_total).unwrap_or(0)
+        );
+    }
+
+    // --- ratio.png: Alt tooltip trade rows ---
+    let ratio = load_fixture("ratio.png");
+    let tooltip = image::imageops::crop_imm(&ratio, 480, 158, 835 - 480, 818 - 158).to_image();
+    let ratio_pass = match engine.scan_rgb(&tooltip, 1.0) {
+        Ok(boxes) => {
+            let book = parse_order_book(&boxes);
+            let first_available = book.available.first();
+            let first_competing = book.competing.first();
+            let avail_ok = first_available.is_some_and(|t| {
+                (t.left - 1.0).abs() < 1e-6
+                    && (t.right - 108.80).abs() < 1e-6
+                    && t.stock == 20
+                    && !t.is_tail
+            });
+            let comp_ok = first_competing.is_some_and(|t| {
+                (t.left - 1.0).abs() < 1e-6
+                    && (t.right - 108.50).abs() < 1e-6
+                    && t.stock == 434
+                    && !t.is_tail
+            });
+            if !avail_ok || !comp_ok {
+                eprintln!(
+                    "ratio mismatch: available {}x{} (stock {:?}) competing {}x{} (stock {:?})",
+                    first_available.map(|t| t.left).unwrap_or(0.0),
+                    first_available.map(|t| t.right).unwrap_or(0.0),
+                    first_available.map(|t| t.stock),
+                    first_competing.map(|t| t.left).unwrap_or(0.0),
+                    first_competing.map(|t| t.right).unwrap_or(0.0),
+                    first_competing.map(|t| t.stock),
+                );
+            }
+            avail_ok && comp_ok
+        }
+        Err(e) => {
+            eprintln!("ratio scan failed: {e}");
+            false
+        }
+    };
+
+    // --- timing: one warm run each, then median of three ---
+    let ihave_ms = {
+        let mut run = || {
+            let _ = scan_i_have_picker_cards(&ihave, &mut engine);
+        };
+        median_ms(&mut run)
+    };
+    let ce2_ms = {
+        let mut run = || {
+            let _ = parse_exchange_frame(&ce2, &reg, Some(&mut engine));
+        };
+        median_ms(&mut run)
+    };
+    let ratio_ms = {
+        let mut run = || {
+            if let Ok(boxes) = engine.scan_rgb(&tooltip, 1.0) {
+                let _ = parse_order_book(&boxes);
+            }
+        };
+        median_ms(&mut run)
+    };
+
+    let report = serde_json::json!({
+        "bundle": bundle_dir.display().to_string(),
+        "ce2Pass": ce2_pass,
+        "ratioPass": ratio_pass,
+        "exactHits": exact_hits,
+        "expectedCards": expected_total,
+        "detectedCards": detected_total,
+        "extraCards": extra_cards,
+        "nameMismatch": name_mismatch,
+        "countMismatch": count_mismatch,
+        "medianMs": {
+            "ihave.jpg": ihave_ms,
+            "CE2.png": ce2_ms,
+            "ratio.png": ratio_ms,
+        },
+        "peakWorkingSetBytes": peak_working_set_bytes(),
+        "bundleBytes": bundle_bytes,
+    });
+    println!("HW_OCR_RESULT {report}");
 }

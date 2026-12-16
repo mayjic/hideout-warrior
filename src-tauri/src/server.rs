@@ -74,6 +74,7 @@ pub fn build_router(state: Arc<dyn ServiceBridge>) -> Router {
         .route("/api/ai/chat", post(handle_ai_chat))
         .route("/api/live-books/rescan", post(action_post("live_rescan")))
         .route("/api/live-books/pin", post(action_post("live_pin")))
+        .route("/api/live-books/bridge", post(action_post("wallet_bridge")))
         .route("/api/market/pin", post(action_post("market_pin")))
         .route("/api/exchange/scan", post(action_post("exchange_scan")))
         .route("/api/session/toggle", post(action_post("session_toggle")))

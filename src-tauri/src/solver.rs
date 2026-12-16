@@ -121,6 +121,38 @@ fn tier_have_per_want(t: &TierPayload) -> Option<f64> {
     }
 }
 
+/// Sweeps a bridge book's Available tiers with `budget` whole units of the book's `have_asset`.
+/// Tails and nonpositive stock are ignored, each tier is capped by its own want stock, and every
+/// fill is paid in rounded-up whole Have units without exceeding the remaining budget.
+/// Returns `(spent_have, received_want)`. No minimum-reference fallback: partial fills are real.
+pub(crate) fn fill_bridge(book: &LiveOrderBook, budget: u64) -> (u64, u64) {
+    let mut remaining = budget;
+    let mut received = 0u64;
+    for tier in book.available.iter().filter(|t| !t.is_tail) {
+        if remaining == 0 {
+            break;
+        }
+        if tier.stock <= 0 {
+            continue;
+        }
+        let Some(have_per_want) = tier_have_per_want(tier) else {
+            continue;
+        };
+        let affordable = ((remaining as f64) / have_per_want + 1e-9).floor() as u64;
+        let want = affordable.min(tier.stock as u64);
+        if want == 0 {
+            continue;
+        }
+        let cost = ((want as f64) * have_per_want).ceil() as u64;
+        if cost == 0 || cost > remaining {
+            continue;
+        }
+        remaining -= cost;
+        received += want;
+    }
+    (budget - remaining, received)
+}
+
 /// Detects a bait wall on an order-book side: top tier has tiny stock (`1..=3`) while the
 /// immediate second tier jumps by `>= 1.5%`.
 fn detect_bait_wall(tiers: &[TierPayload]) -> Option<(i64, f64)> {

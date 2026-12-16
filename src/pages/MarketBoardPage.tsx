@@ -36,7 +36,7 @@ export interface MarketBoardPageProps {
   onRefreshFeeds: () => Promise<void>;
   onSelectLeague: (league: string) => Promise<void>;
   onPinMarketPair: (pairId: string) => Promise<void>;
-  onSaveConfig: (next: AppConfig) => Promise<void>;
+  onSaveConfig: (next: AppConfig) => Promise<boolean>;
   onDiscordPosted: (messageId: string) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }

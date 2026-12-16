@@ -817,7 +817,7 @@ fn split_leading_qty_and_name(text: &str) -> (Option<u64>, &str) {
 ///
 /// Matches PoE 2's 3-column card layout (`tests/fixtures/ihave.jpg`) where each card displays
 /// the stack count on the top-left of its icon and the currency name beside it.
-/// Uses PP-OCRv4 directly on the 3 column strips when `ocr` is available, and falls back to
+/// Uses OCR directly on the 3 column strips when `ocr` is available, and falls back to
 /// `IconHashRegistry` grid matching when `ocr` is `None`.
 pub fn scan_i_have_picker(
     img: &RgbImage,
@@ -828,10 +828,39 @@ pub fn scan_i_have_picker(
         return Vec::new();
     }
 
+    if let Some(engine) = ocr.as_deref_mut() {
+        let mut best_by_asset: HashMap<String, WalletSeedCandidate> = HashMap::new();
+        for cand in scan_i_have_picker_cards(img, engine) {
+            match best_by_asset.get(&cand.asset_id) {
+                Some(existing) if existing.confidence >= cand.confidence => {}
+                _ => {
+                    best_by_asset.insert(cand.asset_id.clone(), cand);
+                }
+            }
+        }
+        let mut out: Vec<WalletSeedCandidate> = best_by_asset.into_values().collect();
+        out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        return out;
+    }
+
+    scan_i_have_picker_icons(img, registry)
+}
+
+/// Raw OCR cards of the `I Have` picker in reading order (rows top-down, columns left-right).
+/// Duplicate or merged detections are kept: scoring needs to see them, `scan_i_have_picker`
+/// collapses them by asset id.
+pub fn scan_i_have_picker_cards(
+    img: &RgbImage,
+    engine: &mut OcrEngine,
+) -> Vec<WalletSeedCandidate> {
+    if img.width() < 64 || img.height() < 64 {
+        return Vec::new();
+    }
+
     let w = img.width() as f32;
     let h = img.height() as f32;
 
-    if let Some(engine) = ocr.as_deref_mut() {
+    {
         // H-scaled 16:9 reference width so ultrawide monitors center the modal accurately.
         let u = (h * (16.0 / 9.0)).min(w);
         let ox = ((w - u) * 0.5).max(0.0);
@@ -847,9 +876,10 @@ pub fn scan_i_have_picker(
         let cluster_gap = (h * 0.010).round().max(5.0) as i32;
         let max_card_h = (h * 0.042).round().max(24.0) as i32;
 
-        let mut best_by_asset: HashMap<String, WalletSeedCandidate> = HashMap::new();
+        // (card top, column index, candidate)
+        let mut cards: Vec<(i32, usize, WalletSeedCandidate)> = Vec::new();
 
-        for (rx0, rx1) in col_spans {
+        for (col_idx, (rx0, rx1)) in col_spans.into_iter().enumerate() {
             let x0 = (ox + u * rx0).round() as i32;
             let x1 = (ox + u * rx1).round() as i32;
             let col_w = (x1 - x0).max(16);
@@ -892,7 +922,7 @@ pub fn scan_i_have_picker(
             let qty_max_x = ((col_w as f32) * 0.25).round() as i32;
             let qty_crop_w = ((col_w as f32) * 0.132).round().max(16.0) as i32;
             let qty_crop_h = (h * 0.017).round().max(14.0) as i32;
-            let qty_up_off = (h * 0.019).round() as i32;
+            let badge_up_off = h * 0.005;
             let row_bucket = (h * 0.012).round().max(6.0) as i32;
 
             for mut group in groups {
@@ -906,7 +936,6 @@ pub fn scan_i_have_picker(
                 let mut qty_boxes: Vec<DetectedBox> = Vec::new();
                 let mut inline_qty: Option<u64> = None;
                 let mut name_top = i32::MAX;
-                let mut name_bot = i32::MIN;
                 let mut conf_sum = 0.0_f32;
                 let mut conf_cnt = 0usize;
 
@@ -922,7 +951,6 @@ pub fn scan_i_have_picker(
                         }
                     } else if t.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 2 {
                         name_top = name_top.min(b.bbox[1]);
-                        name_bot = name_bot.max(b.bbox[3]);
                         let (lead_qty, name_part) = split_leading_qty_and_name(t);
                         if lead_qty.is_some() && inline_qty.is_none() {
                             inline_qty = lead_qty;
@@ -945,26 +973,21 @@ pub fn scan_i_have_picker(
                     continue;
                 }
 
-                let mut detected_qty = parse_uint_from_boxes(&qty_boxes).or(inline_qty);
-                if detected_qty.is_none() && name_top < i32::MAX && name_bot > i32::MIN {
-                    let card_mid_y = (name_top + name_bot) / 2;
-                    let qty_rect = ScreenRect::new(
-                        0,
-                        (card_mid_y - qty_up_off).max(0),
-                        qty_crop_w,
-                        qty_crop_h,
-                    );
+                // Badge first: the stack count sits on the icon at the top line of the card, so a
+                // digits-only CTC pass on the masked badge beats any inline/labeled number.
+                let mut detected_qty: Option<u64> = None;
+                if name_top < i32::MAX {
+                    let badge_top = (name_top as f32 - badge_up_off).round() as i32;
+                    let qty_rect = ScreenRect::new(0, badge_top.max(0), qty_crop_w, qty_crop_h);
                     if let Some(qty_crop) = qty_rect.crop_from(&col_crop) {
                         let masked = mask_white_stack_digits(&qty_crop);
-                        if let Some((_, d_boxes)) = ocr_text_joined(engine, &masked, 2.5) {
-                            detected_qty = parse_uint_from_boxes(&d_boxes);
-                        }
-                        if detected_qty.is_none() {
-                            if let Some((_, d_boxes)) = ocr_text_joined(engine, &qty_crop, 2.5) {
-                                detected_qty = parse_uint_from_boxes(&d_boxes);
-                            }
-                        }
+                        detected_qty = engine.recognize_stack_count(&masked).ok().flatten();
                     }
+                }
+                if detected_qty.is_none() {
+                    detected_qty = parse_uint_from_boxes(&qty_boxes)
+                        .or(inline_qty)
+                        .filter(|q| *q > 0);
                 }
 
                 let avg_conf = if conf_cnt > 0 {
@@ -977,29 +1000,53 @@ pub fn scan_i_have_picker(
                     _ => (1, (avg_conf * 0.72).min(0.65)),
                 };
 
-                let cand = WalletSeedCandidate {
-                    asset_id: asset_id.clone(),
-                    display_name,
-                    detected_qty: qty,
-                    confidence,
+                let top = if name_top < i32::MAX {
+                    name_top
+                } else {
+                    group.iter().map(|b| b.bbox[1]).min().unwrap_or(0)
                 };
-                match best_by_asset.get(&asset_id) {
-                    Some(existing) if existing.confidence >= cand.confidence => {}
-                    _ => {
-                        best_by_asset.insert(asset_id, cand);
-                    }
-                }
+                cards.push((
+                    top,
+                    col_idx,
+                    WalletSeedCandidate {
+                        asset_id,
+                        display_name,
+                        detected_qty: qty,
+                        confidence,
+                    },
+                ));
             }
         }
 
-        let mut out: Vec<WalletSeedCandidate> = best_by_asset.into_values().collect();
-        out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
-        return out;
+        // Row-major ordering: card tops within round(h * 0.012) of the row's first card share a row.
+        let row_tol = (h * 0.012).round().max(1.0) as i32;
+        cards.sort_by_key(|(top, _, _)| *top);
+        let mut decorated: Vec<(usize, usize, WalletSeedCandidate)> = Vec::with_capacity(cards.len());
+        let mut row_idx = 0usize;
+        let mut row_top = 0i32;
+        for (i, (top, col, cand)) in cards.into_iter().enumerate() {
+            if i == 0 {
+                row_top = top;
+            } else if top - row_top > row_tol {
+                row_top = top;
+                row_idx += 1;
+            }
+            decorated.push((row_idx, col, cand));
+        }
+        decorated.sort_by_key(|(row, col, _)| (*row, *col));
+        return decorated.into_iter().map(|(_, _, c)| c).collect();
     }
+}
 
+fn scan_i_have_picker_icons(
+    img: &RgbImage,
+    registry: &IconHashRegistry,
+) -> Vec<WalletSeedCandidate> {
     if registry.is_empty() {
         return Vec::new();
     }
+    let w = img.width() as f32;
+    let h = img.height() as f32;
 
     // Fallback icon-hash grid scan when OCR engine is unavailable
     let tile = (h * 0.032).round().clamp(24.0, 64.0) as i32;

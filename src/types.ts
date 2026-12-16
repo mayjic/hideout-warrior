@@ -265,6 +265,7 @@ export interface AppConfig {
   budgetAmount?: number;
   budgetCurrency?: string;
   maxHops?: number;
+  bridgeProofTtlMinutes?: number;
   autoAnchor: boolean;
   betaEnabled: boolean;
   prereleaseChannel: boolean;
@@ -411,6 +412,32 @@ export interface CurrencyCatalogItem {
   priceEx: number;
 }
 
+export interface WalletBridgeArm {
+  fromAsset: string;
+  toAsset: string;
+}
+
+export interface WalletBridgeRow {
+  fromAsset: string;
+  fromName: string;
+  toAsset: string;
+  toName: string;
+  source: 'GGG_1H' | 'SCOUT' | 'LIVE' | null;
+  proofAtMs: number | null;
+  budgetAdded: number;
+  baselineProfit: number;
+  fundedProfit: number;
+  incrementalProfit: number;
+  bridgeGold: number;
+  message: string | null;
+}
+
+export interface WalletBridgeSnapshot {
+  selectedAssetIds: string[];
+  armed: WalletBridgeArm | null;
+  rows: WalletBridgeRow[];
+}
+
 export interface LeagueInfo {
   name: string;
   shortName: string;
@@ -426,9 +453,11 @@ export interface AppSnapshot {
   pinnedBook: LiveOrderBook | null;
   pathways: FlipPathway[];
   tradePlan?: TradePlan | null;
+  walletBridge: WalletBridgeSnapshot;
   divineToExalt?: number;
   chaosToExalt?: number;
   scanHistory: LiveOrderBook[];
+  scanMessage?: string | null;
   slots: ObservedSlot[];
   altTooltipActive: boolean;
   wallet: WalletSummary;

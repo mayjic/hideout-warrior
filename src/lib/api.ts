@@ -22,6 +22,7 @@ import type {
   SourceHealth,
   TradePlan,
   UpdateInfo,
+  WalletBridgeSnapshot,
   WalletSeedCandidate,
   WalletSummary,
 } from '@/types';
@@ -96,52 +97,47 @@ export const api = {
   },
 
   // ---- Live Pathway & Scanning ----
-  async rescanLiveRatio(): Promise<{
-    pinnedBook: LiveOrderBook;
-    pathways: FlipPathway[];
-    tradePlan?: TradePlan | null;
-  }> {
+  async rescanLiveRatio(): Promise<LiveScanEventPayload> {
     if (isTauri()) {
-      return invoke<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
-        'rescan_live_ratio'
-      );
+      return invoke<LiveScanEventPayload>('rescan_live_ratio');
     }
-    return httpJson<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
-      '/api/live-books/rescan',
-      { method: 'POST' }
-    );
+    return httpJson<LiveScanEventPayload>('/api/live-books/rescan', { method: 'POST' });
   },
 
-  async pinLiveBook(bookId: string): Promise<{
-    pinnedBook: LiveOrderBook;
-    pathways: FlipPathway[];
-  }> {
+  async pinLiveBook(bookId: string): Promise<LiveScanEventPayload> {
     if (isTauri()) {
-      return invoke<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
-        'pin_live_book',
-        { bookId }
-      );
+      return invoke<LiveScanEventPayload>('pin_live_book', { bookId });
     }
-    return httpJson<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
-      '/api/live-books/pin',
-      { method: 'POST', body: { bookId } }
-    );
+    return httpJson<LiveScanEventPayload>('/api/live-books/pin', {
+      method: 'POST',
+      body: { bookId },
+    });
   },
 
-  async pinMarketPair(pairId: string): Promise<{
-    pinnedBook: LiveOrderBook;
-    pathways: FlipPathway[];
-  }> {
+  async pinMarketPair(pairId: string): Promise<LiveScanEventPayload> {
     if (isTauri()) {
-      return invoke<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
-        'pin_market_pair',
-        { pairId }
-      );
+      return invoke<LiveScanEventPayload>('pin_market_pair', { pairId });
     }
-    return httpJson<{ pinnedBook: LiveOrderBook; pathways: FlipPathway[] }>(
-      '/api/market/pin',
-      { method: 'POST', body: { pairId } }
-    );
+    return httpJson<LiveScanEventPayload>('/api/market/pin', {
+      method: 'POST',
+      body: { pairId },
+    });
+  },
+
+  async setWalletBridge(
+    action: 'toggle' | 'arm' | 'cancel',
+    assetId?: string
+  ): Promise<LiveScanEventPayload> {
+    if (isTauri()) {
+      return invoke<LiveScanEventPayload>('set_wallet_bridge', {
+        action,
+        assetId: assetId ?? null,
+      });
+    }
+    return httpJson<LiveScanEventPayload>('/api/live-books/bridge', {
+      method: 'POST',
+      body: { action, assetId: assetId ?? null },
+    });
   },
 
   // ---- Exchange Slots & Multi-Asset Wallet ----
@@ -226,20 +222,11 @@ export const api = {
   },
 
   // ---- Market Board & Discord ----
-  async refreshMarketFeeds(): Promise<{
-    opportunities: MarketPair[];
-    sourceHealth: SourceHealth[];
-  }> {
+  async refreshMarketFeeds(): Promise<MarketEventPayload> {
     if (isTauri()) {
-      return invoke<{
-        opportunities: MarketPair[];
-        sourceHealth: SourceHealth[];
-      }>('refresh_market_feeds');
+      return invoke<MarketEventPayload>('refresh_market_feeds');
     }
-    return httpJson<{
-      opportunities: MarketPair[];
-      sourceHealth: SourceHealth[];
-    }>('/api/market/refresh', { method: 'POST' });
+    return httpJson<MarketEventPayload>('/api/market/refresh', { method: 'POST' });
   },
 
   async getLeagues(): Promise<LeagueInfo[]> {
@@ -497,10 +484,12 @@ export const api = {
 };
 
 export interface LiveScanEventPayload {
-  pinnedBook: LiveOrderBook;
+  pinnedBook: LiveOrderBook | null;
   pathways: FlipPathway[];
-  tradePlan?: TradePlan | null;
-  scanHistory?: LiveOrderBook[];
+  tradePlan: TradePlan | null;
+  scanHistory: LiveOrderBook[];
+  walletBridge: WalletBridgeSnapshot;
+  scanMessage?: string | null;
 }
 
 export interface LedgerEventPayload {

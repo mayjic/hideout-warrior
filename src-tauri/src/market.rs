@@ -10,6 +10,9 @@ use serde_json::Value;
 use crate::storage::{Database, MarketSnapshotInput, PairHistoryPoint};
 
 pub const GGG_POE2_EXCHANGE_URL: &str = "https://web.poecdn.com/api/currency-exchange/poe2";
+/// Public GGG item metadata (id, display text, icon) for trade2. No credentials required.
+pub const GGG_TRADE2_STATIC_URL: &str = "https://www.pathofexile.com/api/trade2/data/static";
+const TRADE_STATIC_KV: &str = "ggg_trade2_static";
 pub const POE2SCOUT_CURRENCY_URL: &str = "https://api.poe2scout.com/poe2/Leagues/{league}/SnapshotPairs";
 pub const POE2SCOUT_LEAGUES_URL: &str = "https://api.poe2scout.com/poe2/Leagues";
 pub const USER_AGENT: &str =
@@ -162,12 +165,16 @@ pub struct MarketRefreshResult {
     pub divine_to_exalt: f64,
     #[serde(default)]
     pub chaos_to_exalt: f64,
+    /// Direct feed pairs (never multihop/synthesized) used for wallet bridge estimates.
+    #[serde(default)]
+    pub bridge_market_pairs: Vec<MarketPair>,
 }
 
 pub struct MarketFetcher {
     client: Client,
     ggg_url: String,
     scout_url: String,
+    static_url: String,
     ggg_digest_cache: Mutex<HashMap<i64, Arc<Value>>>,
 }
 
@@ -180,6 +187,14 @@ impl Default for MarketFetcher {
 pub struct RawMarketFetchBundle {
     pub scout_raw: Result<Value, String>,
     pub ggg_digests: Vec<(i64, Result<Arc<Value>, String>)>,
+    pub trade_static: Result<Value, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradeStaticEntry {
+    pub id: String,
+    pub text: String,
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -190,6 +205,93 @@ pub struct ScoutCatalog {
     pub prices_exalt: HashMap<String, f64>,
     pub divine_to_exalt: f64,
     pub chaos_to_exalt: f64,
+    /// Exact public GGG ids (lowercased raw id) -> official display text / icon.
+    pub static_name_map: HashMap<String, String>,
+    pub static_icon_map: HashMap<String, String>,
+    /// Unique case-insensitive image filename stem -> exact public GGG id. Kept apart from
+    /// `api_id_map` so a shared image can never alias one tier onto another.
+    pub filename_alias: HashMap<String, String>,
+}
+
+/// Strips query/fragment, takes the last path segment and its `.png` stem, lowercased.
+fn image_filename_stem(raw: &str) -> Option<String> {
+    let path = raw
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    let name = path.rsplit('/').next().unwrap_or("");
+    let stem = name
+        .strip_suffix(".png")
+        .or_else(|| name.strip_suffix(".PNG"))?;
+    let stem = stem.trim();
+    if stem.is_empty() {
+        return None;
+    }
+    Some(stem.to_ascii_lowercase())
+}
+
+fn normalize_static_icon(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://web.poecdn.com/") {
+        return Some(format!("https://web.poecdn.com/{rest}"));
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return None;
+    }
+    // Bare CDN path (`/gen/image/...`): single leading slash only.
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        return Some(format!("https://web.poecdn.com{trimmed}"));
+    }
+    None
+}
+
+/// Parses the grouped `result[].entries[]` of the trade2 static document.
+pub fn parse_trade_static(body: &Value) -> Result<Vec<TradeStaticEntry>, String> {
+    let groups = body
+        .get("result")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "trade2 static response missing result[]".to_string())?;
+    let mut out: Vec<TradeStaticEntry> = Vec::new();
+    for group in groups {
+        let Some(entries) = group.get("entries").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for entry in entries {
+            let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let text = entry.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if id.is_empty() || text.is_empty() || id == "sep" {
+                continue;
+            }
+            let icon_url = entry
+                .get("image")
+                .and_then(|v| v.as_str())
+                .and_then(normalize_static_icon);
+            out.push(TradeStaticEntry {
+                id: id.to_string(),
+                text: text.to_string(),
+                icon_url,
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err("trade2 static returned no usable entries".to_string());
+    }
+    Ok(out)
+}
+
+fn load_cached_trade_static(db: Option<&Database>) -> Vec<TradeStaticEntry> {
+    let Some(db) = db else {
+        return Vec::new();
+    };
+    let Ok(Some(raw)) = db.get_kv(TRADE_STATIC_KV) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<TradeStaticEntry>>(&raw).unwrap_or_default()
 }
 
 fn core_metadata_name(tail_low: &str) -> Option<&'static str> {
@@ -228,6 +330,97 @@ fn slugify_name(name: &str) -> String {
 }
 
 impl ScoutCatalog {
+    /// Catalog seeded from built-in defaults only, for runs where Poe2Scout is unavailable.
+    pub fn from_trade_static(entries: &[TradeStaticEntry]) -> Self {
+        let mut cat = Self {
+            divine_to_exalt: 150.0,
+            chaos_to_exalt: 4.0,
+            ..Default::default()
+        };
+        for item in default_currency_catalog() {
+            cat.name_map
+                .entry(item.asset_id.clone())
+                .or_insert(item.display_name);
+            if let Some(url) = item.icon_url {
+                cat.icon_map.entry(item.asset_id.clone()).or_insert(url);
+            }
+            if item.price_ex > 0.0 {
+                cat.prices_exalt
+                    .entry(item.asset_id.clone())
+                    .or_insert(item.price_ex);
+            }
+        }
+        cat.apply_trade_static(entries);
+        cat
+    }
+
+    /// Official GGG id -> text/icon, plus a filename alias per *unique* image stem.
+    pub fn apply_trade_static(&mut self, entries: &[TradeStaticEntry]) {
+        let mut stems: HashMap<String, Option<String>> = HashMap::new();
+        for entry in entries {
+            let id = entry.id.trim().to_ascii_lowercase();
+            let text = entry.text.trim();
+            if id.is_empty() || text.is_empty() || id == "sep" {
+                continue;
+            }
+            self.static_name_map
+                .entry(id.clone())
+                .or_insert_with(|| text.to_string());
+            let Some(icon) = entry.icon_url.as_deref() else {
+                continue;
+            };
+            let icon = icon.trim();
+            if icon.is_empty() {
+                continue;
+            }
+            self.static_icon_map
+                .entry(id.clone())
+                .or_insert_with(|| icon.to_string());
+            if let Some(stem) = image_filename_stem(icon) {
+                match stems.get(&stem) {
+                    None => {
+                        stems.insert(stem, Some(id.clone()));
+                    }
+                    Some(Some(existing)) if existing != &id => {
+                        stems.insert(stem, None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (stem, id) in stems {
+            if let Some(id) = id {
+                self.filename_alias.insert(stem, id);
+            }
+        }
+    }
+
+    fn static_lookup<'a>(
+        map: &'a HashMap<String, String>,
+        alias: &'a HashMap<String, String>,
+        raw_id: &str,
+    ) -> Option<&'a String> {
+        let full_low = raw_id.trim().to_ascii_lowercase();
+        let tail_low = full_low.rsplit('/').next().unwrap_or(&full_low).to_string();
+        let canon = canonical_ggg_asset_id(raw_id);
+        for key in [&full_low, &tail_low, &canon] {
+            if let Some(hit) = map.get(key) {
+                return Some(hit);
+            }
+        }
+        let stem = image_filename_stem(raw_id)?;
+        let id = alias.get(&stem)?;
+        map.get(id)
+    }
+
+    pub fn static_name(&self, raw_id: &str) -> Option<&String> {
+        Self::static_lookup(&self.static_name_map, &self.filename_alias, raw_id)
+    }
+
+    pub fn static_icon(&self, raw_id: &str) -> Option<&String> {
+        Self::static_lookup(&self.static_icon_map, &self.filename_alias, raw_id)
+    }
+
     pub fn from_snapshot_pairs(body: &Value) -> Self {
         let mut cat = Self {
             divine_to_exalt: 150.0,
@@ -355,6 +548,30 @@ impl ScoutCatalog {
                 price_ex: round4(price_ex),
             });
         }
+        // Official GGG metadata fills anything the Scout feed did not name; ids stay exact and
+        // prices are never reassigned.
+        for (raw_id, name) in &self.static_name_map {
+            let asset_id = self
+                .api_id_map
+                .get(raw_id)
+                .cloned()
+                .unwrap_or_else(|| canonical_ggg_asset_id(raw_id));
+            if asset_id.is_empty() || asset_id.contains('/') || asset_id.contains(' ') {
+                continue;
+            }
+            let icon_url = self
+                .static_icon_map
+                .get(raw_id)
+                .cloned()
+                .or_else(|| self.icon_map.get(&asset_id).cloned());
+            let price_ex = self.prices_exalt.get(&asset_id).copied().unwrap_or(0.0);
+            by_id.entry(asset_id.clone()).or_insert(CurrencyCatalogItem {
+                asset_id,
+                display_name: name.clone(),
+                icon_url,
+                price_ex: round4(price_ex),
+            });
+        }
         let mut items: Vec<CurrencyCatalogItem> = by_id.into_values().collect();
         let priority = |id: &str| -> u8 {
             match id {
@@ -396,6 +613,10 @@ fn resolve_display_name(raw_id: &str, catalog: Option<&ScoutCatalog>) -> String 
     let canon = canonical_ggg_asset_id(raw_id);
 
     if let Some(cat) = catalog {
+        // Exact GGG id (then unique image stem) beats Scout, which beats built-ins.
+        if let Some(name) = cat.static_name(raw_id) {
+            return name.clone();
+        }
         for k in [&full_low, tail_low, &canon] {
             if let Some(name) = cat.name_map.get(k) {
                 return name.clone();
@@ -422,6 +643,9 @@ fn resolve_icon_url(
     let Some(cat) = catalog else {
         return None;
     };
+    if let Some(icon) = cat.static_icon(raw_id) {
+        return Some(icon.clone());
+    }
     let full_low = raw_id.trim().to_lowercase();
     let tail_low = full_low.rsplit('/').next().unwrap_or(&full_low);
     let disp_low = display_name.trim().to_lowercase();
@@ -453,6 +677,7 @@ impl MarketFetcher {
             client,
             ggg_url: GGG_POE2_EXCHANGE_URL.to_string(),
             scout_url: POE2SCOUT_CURRENCY_URL.to_string(),
+            static_url: GGG_TRADE2_STATIC_URL.to_string(),
             ggg_digest_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -569,6 +794,23 @@ impl MarketFetcher {
             .map_err(|e| format!("Poe2Scout invalid JSON: {}", e))
     }
 
+    /// Public item metadata (id, text, icon). Unauthenticated; used for names/icons only.
+    pub async fn fetch_trade_static_raw(&self) -> Result<Value, String> {
+        let resp = self
+            .client
+            .get(&self.static_url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("GGG static request failed: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("GGG static HTTP {}", resp.status().as_u16()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("GGG static invalid JSON: {}", e))
+    }
+
     pub async fn fetch_raw_bundles(&self, league: &str) -> RawMarketFetchBundle {
         let now_secs = Utc::now().timestamp();
         let latest_ts = (now_secs / 3600) * 3600 - 3600;
@@ -579,8 +821,9 @@ impl MarketFetcher {
             let h1 = latest_ts - 2 * 3600;
             let h2 = latest_ts - 3600;
             let h3 = latest_ts;
-            let (scout_raw, r0, r1, r2, r3) = tokio::join!(
+            let (scout_raw, trade_static, r0, r1, r2, r3) = tokio::join!(
                 self.fetch_scout_raw(league),
+                self.fetch_trade_static_raw(),
                 self.fetch_ggg_digest_raw(Some(h0)),
                 self.fetch_ggg_digest_raw(Some(h1)),
                 self.fetch_ggg_digest_raw(Some(h2)),
@@ -589,15 +832,18 @@ impl MarketFetcher {
             RawMarketFetchBundle {
                 scout_raw,
                 ggg_digests: vec![(h0, r0), (h1, r1), (h2, r2), (h3, r3)],
+                trade_static,
             }
         } else {
-            let (scout_raw, r0) = tokio::join!(
+            let (scout_raw, trade_static, r0) = tokio::join!(
                 self.fetch_scout_raw(league),
+                self.fetch_trade_static_raw(),
                 self.fetch_ggg_digest_raw(None),
             );
             RawMarketFetchBundle {
                 scout_raw,
                 ggg_digests: vec![(latest_ts, r0)],
+                trade_static,
             }
         }
     }
@@ -611,7 +857,24 @@ impl MarketFetcher {
         let now_ms = Utc::now().timestamp_millis();
         let mut sources = Vec::new();
 
-        let (catalog, scout_pairs, scout_ok) = match bundle.scout_raw {
+        // Official GGG metadata first: it names/icons digest assets even without Scout. A live
+        // payload overwrites the cache; a failed fetch or parse falls back to the cached copy.
+        let static_entries = match &bundle.trade_static {
+            Ok(body) => match parse_trade_static(body) {
+                Ok(entries) => {
+                    if let Some(database) = db.as_deref() {
+                        if let Ok(raw) = serde_json::to_string(&entries) {
+                            let _ = database.set_kv(TRADE_STATIC_KV, &raw);
+                        }
+                    }
+                    entries
+                }
+                Err(_) => load_cached_trade_static(db.as_deref()),
+            },
+            Err(_) => load_cached_trade_static(db.as_deref()),
+        };
+
+        let (mut catalog, scout_pairs, scout_ok) = match bundle.scout_raw {
             Ok(ref raw_val) => {
                 let cat = ScoutCatalog::from_snapshot_pairs(raw_val);
                 let pairs = parse_poe2scout_json(raw_val);
@@ -644,6 +907,13 @@ impl MarketFetcher {
                 (None, cached_pairs, false)
             }
         };
+
+        if !static_entries.is_empty() {
+            match catalog.as_mut() {
+                Some(cat) => cat.apply_trade_static(&static_entries),
+                None => catalog = Some(ScoutCatalog::from_trade_static(&static_entries)),
+            }
+        }
 
         let mut snapshots: Vec<ParsedGggSnapshot> = Vec::new();
         let mut last_ggg_err: Option<String> = None;
@@ -700,6 +970,13 @@ impl MarketFetcher {
             }
         }
 
+    let bridge_market_pairs: Vec<MarketPair> = ggg_pairs
+        .iter()
+        .chain(scout_pairs.iter())
+        .filter(|p| p.kind == "spread")
+        .cloned()
+        .collect();
+
     let mut combined_map: HashMap<String, MarketPair> = HashMap::new();
         for p in ggg_pairs {
             combined_map.insert(p.id.clone(), p);
@@ -715,6 +992,23 @@ impl MarketFetcher {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         for mut p in liquid_scout.into_iter().take(60) {
+            // Scout keeps its own names/icons; static metadata only fills a missing icon.
+            if p.base_icon_url.is_none() {
+                p.base_icon_url = resolve_icon_url(
+                    &p.base_asset,
+                    &p.base_asset,
+                    &p.base_name,
+                    catalog.as_ref(),
+                );
+            }
+            if p.quote_icon_url.is_none() {
+                p.quote_icon_url = resolve_icon_url(
+                    &p.quote_asset,
+                    &p.quote_asset,
+                    &p.quote_name,
+                    catalog.as_ref(),
+                );
+            }
             let key = format!("scout:{}", p.id);
             p.id = key.clone();
             combined_map.insert(key, p);
@@ -761,6 +1055,7 @@ impl MarketFetcher {
             catalog_items,
             divine_to_exalt,
             chaos_to_exalt,
+            bridge_market_pairs,
         }
     }
 
@@ -933,6 +1228,7 @@ impl MarketFetcher {
             catalog_items: default_currency_catalog(),
             divine_to_exalt: 150.0,
             chaos_to_exalt: 4.0,
+            bridge_market_pairs: Vec::new(),
         }
     }
 
@@ -1664,6 +1960,21 @@ pub fn enrich_pairs_with_budget(
     }
 }
 
+/// Display name and icon for an asset of the current digest: the digest's own resolved labels
+/// first, then existing Scout/static lookups, and only then the asset-id fallback.
+fn digest_asset_label(
+    asset_index: &HashMap<String, (String, Option<String>)>,
+    catalog: Option<&ScoutCatalog>,
+    asset_id: &str,
+) -> (String, Option<String>) {
+    if let Some((name, icon)) = asset_index.get(asset_id) {
+        return (name.clone(), icon.clone());
+    }
+    let name = resolve_display_name(asset_id, catalog);
+    let icon = resolve_icon_url(asset_id, asset_id, &name, catalog);
+    (name, icon)
+}
+
 pub fn analyze_ggg_snapshots(
     snapshots: &[ParsedGggSnapshot],
     catalog: Option<&ScoutCatalog>,
@@ -1677,6 +1988,19 @@ pub fn analyze_ggg_snapshots(
     } else {
         150.0
     };
+
+    // Canonical asset id -> (resolved name, icon) taken from the digest itself, so display names
+    // are never re-derived from a lowercased graph id. First label wins; a later pair never donates
+    // a conflicting icon to an already-named asset.
+    let mut asset_index: HashMap<String, (String, Option<String>)> = HashMap::new();
+    for p in &latest.pairs {
+        asset_index
+            .entry(p.base_asset.clone())
+            .or_insert_with(|| (p.base_name.clone(), p.base_icon_url.clone()));
+        asset_index
+            .entry(p.quote_asset.clone())
+            .or_insert_with(|| (p.quote_name.clone(), p.quote_icon_url.clone()));
+    }
 
     let mut out = Vec::new();
     for min_vol in [10.0_f64, 2.0_f64] {
@@ -1910,8 +2234,8 @@ pub fn analyze_ggg_snapshots(
             let mut path_names = Vec::new();
             let mut legs = Vec::new();
             for (idx, l) in cyc.legs.iter().enumerate() {
-                let from_disp = resolve_display_name(&l.from_asset, catalog);
-                let to_disp = resolve_display_name(&l.to_asset, catalog);
+                let from_disp = digest_asset_label(&asset_index, catalog, &l.from_asset).0;
+                let to_disp = digest_asset_label(&asset_index, catalog, &l.to_asset).0;
                 if idx == 0 {
                     path_names.push(from_disp.clone());
                 }
@@ -1928,16 +2252,16 @@ pub fn analyze_ggg_snapshots(
             }
             let first_asset = cyc.legs.first().map(|l| l.from_asset.as_str()).unwrap_or(anchor);
             let mid_asset = cyc.legs.get(1).map(|l| l.from_asset.as_str()).unwrap_or(anchor);
-            let first_name = resolve_display_name(first_asset, catalog);
-            let mid_name = resolve_display_name(mid_asset, catalog);
+            let (first_name, first_icon) = digest_asset_label(&asset_index, catalog, first_asset);
+            let (mid_name, mid_icon) = digest_asset_label(&asset_index, catalog, mid_asset);
             let mut mp = MarketPair {
                 id: format!("hop:{}:{}", anchor, seen_cycles.len()),
                 base_asset: mid_asset.to_string(),
                 quote_asset: first_asset.to_string(),
                 base_name: mid_name.clone(),
                 quote_name: first_name.clone(),
-                base_icon_url: resolve_icon_url(mid_asset, mid_asset, &mid_name, catalog),
-                quote_icon_url: resolve_icon_url(first_asset, first_asset, &first_name, catalog),
+                base_icon_url: mid_icon,
+                quote_icon_url: first_icon,
                 vwap_rate: round4(cyc.legs.first().map(|l| l.rate).unwrap_or(1.0)),
                 low_rate: 0.0,
                 high_rate: 0.0,
@@ -3080,6 +3404,7 @@ mod tests {
         let bundle = RawMarketFetchBundle {
             scout_raw: Ok(scout_payload),
             ggg_digests: vec![(1000, Ok(Arc::new(ggg_payload)))],
+            trade_static: Err("static fixture not supplied".into()),
         };
         let res = fetcher.finalize_refresh_bundle("Standard", bundle, None);
         assert!(res.pairs.iter().any(|p| p.source == "GGG_1H"));
@@ -3088,5 +3413,152 @@ mod tests {
         assert!(scout.safe_cap_div > 0.0);
         assert!(scout.winrate_pct > 0.0);
         assert!(scout.base_icon_url.is_some());
+    }
+
+    #[test]
+    fn ggg_static_metadata_and_multihop_names() {
+        let static_payload = json!({
+            "result": [
+                { "id": "Currency", "label": "Currency", "entries": [
+                    { "id": "sep", "text": "--------" },
+                    {
+                        "id": "Metadata/Items/Currency/CurrencyAddModToMagic2",
+                        "text": "Greater Orb of Augmentation",
+                        "image": "/gen/image/WzIstr/currencyaug2.png"
+                    },
+                    {
+                        "id": "Metadata/Items/Currency/CurrencyAddModToMagic3",
+                        "text": "Perfect Orb of Augmentation",
+                        "image": "/gen/image/WzIstr/currencyaug2.png"
+                    },
+                    {
+                        "id": "Metadata/Items/Currency/CurrencyRerollRare",
+                        "text": "Chaos Orb",
+                        "image": "https://web.poecdn.com/gen/image/chaos.png"
+                    },
+                    {
+                        "id": "Metadata/Items/Currency/CurrencyAddModToRare",
+                        "text": "Exalted Orb",
+                        "image": "https://not-poecdn.example.com/gen/image/exalted.png"
+                    }
+                ] }
+            ]
+        });
+        let entries = parse_trade_static(&static_payload).expect("static entries");
+        assert_eq!(entries.len(), 4, "sep is skipped");
+        let exalted_entry = entries
+            .iter()
+            .find(|e| e.id.ends_with("CurrencyAddModToRare"))
+            .expect("exalted entry kept");
+        assert!(
+            exalted_entry.icon_url.is_none(),
+            "icons from other hosts must be dropped"
+        );
+
+        let cat = ScoutCatalog::from_trade_static(&entries);
+        assert_eq!(
+            cat.static_name("Metadata/Items/Currency/CurrencyAddModToMagic2")
+                .map(String::as_str),
+            Some("Greater Orb of Augmentation")
+        );
+        assert_eq!(
+            cat.static_name("Metadata/Items/Currency/CurrencyAddModToMagic3")
+                .map(String::as_str),
+            Some("Perfect Orb of Augmentation")
+        );
+        assert_eq!(
+            cat.static_icon("Metadata/Items/Currency/CurrencyRerollRare")
+                .map(String::as_str),
+            Some("https://web.poecdn.com/gen/image/chaos.png")
+        );
+        // The shared image must not alias one augmentation tier onto another.
+        assert!(
+            !cat.filename_alias
+                .values()
+                .any(|id| id.contains("currencyaddmodtomagic")),
+            "a shared image filename must stay unaliased"
+        );
+        assert_eq!(cat.static_name("/gen/image/WzIstr/currencyaug2.png"), None);
+        // Built-in entries survive when Poe2Scout is absent.
+        assert_eq!(resolve_display_name("divine", Some(&cat)), "Divine Orb");
+        let items = cat.to_catalog_items();
+        let greater = items
+            .iter()
+            .find(|i| i.display_name == "Greater Orb of Augmentation")
+            .expect("greater augmentation catalogued");
+        let perfect = items
+            .iter()
+            .find(|i| i.display_name == "Perfect Orb of Augmentation")
+            .expect("perfect augmentation catalogued");
+        assert_ne!(greater.asset_id, perfect.asset_id, "tiers must not collapse");
+        assert!(items.iter().any(|i| i.display_name == "Divine Orb"));
+
+        let ggg_payload = json!({
+            "markets": [
+                {
+                    "league": "Standard",
+                    "market_id": "Metadata/Items/Currency/CurrencyAddModToRare|Metadata/Items/Currency/ConquerorsReforgeEzomyte",
+                    "volume_traded": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 15000,
+                        "Metadata/Items/Currency/ConquerorsReforgeEzomyte": 100
+                    },
+                    "lowest_ratio": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 14500,
+                        "Metadata/Items/Currency/ConquerorsReforgeEzomyte": 100
+                    },
+                    "highest_ratio": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 16000,
+                        "Metadata/Items/Currency/ConquerorsReforgeEzomyte": 100
+                    },
+                    "lowest_stock": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 1500,
+                        "Metadata/Items/Currency/ConquerorsReforgeEzomyte": 50
+                    },
+                    "highest_stock": {
+                        "Metadata/Items/Currency/CurrencyAddModToRare": 3000,
+                        "Metadata/Items/Currency/ConquerorsReforgeEzomyte": 120
+                    }
+                }
+            ]
+        });
+
+        let snap = parse_ggg_snapshot(&ggg_payload, "Standard", 1000, Some(&cat));
+        let pairs = analyze_ggg_snapshots(&[snap], Some(&cat));
+        let hop = pairs
+            .iter()
+            .find(|p| p.kind == "multihop")
+            .expect("profitable multihop");
+        assert!(
+            hop.path.iter().any(|n| n == "Conquerors Reforge Ezomyte"),
+            "raw digest names keep their camel-case label, got {:?}",
+            hop.path
+        );
+        assert!(
+            hop.legs.iter().any(|l| l.have_asset == "conquerorsreforgeezomyte"
+                || l.want_asset == "conquerorsreforgeezomyte"),
+            "multihop must keep the canonical digest key"
+        );
+
+        let fetcher = MarketFetcher::new();
+        let bundle = RawMarketFetchBundle {
+            scout_raw: Err("scout offline".into()),
+            ggg_digests: vec![(1000, Ok(Arc::new(ggg_payload)))],
+            trade_static: Ok(static_payload),
+        };
+        let res = fetcher.finalize_refresh_bundle("Standard", bundle, None);
+        assert!(
+            res.catalog_items
+                .iter()
+                .any(|i| i.display_name == "Greater Orb of Augmentation"),
+            "static metadata must name assets without Scout"
+        );
+        assert!(
+            res.catalog_items.iter().any(|i| i.display_name == "Divine Orb"),
+            "built-in catalog entries must survive a Scout outage"
+        );
+        assert!(
+            res.pairs.iter().any(|p| p.base_asset == "conquerorsreforgeezomyte"),
+            "digest identity must not be rewritten by metadata resolution"
+        );
     }
 }

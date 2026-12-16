@@ -1,6 +1,19 @@
-import type { AppSnapshot, LiveOrderBook, FlipPathway, ObservedSlot } from '@/types';
+import type {
+  AppSnapshot,
+  LiveOrderBook,
+  FlipPathway,
+  ObservedSlot,
+  WalletBridgeSnapshot,
+} from '@/types';
 
 const now = Date.now();
+
+/** Snapshot shown before any funding asset is selected or verified. */
+export const EmptyWalletBridge: WalletBridgeSnapshot = {
+  selectedAssetIds: [],
+  armed: null,
+  rows: [],
+};
 
 export const DEMO_BOOKS: LiveOrderBook[] = [
   {
@@ -316,6 +329,7 @@ export const DEMO_SNAPSHOT: AppSnapshot = {
     allowBrowserAiChat: false,
     hudLingerSecs: 12,
     hudSticky: true,
+    bridgeProofTtlMinutes: 5,
     autoAnchor: true,
     betaEnabled: false,
     prereleaseChannel: false,
@@ -382,6 +396,7 @@ export const DEMO_SNAPSHOT: AppSnapshot = {
   },
   pinnedBook: DEMO_BOOKS[0],
   pathways: DEMO_PATHWAYS,
+  walletBridge: EmptyWalletBridge,
   scanHistory: DEMO_BOOKS,
   slots: DEMO_SLOTS,
   altTooltipActive: false,

@@ -50,7 +50,7 @@ export interface SettingsPageProps {
   runtime: RuntimeInfo;
   storage: StorageInfo;
   availableLeagues: LeagueInfo[];
-  onSaveConfig: (next: AppConfig) => Promise<void>;
+  onSaveConfig: (next: AppConfig) => Promise<boolean>;
   onSelectLeague: (league: string) => Promise<void>;
   onSecretsUpdated: (next: SecretStatus) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
@@ -121,13 +121,11 @@ export function SettingsPage({
     const payload = override ?? draft;
     setSavingConfig(true);
     try {
-      await onSaveConfig(payload);
+      // A rejected save keeps the draft dirty; the app-level handler already reported why.
+      if (!(await onSaveConfig(payload))) return;
       setIsDirty(false);
       lastConfigJsonRef.current = JSON.stringify(payload);
       onNotify('Settings saved.', 'emerald');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to save settings';
-      onNotify(msg, 'rose');
     } finally {
       setSavingConfig(false);
     }
@@ -547,6 +545,18 @@ export function SettingsPage({
                       onChange={(e) => updateField('hubUrl', e.target.value)}
                       placeholder="http://100.64.0.12:8765"
                       disabled={draft.serverMode !== 'remote_hub'}
+                    />
+                  </FormField>
+                  <FormField label="Bridge proof freshness (minutes)">
+                    <Input
+                      mono
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={draft.bridgeProofTtlMinutes ?? 5}
+                      onChange={(e) =>
+                        updateField('bridgeProofTtlMinutes', Number(e.target.value) || 1)
+                      }
                     />
                   </FormField>
                   <FormField label="Local Port">

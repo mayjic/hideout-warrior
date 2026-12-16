@@ -20,8 +20,8 @@ import { ExchangeLedgerPage } from '@/pages/ExchangeLedgerPage';
 import { MarketBoardPage } from '@/pages/MarketBoardPage';
 import { CalibratePage } from '@/pages/CalibratePage';
 import { SettingsPage } from '@/pages/SettingsPage';
-import { api, isTauri, subscribeAppEvents } from '@/lib/api';
-import { DEMO_SNAPSHOT } from '@/lib/demoData';
+import { api, isTauri, subscribeAppEvents, type LiveScanEventPayload } from '@/lib/api';
+import { DEMO_SNAPSHOT, EmptyWalletBridge } from '@/lib/demoData';
 import { formatInt, formatSigned } from '@/lib/format';
 import type {
   AppConfig,
@@ -33,6 +33,7 @@ import type {
   SecretStatus,
   ToastItem,
   TradePlan,
+  WalletBridgeSnapshot,
   WalletSummary,
 } from '@/types';
 
@@ -104,6 +105,38 @@ function normalizeSlots(raw: unknown): ObservedSlot[] {
   });
 }
 
+/** One merge path for live-scan events and live-scan API responses. */
+function mergeLivePayload(prev: AppSnapshot, payload: LiveScanEventPayload): AppSnapshot {
+  return {
+    ...prev,
+    pinnedBook: payload.pinnedBook ?? null,
+    pathways: payload.pathways ?? [],
+    tradePlan: payload.tradePlan ?? null,
+    scanHistory: payload.scanHistory ?? prev.scanHistory,
+    walletBridge: payload.walletBridge ?? prev.walletBridge,
+    scanMessage: payload.scanMessage ?? null,
+  };
+}
+
+function scanTone(message: string): ToastItem['tone'] {
+  return /not accepted|ignored|discarded|cannot|no improvement|stale/i.test(message)
+    ? 'rose'
+    : 'gold';
+}
+
+function normalizeWalletBridge(raw: unknown, fallback: WalletBridgeSnapshot): WalletBridgeSnapshot {
+  // Snapshot payload from our own IPC/HTTP backend: shape mirrors WalletBridgeSnapshot.
+  const bridge = raw as Partial<WalletBridgeSnapshot> | null;
+  if (!bridge || typeof bridge !== 'object') return fallback;
+  return {
+    selectedAssetIds: Array.isArray(bridge.selectedAssetIds)
+      ? bridge.selectedAssetIds
+      : fallback.selectedAssetIds,
+    armed: bridge.armed ?? null,
+    rows: Array.isArray(bridge.rows) ? bridge.rows : [],
+  };
+}
+
 function normalizeSnapshot(raw: unknown, fallback: AppSnapshot): AppSnapshot {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const rawWallet = (obj.wallet && typeof obj.wallet === 'object'
@@ -129,6 +162,8 @@ function normalizeSnapshot(raw: unknown, fallback: AppSnapshot): AppSnapshot {
     pinnedBook: (obj.pinnedBook as AppSnapshot['pinnedBook']) ?? null,
     pathways: Array.isArray(obj.pathways) ? obj.pathways : [],
     tradePlan: (obj.tradePlan as TradePlan | null | undefined) ?? null,
+    walletBridge: normalizeWalletBridge(obj.walletBridge, fallback.walletBridge),
+    scanMessage: typeof obj.scanMessage === 'string' ? obj.scanMessage : null,
     divineToExalt: typeof obj.divineToExalt === 'number' ? obj.divineToExalt : undefined,
     chaosToExalt: typeof obj.chaosToExalt === 'number' ? obj.chaosToExalt : undefined,
     scanHistory: Array.isArray(obj.scanHistory) ? obj.scanHistory : [],
@@ -202,16 +237,10 @@ export function App() {
     if (isTauri()) {
       void subscribeAppEvents({
         onLiveScan: (payload) => {
-          setSnapshot((prev) => ({
-            ...prev,
-            pinnedBook: payload.pinnedBook,
-            pathways: payload.pathways,
-            tradePlan: payload.tradePlan ?? null,
-            scanHistory: payload.scanHistory ?? [
-              payload.pinnedBook,
-              ...prev.scanHistory.filter((b) => b.id !== payload.pinnedBook.id),
-            ].slice(0, 25),
-          }));
+          setSnapshot((prev) => mergeLivePayload(prev, payload));
+          if (payload.scanMessage) {
+            notify(payload.scanMessage, scanTone(payload.scanMessage));
+          }
         },
         onSessionUpdate: (payload) => {
           setSnapshot((prev) => ({ ...prev, sessionActive: payload.sessionActive }));
@@ -236,6 +265,7 @@ export function App() {
             availableLeagues: payload.availableLeagues ?? prev.availableLeagues,
             currencyCatalog: payload.currencyCatalog ?? prev.currencyCatalog,
           }));
+          void loadSnapshot(true);
         },
       }).then((fn) => {
         cleanup = fn;
@@ -252,6 +282,24 @@ export function App() {
     };
   }, [loadSnapshot]);
 
+  // Desktop runtime: one snapshot refresh when a bridge proof crosses its freshness boundary, so
+  // stale funded numbers are never left showing as verified.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const bridge = snapshot.walletBridge;
+    const ttlMs = Math.max(1, snapshot.config.bridgeProofTtlMinutes ?? 5) * 60_000;
+    const nowMs = Date.now();
+    const nextBoundary = bridge.rows
+      .map((row) => row.proofAtMs)
+      .filter((at): at is number => typeof at === 'number')
+      .map((at) => at + ttlMs)
+      .filter((at) => at > nowMs)
+      .sort((a, b) => a - b)[0];
+    if (nextBoundary === undefined) return;
+    const id = window.setTimeout(() => void loadSnapshot(true), nextBoundary - nowMs + 250);
+    return () => window.clearTimeout(id);
+  }, [loadSnapshot, snapshot.walletBridge, snapshot.config.bridgeProofTtlMinutes]);
+
   // GGG cycle countdown tick
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -264,17 +312,11 @@ export function App() {
   const handleRescanLive = useCallback(async () => {
     try {
       const res = await api.rescanLiveRatio();
-      setSnapshot((prev) => ({
-        ...prev,
-        pinnedBook: res.pinnedBook,
-        pathways: res.pathways,
-        tradePlan: (res as { tradePlan?: TradePlan | null }).tradePlan ?? null,
-        scanHistory: [
-          res.pinnedBook,
-          ...prev.scanHistory.filter((b) => b.id !== res.pinnedBook.id),
-        ].slice(0, 25),
-      }));
-      notify('Live Market Ratio rescanned and pinned.', 'emerald');
+      setSnapshot((prev) => mergeLivePayload(prev, res));
+      // Desktop emits the same payload as an event; only the browser needs this toast.
+      if (!isTauri()) {
+        notify(res.scanMessage ?? 'Live Market Ratio rescanned.', res.scanMessage ? scanTone(res.scanMessage) : 'emerald');
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Rescan failed';
       notify(msg, 'rose');
@@ -285,12 +327,7 @@ export function App() {
     async (bookId: string) => {
       try {
         const res = await api.pinLiveBook(bookId);
-        setSnapshot((prev) => ({
-          ...prev,
-          pinnedBook: res.pinnedBook,
-          pathways: res.pathways,
-          tradePlan: (res as { tradePlan?: TradePlan | null }).tradePlan ?? null,
-        }));
+        setSnapshot((prev) => mergeLivePayload(prev, res));
         setActiveView('live-pathway');
         notify('Re-pinned scan to Live Pathway.', 'gold');
       } catch {
@@ -309,12 +346,7 @@ export function App() {
     async (pairId: string) => {
       try {
         const res = await api.pinMarketPair(pairId);
-        setSnapshot((prev) => ({
-          ...prev,
-          pinnedBook: res.pinnedBook,
-          pathways: res.pathways,
-          tradePlan: (res as { tradePlan?: TradePlan | null }).tradePlan ?? null,
-        }));
+        setSnapshot((prev) => mergeLivePayload(prev, res));
         setActiveView('live-pathway');
         notify('Pinned market opportunity to Live Pathway.', 'gold');
       } catch (err) {
@@ -357,6 +389,7 @@ export function App() {
         ...prev,
         opportunities: res.opportunities,
         sourceHealth: res.sourceHealth,
+        currencyCatalog: res.currencyCatalog ?? prev.currencyCatalog,
       }));
       notify('Market feeds refreshed (GGG 1h & Poe2Scout).', 'emerald');
     } catch (err) {
@@ -366,7 +399,7 @@ export function App() {
   }, [notify]);
 
   const handleSaveConfig = useCallback(
-    async (next: AppConfig) => {
+    async (next: AppConfig): Promise<boolean> => {
       try {
         const saved = await api.saveConfig(next);
         setSnapshot((prev) => ({ ...prev, config: saved }));
@@ -376,11 +409,15 @@ export function App() {
         ) {
           void loadSnapshot(true);
         }
-      } catch {
-        setSnapshot((prev) => ({ ...prev, config: next }));
+        return true;
+      } catch (err) {
+        // Rejected saves (e.g. bridge proof freshness out of range) must stay visible and must
+        // not be reported as saved by the caller.
+        notify(err instanceof Error ? err.message : 'Config save failed', 'rose');
+        return false;
       }
     },
-    [loadSnapshot, snapshot.config.budgetAmount, snapshot.config.budgetCurrency]
+    [loadSnapshot, notify, snapshot.config.budgetAmount, snapshot.config.budgetCurrency]
   );
 
   const handleChangeStrategy = useCallback(
@@ -393,6 +430,7 @@ export function App() {
           tradePlan: res.tradePlan,
           pathways: res.pathways,
         }));
+        void loadSnapshot(true);
       } catch {
         setSnapshot((prev) => ({
           ...prev,
@@ -405,7 +443,7 @@ export function App() {
 
   const handleToggleHudSticky = useCallback(
     async (sticky: boolean) => {
-      await handleSaveConfig({ ...snapshot.config, hudSticky: sticky });
+      if (!(await handleSaveConfig({ ...snapshot.config, hudSticky: sticky }))) return;
       notify(
         sticky
           ? 'HUD Linger set to Sticky (persists until next Alt scan).'
@@ -418,7 +456,20 @@ export function App() {
 
   const handleWalletUpdated = useCallback((wallet: WalletSummary) => {
     setSnapshot((prev) => ({ ...prev, wallet }));
-  }, []);
+    void loadSnapshot(true);
+  }, [loadSnapshot]);
+
+  const handleWalletBridge = useCallback(
+    async (action: 'toggle' | 'arm' | 'cancel', assetId?: string) => {
+      try {
+        const res = await api.setWalletBridge(action, assetId);
+        setSnapshot((prev) => mergeLivePayload(prev, res));
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Wallet bridge action failed', 'rose');
+      }
+    },
+    [notify]
+  );
 
   const handleSecretsUpdated = useCallback((secrets: SecretStatus) => {
     setSnapshot((prev) => ({ ...prev, secrets }));
@@ -434,7 +485,7 @@ export function App() {
   const handleSelectLeague = useCallback(
     async (league: string) => {
       const next = { ...snapshot.config, league };
-      await handleSaveConfig(next);
+      if (!(await handleSaveConfig(next))) return;
       notify(`Switched league to ${league}. Refreshing feeds...`, 'gold');
       await handleRefreshFeeds();
     },
@@ -742,6 +793,7 @@ export function App() {
                 opportunities={snapshot.opportunities}
                 wallet={snapshot.wallet}
                 currencyCatalog={snapshot.currencyCatalog ?? []}
+                walletBridge={snapshot.walletBridge}
                 config={snapshot.config}
                 mcpChatReady={isMcpChatReady}
                 onRescan={handleRescanLive}
@@ -749,6 +801,7 @@ export function App() {
                 onChangeStrategy={handleChangeStrategy}
                 onWalletUpdated={handleWalletUpdated}
                 onToggleHudSticky={handleToggleHudSticky}
+                onWalletBridge={handleWalletBridge}
                 onNotify={notify}
               />
             )}
