@@ -1,15 +1,97 @@
 use std::path::PathBuf;
 
 use hideout_warrior_lib::exchange_parser::{
-    anchor_from_image, detect_alt_tooltip_overlap, parse_exchange_frame, scan_i_have_picker,
-    scan_i_have_picker_cards, slot_buying_icon_rect, slot_cell_rect, slot_selling_icon_rect,
-    ParsedExchangeFrame, SlotStatus,
+    anchor_from_image, detect_alt_tooltip_overlap, match_wallet_stack_count, parse_exchange_frame,
+    scan_i_have_picker, scan_i_have_picker_cards, scan_i_have_picker_cards_diagnostic,
+    slot_buying_icon_rect, slot_cell_rect, slot_selling_icon_rect,
+    wallet_templates_cover_all_digits, ParsedExchangeFrame, SlotStatus, WalletDigitTemplate,
 };
 use hideout_warrior_lib::icon_hash::{compute_phash_16x16, hamming_distance, IconHashRegistry};
 use hideout_warrior_lib::ledger::LedgerEngine;
-use hideout_warrior_lib::ocr_onnx::{parse_order_book, resolve_models_dir, OcrEngine, TierPayload};
+use hideout_warrior_lib::ocr_onnx::{
+    parse_order_book, resolve_models_dir, DetectedBox, OcrEngine, TierPayload,
+};
 use hideout_warrior_lib::solver::{solve_live_book_pathways, LiveOrderBook};
-use image::RgbImage;
+use image::{GrayImage, Luma, RgbImage};
+
+fn test_glyph(digit: u8) -> GrayImage {
+    // 5x7 patterns distinct enough for deterministic NCC tests.
+    let patterns: [[&str; 7]; 10] = [
+        [" ### ", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "],
+        ["  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "],
+        [" ### ", "#   #", "    #", "   # ", "  #  ", " #   ", "#####"],
+        ["#### ", "    #", "    #", " ### ", "    #", "    #", "#### "],
+        ["   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # "],
+        ["#####", "#    ", "#### ", "    #", "    #", "#   #", " ### "],
+        [" ### ", "#    ", "#    ", "#### ", "#   #", "#   #", " ### "],
+        ["#####", "    #", "   # ", "  #  ", " #   ", " #   ", " #   "],
+        [" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### "],
+        [" ### ", "#   #", "#   #", " ####", "    #", "    #", " ### "],
+    ];
+    let p = patterns[digit as usize];
+    GrayImage::from_fn(5, 7, |x, y| {
+        if p[y as usize].as_bytes()[x as usize] == b'#' {
+            Luma([255])
+        } else {
+            Luma([0])
+        }
+    })
+}
+
+fn test_templates() -> Vec<WalletDigitTemplate> {
+    (0..=9u8)
+        .map(|digit| WalletDigitTemplate {
+            digit,
+            gray: test_glyph(digit),
+        })
+        .collect()
+}
+
+fn paste_glyph(crop: &mut RgbImage, glyph: &GrayImage, x0: u32, y0: u32) {
+    for y in 0..glyph.height() {
+        for x in 0..glyph.width() {
+            let v = glyph.get_pixel(x, y).0[0];
+            crop.put_pixel(x0 + x, y0 + y, image::Rgb([v, v, v]));
+        }
+    }
+}
+
+#[test]
+fn wallet_template_ambiguous_near_tie_rejected() {
+    let mut templates = test_templates();
+    templates[2].gray = templates[1].gray.clone();
+    let mut crop = RgbImage::from_pixel(12, 10, image::Rgb([0, 0, 0]));
+    paste_glyph(&mut crop, &test_glyph(1), 2, 1);
+    assert!(match_wallet_stack_count(&crop, &templates).is_none());
+}
+
+#[test]
+fn wallet_template_multi_digit_ordered_left_to_right() {
+    let templates = test_templates();
+    let mut crop = RgbImage::from_pixel(17, 10, image::Rgb([0, 0, 0]));
+    paste_glyph(&mut crop, &test_glyph(1), 2, 1);
+    paste_glyph(&mut crop, &test_glyph(2), 9, 1);
+    let m = match_wallet_stack_count(&crop, &templates).expect("two digit match");
+    assert_eq!(m.digits, "12");
+    assert_eq!(m.qty, 12);
+}
+
+#[test]
+fn wallet_template_no_match_returns_none() {
+    let templates = test_templates();
+    let crop = RgbImage::from_pixel(12, 10, image::Rgb([0, 0, 0]));
+    assert!(match_wallet_stack_count(&crop, &templates).is_none());
+}
+
+#[test]
+fn wallet_template_incomplete_coverage_returns_none() {
+    let mut templates = test_templates();
+    templates.retain(|t| t.digit != 6);
+    assert!(!wallet_templates_cover_all_digits(&templates));
+    let mut crop = RgbImage::from_pixel(12, 10, image::Rgb([0, 0, 0]));
+    paste_glyph(&mut crop, &test_glyph(3), 2, 1);
+    assert!(match_wallet_stack_count(&crop, &templates).is_none());
+}
 
 fn load_fixture(name: &str) -> RgbImage {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -355,11 +437,15 @@ fn norm_wallet_name(name: &str) -> String {
         .collect()
 }
 
-/// `tests/fixtures/ihave.csv` as (normalized name, amount) pairs. This measures card accuracy,
-/// not per-line accuracy.
 fn wallet_expected_cards() -> Vec<(String, u64)> {
+    wallet_csv_cards("ihave.csv")
+}
+
+/// CSV expectation manifests as (normalized name, amount) pairs. This measures card accuracy,
+/// not per-line accuracy.
+fn wallet_csv_cards(file_name: &str) -> Vec<(String, u64)> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let path = manifest.join("..").join("tests").join("fixtures").join("ihave.csv");
+    let path = manifest.join("..").join("tests").join("fixtures").join(file_name);
     let raw = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
     let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
@@ -369,19 +455,240 @@ fn wallet_expected_cards() -> Vec<(String, u64)> {
         "{}: unexpected header",
         path.display()
     );
+    let mut seen = std::collections::BTreeSet::new();
     lines
         .map(|line| {
             let mut parts = line.split(',');
-            let index = parts.next().unwrap_or("").trim().to_string();
+            let index = parts.next().unwrap_or("").trim();
             let name = parts.next().unwrap_or("").trim();
             let amount = parts.next().unwrap_or("").trim();
             assert!(index.parse::<usize>().is_ok(), "bad index in {line:?}");
+            assert!(!name.is_empty(), "empty name in {line:?}");
             let qty: u64 = amount
                 .parse()
                 .unwrap_or_else(|_| panic!("bad amount in {line:?}"));
-            (norm_wallet_name(name), qty)
+            assert!(qty > 0, "non-positive amount in {line:?}");
+            let norm = norm_wallet_name(name);
+            assert!(!norm.is_empty(), "empty normalized name in {line:?}");
+            assert!(seen.insert(norm.clone()), "duplicate card {name} in {}", path.display());
+            (norm, qty)
         })
         .collect()
+}
+
+fn wallet_manifest_cards(file_name: &str, expected_image: &str) -> Vec<(String, u64)> {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = manifest.join("..").join("tests").join("fixtures").join(file_name);
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .unwrap_or_else(|e| panic!("Bad JSON in {}: {}", path.display(), e));
+    assert_eq!(
+        value.get("reviewed").and_then(|v| v.as_bool()),
+        Some(true),
+        "{} must be marked reviewed",
+        path.display()
+    );
+    assert_eq!(
+        value.get("image").and_then(|v| v.as_str()),
+        Some(expected_image),
+        "{} image field must match requested fixture",
+        path.display()
+    );
+    let cards = value
+        .get("cards")
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("{} missing cards array", path.display()));
+    let mut out = Vec::with_capacity(cards.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for card in cards {
+        let name = card
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| panic!("{} has empty/non-string name", path.display()));
+        let amount = card
+            .get("amount")
+            .and_then(|v| v.as_u64())
+            .filter(|amount| *amount > 0)
+            .unwrap_or_else(|| panic!("{} has invalid amount for {name}", path.display()));
+        let norm = norm_wallet_name(name);
+        assert!(seen.insert(norm.clone()), "{} duplicate card {name}", path.display());
+        out.push((norm, amount));
+    }
+    out
+}
+
+fn wallet_template_manifest() -> (Vec<WalletDigitTemplate>, Vec<u8>) {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = manifest
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join("ihave2.templates.json");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .unwrap_or_else(|e| panic!("Bad JSON in {}: {}", path.display(), e));
+    assert_eq!(
+        value.get("image").and_then(|v| v.as_str()),
+        Some("ihave2.png"),
+        "{} image field must reference ihave2.png",
+        path.display()
+    );
+    let declared_sources: std::collections::BTreeSet<String> = value
+        .get("sources")
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("{} missing sources array", path.display()))
+        .iter()
+        .map(|v| v.as_str().expect("source string").to_string())
+        .collect();
+    assert!(!declared_sources.contains("ihave1.png"), "held-out image in template sources");
+    let mut sources: std::collections::BTreeMap<String, RgbImage> =
+        std::collections::BTreeMap::new();
+    let mut templates = Vec::new();
+    let mut covered = std::collections::BTreeSet::new();
+    for item in value
+        .get("templates")
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("{} missing templates array", path.display()))
+    {
+        let digit = item
+            .get("digit")
+            .and_then(|v| v.as_u64())
+            .filter(|d| *d <= 9)
+            .expect("template digit 0..=9") as u8;
+        let x = item.get("x").and_then(|v| v.as_u64()).expect("template x") as u32;
+        let y = item.get("y").and_then(|v| v.as_u64()).expect("template y") as u32;
+        let w = item.get("w").and_then(|v| v.as_u64()).expect("template w") as u32;
+        let h = item.get("h").and_then(|v| v.as_u64()).expect("template h") as u32;
+        let source_image = item
+            .get("image")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ihave2.png");
+        assert!(
+            declared_sources.contains(source_image),
+            "template source {source_image} must be declared in sources"
+        );
+        if !sources.contains_key(source_image) {
+            sources.insert(source_image.to_string(), load_fixture(source_image));
+        }
+        let src = sources.get(source_image).expect("template source image");
+        assert!(x + w <= src.width() && y + h <= src.height(), "template outside source");
+        let mut gray = GrayImage::new(w, h);
+        for gy in 0..h {
+            for gx in 0..w {
+                let [r, g, b] = src.get_pixel(x + gx, y + gy).0;
+                let luma = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).round() as u8;
+                gray.put_pixel(gx, gy, Luma([luma]));
+            }
+        }
+        assert!(covered.insert(digit), "duplicate template digit {digit}");
+        templates.push(WalletDigitTemplate { digit, gray });
+    }
+    let missing: Vec<u8> = (0..=9u8).filter(|d| !covered.contains(d)).collect();
+    (templates, missing)
+}
+
+fn score_wallet_image(
+    label: &str,
+    img: &RgbImage,
+    expected: &[(String, u64)],
+    engine: &mut OcrEngine,
+    templates: &[WalletDigitTemplate],
+) -> serde_json::Value {
+    let diagnostics = scan_i_have_picker_cards_diagnostic(img, engine, templates);
+    let template_available = wallet_templates_cover_all_digits(templates);
+    let mut expected_map: std::collections::BTreeMap<String, (u64, bool)> =
+        std::collections::BTreeMap::new();
+    for (name, qty) in expected {
+        expected_map.insert(name.clone(), (*qty, false));
+    }
+    let mut ctc_correct = 0usize;
+    let mut ctc_incorrect_nonempty = 0usize;
+    let mut ctc_missed = 0usize;
+    let mut template_correct = 0usize;
+    let mut template_incorrect_nonempty = 0usize;
+    let mut template_missed = 0usize;
+    let mut template_unscorable = 0usize;
+    let mut extra = 0usize;
+    let mut rows = Vec::new();
+
+    for card in &diagnostics {
+        let name = norm_wallet_name(&card.display_name);
+        let expected_for_name = expected_map.get_mut(&name).and_then(|(qty, consumed)| {
+            if *consumed {
+                None
+            } else {
+                *consumed = true;
+                Some(*qty)
+            }
+        });
+        let ctc_qty = card.ctc_qty;
+        let ctc_exact = expected_for_name.is_some_and(|q| ctc_qty == Some(q));
+        if expected_for_name.is_some() {
+            match ctc_qty {
+                Some(_) if ctc_exact => ctc_correct += 1,
+                Some(_) => ctc_incorrect_nonempty += 1,
+                None => ctc_missed += 1,
+            }
+        } else {
+            extra += 1;
+        }
+        let template_exact = expected_for_name.is_some_and(|q| card.template_qty == Some(q));
+        if expected_for_name.is_some() {
+            if !template_available || !card.roi_present {
+                template_unscorable += 1;
+            } else {
+                match card.template_qty {
+                    Some(_) if template_exact => template_correct += 1,
+                    Some(_) => template_incorrect_nonempty += 1,
+                    None => template_missed += 1,
+                }
+            }
+        }
+        rows.push(serde_json::json!({
+            "name": card.display_name,
+            "expected": expected_for_name,
+            "ctcQty": card.ctc_qty,
+            "fallbackDetectedQty": card.detected_qty,
+            "confidence": card.confidence,
+            "ctcExact": ctc_exact,
+            "templateQty": card.template_qty,
+            "templateDigits": card.template_digits,
+            "templateConfidence": card.template_confidence,
+            "templateExact": if template_available && card.roi_present { Some(template_exact) } else { None },
+            "roiPresent": card.roi_present,
+            "unscorable": !template_available || !card.roi_present,
+        }));
+    }
+    let missed = expected_map.values().filter(|(_, consumed)| !*consumed).count();
+    eprintln!("--- {label}: expected {} detected {} ---", expected.len(), diagnostics.len());
+    for row in &rows {
+        eprintln!(
+            "  {} exp {:?} ctc {:?} det {} conf {:.2} | tpl {:?} digits {:?} tconf {:?} exact {:?}",
+            row["name"], row["expected"], row["ctcQty"], row["fallbackDetectedQty"], row["confidence"],
+            row["templateQty"], row["templateDigits"], row["templateConfidence"], row["templateExact"]
+        );
+    }
+    serde_json::json!({
+        "label": label,
+        "expected": expected.len(),
+        "detected": diagnostics.len(),
+        "ctcCorrect": ctc_correct,
+        "ctcIncorrectNonempty": ctc_incorrect_nonempty,
+        "ctcMissed": ctc_missed,
+        "missed": missed,
+        "extra": extra,
+        "templateAvailable": template_available,
+        "templateCorrect": if template_available { Some(template_correct) } else { None },
+        "templateIncorrectNonempty": if template_available { Some(template_incorrect_nonempty) } else { None },
+        "templateMissed": if template_available { Some(template_missed) } else { None },
+        "templateUnscorable": template_unscorable,
+        "unscorable": template_unscorable,
+        "rows": rows,
+    })
 }
 
 fn median_ms(run: &mut dyn FnMut()) -> f64 {
@@ -436,51 +743,40 @@ fn benchmark_wallet_ocr_v6() {
         })
         .sum();
 
-    // --- ihave.jpg: wallet card accuracy against the transcribed fixture ---
-    let ihave = load_fixture("ihave.jpg");
-    let expected = wallet_expected_cards();
-    let cards = scan_i_have_picker_cards(&ihave, &mut engine);
-    let expected_total = expected.len();
-    let detected_total = cards.len();
-
-    let mut remaining: std::collections::BTreeMap<(String, u64), usize> =
-        std::collections::BTreeMap::new();
-    for pair in &expected {
-        *remaining.entry(pair.clone()).or_default() += 1;
-    }
-    let expected_names: std::collections::BTreeSet<&String> = expected.iter().map(|p| &p.0).collect();
-
-    let mut exact_hits = 0usize;
-    let mut name_mismatch = 0usize;
-    let mut count_mismatch = 0usize;
-    for card in &cards {
-        let pair = (norm_wallet_name(&card.display_name), card.detected_qty);
-        let consume = remaining.get_mut(&pair).filter(|left| **left > 0);
-        match consume {
-            Some(left) => {
-                *left -= 1;
-                exact_hits += 1;
-            }
-            None if expected_names.contains(&pair.0) => count_mismatch += 1,
-            None => name_mismatch += 1,
-        }
-    }
-    let extra_cards = detected_total.saturating_sub(exact_hits);
-
-    eprintln!("--- detected cards in reading order ---");
-    for (i, card) in cards.iter().enumerate() {
-        eprintln!(
-            "  {i:02} {} x{} ({:.2})",
-            card.display_name, card.detected_qty, card.confidence
-        );
-    }
-    eprintln!("--- fixture expectation ---");
-    for (i, (name, qty)) in expected.iter().enumerate() {
-        eprintln!("  {i:02} {name} x{qty}");
-    }
+    // --- wallet images: baseline CTC and diagnostic template matching ---
+    let (templates, missing_digits) = wallet_template_manifest();
+    let template_available = wallet_templates_cover_all_digits(&templates);
     eprintln!(
-        "exact {exact_hits}/{expected_total} (detected {detected_total}, extra/merged {extra_cards}, \
-         count mismatch {count_mismatch}, name mismatch {name_mismatch})"
+        "template coverage: {} (missing {:?})",
+        if template_available { "complete" } else { "incomplete" },
+        missing_digits
+    );
+    let ihave = load_fixture("ihave.jpg");
+    let ihave_expected = wallet_expected_cards();
+    let ihave_score = score_wallet_image(
+        "ihave.jpg [original baseline]",
+        &ihave,
+        &ihave_expected,
+        &mut engine,
+        &templates,
+    );
+    let ihave1 = load_fixture("ihave1.png");
+    let ihave1_expected = wallet_manifest_cards("ihave1.expected.json", "ihave1.png");
+    let ihave1_score = score_wallet_image(
+        "ihave1.png [held-out]",
+        &ihave1,
+        &ihave1_expected,
+        &mut engine,
+        &templates,
+    );
+    let ihave2 = load_fixture("ihave2.png");
+    let ihave2_expected = wallet_csv_cards("ihave2.csv");
+    let ihave2_score = score_wallet_image(
+        "ihave2.png [in-sample calibration]",
+        &ihave2,
+        &ihave2_expected,
+        &mut engine,
+        &templates,
     );
 
     // --- CE2.png: slot structure + Slot 0 quantity totals (160 Exalt / 297 Splinters) ---
@@ -522,14 +818,24 @@ fn benchmark_wallet_ocr_v6() {
             });
             if !avail_ok || !comp_ok {
                 eprintln!(
-                    "ratio mismatch: available {}x{} (stock {:?}) competing {}x{} (stock {:?})",
+                    "ratio mismatch: available {}x{} (stock {:?} bbox {:?}) competing {}x{} (stock {:?} bbox {:?})",
                     first_available.map(|t| t.left).unwrap_or(0.0),
                     first_available.map(|t| t.right).unwrap_or(0.0),
                     first_available.map(|t| t.stock),
+                    first_available.and_then(|t| t.bbox),
                     first_competing.map(|t| t.left).unwrap_or(0.0),
                     first_competing.map(|t| t.right).unwrap_or(0.0),
                     first_competing.map(|t| t.stock),
+                    first_competing.and_then(|t| t.bbox),
                 );
+                let mut raw: Vec<&DetectedBox> = boxes.iter().collect();
+                raw.sort_by_key(|b| (b.bbox[1], b.bbox[0]));
+                for b in raw {
+                    eprintln!(
+                        "ratio raw OCR box {:?} {:?} conf {:.2}",
+                        b.bbox, b.text, b.confidence
+                    );
+                }
             }
             avail_ok && comp_ok
         }
@@ -565,12 +871,10 @@ fn benchmark_wallet_ocr_v6() {
         "bundle": bundle_dir.display().to_string(),
         "ce2Pass": ce2_pass,
         "ratioPass": ratio_pass,
-        "exactHits": exact_hits,
-        "expectedCards": expected_total,
-        "detectedCards": detected_total,
-        "extraCards": extra_cards,
-        "nameMismatch": name_mismatch,
-        "countMismatch": count_mismatch,
+        "templateAvailable": template_available,
+        "templateCoverageMissing": missing_digits,
+        "templateSources": ["ihave2.png", "ihave.jpg"],
+        "walletImages": [ihave_score, ihave1_score, ihave2_score],
         "medianMs": {
             "ihave.jpg": ihave_ms,
             "CE2.png": ce2_ms,

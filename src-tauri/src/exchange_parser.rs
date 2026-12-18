@@ -3,7 +3,7 @@ use crate::icon_hash::{
     compute_phash_16x16, format_phash_hex, is_desaturated_icon, IconHashRegistry,
 };
 use crate::ocr_onnx::{clean_currency_label, DetectedBox, OcrEngine};
-use image::RgbImage;
+use image::{GrayImage, RgbImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -56,6 +56,324 @@ pub struct WalletSeedCandidate {
     pub display_name: String,
     pub detected_qty: u64,
     pub confidence: f32,
+}
+
+/// Diagnostic-only grayscale glyph template. Production scan paths never construct or use these.
+#[derive(Debug, Clone)]
+pub struct WalletDigitTemplate {
+    pub digit: u8,
+    pub gray: GrayImage,
+}
+
+#[derive(Debug, Clone)]
+pub struct WalletTemplateMatch {
+    pub qty: u64,
+    pub digits: String,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletCardDiagnostic {
+    pub display_name: String,
+    pub ctc_qty: Option<u64>,
+    pub detected_qty: u64,
+    pub confidence: f32,
+    pub template_qty: Option<u64>,
+    pub template_confidence: Option<f32>,
+    pub template_digits: Option<String>,
+    pub roi_present: bool,
+}
+
+const WALLET_TEMPLATE_SCALES: [f32; 3] = [0.9, 1.0, 1.1];
+const WALLET_TEMPLATE_MIN_SCORE: f32 = 0.62;
+const WALLET_TEMPLATE_AMBIGUITY_MARGIN: f32 = 0.05;
+const WALLET_TEMPLATE_OVERLAP_FRACTION: f32 = 0.35;
+
+#[derive(Debug, Clone, Copy)]
+struct TemplateHit {
+    digit: u8,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    score: f32,
+}
+
+impl TemplateHit {
+    fn center(&self) -> (f32, f32) {
+        (
+            self.x as f32 + self.w as f32 * 0.5,
+            self.y as f32 + self.h as f32 * 0.5,
+        )
+    }
+}
+
+fn luma_from_rgb(img: &RgbImage) -> (u32, u32, Vec<f32>) {
+    let (w, h) = img.dimensions();
+    let mut out = Vec::with_capacity((w * h) as usize);
+    for px in img.pixels() {
+        let [r, g, b] = px.0;
+        out.push(0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32);
+    }
+    (w, h, out)
+}
+
+fn luma_from_gray(img: &GrayImage) -> (u32, u32, Vec<f32>) {
+    let (w, h) = img.dimensions();
+    (w, h, img.pixels().map(|p| p.0[0] as f32).collect())
+}
+
+fn resize_luma(src: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<f32> {
+    if sw == dw && sh == dh {
+        return src.to_vec();
+    }
+    let mut out = Vec::with_capacity((dw * dh) as usize);
+    for y in 0..dh {
+        let sy = ((y as f32 + 0.5) * sh as f32 / dh as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = sy - y0 as f32;
+        for x in 0..dw {
+            let sx = ((x as f32 + 0.5) * sw as f32 / dw as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = sx - x0 as f32;
+            let p00 = src[(y0 * sw + x0) as usize];
+            let p10 = src[(y0 * sw + x1) as usize];
+            let p01 = src[(y1 * sw + x0) as usize];
+            let p11 = src[(y1 * sw + x1) as usize];
+            let top = p00 * (1.0 - fx) + p10 * fx;
+            let bot = p01 * (1.0 - fx) + p11 * fx;
+            out.push(top * (1.0 - fy) + bot * fy);
+        }
+    }
+    out
+}
+
+fn ncc_at(
+    crop: &[f32],
+    cw: u32,
+    x: u32,
+    y: u32,
+    tpl_centered: &[f32],
+    tw: u32,
+    th: u32,
+    t_var: f32,
+) -> f32 {
+    let n = (tw * th) as f32;
+    let mut sum = 0.0f32;
+    let mut sum2 = 0.0f32;
+    let mut sum_it = 0.0f32;
+    for ty in 0..th {
+        let row = ((y + ty) * cw + x) as usize;
+        let trow = (ty * tw) as usize;
+        for tx in 0..tw {
+            let v = crop[row + tx as usize];
+            sum += v;
+            sum2 += v * v;
+            sum_it += v * tpl_centered[trow + tx as usize];
+        }
+    }
+    let var_i = sum2 - sum * sum / n;
+    if var_i <= 1e-4 {
+        return 0.0;
+    }
+    sum_it / (var_i.sqrt() * t_var.sqrt())
+}
+
+fn hit_overlap_fraction(a: &TemplateHit, b: &TemplateHit) -> f32 {
+    let x1 = a.x.max(b.x);
+    let y1 = a.y.max(b.y);
+    let x2 = (a.x + a.w).min(b.x + b.w);
+    let y2 = (a.y + a.h).min(b.y + b.h);
+    if x2 <= x1 || y2 <= y1 {
+        return 0.0;
+    }
+    let inter = ((x2 - x1) * (y2 - y1)) as f32;
+    let min_area = (a.w * a.h).min(b.w * b.h) as f32;
+    inter / min_area.max(1.0)
+}
+
+/// Diagnostic-only grayscale normalized cross-correlation over one badge ROI crop.
+/// Returns `None` when no glyph clears the threshold, when a near-tie digit is ambiguous,
+/// or when the assembled digits cannot form a positive count.
+pub fn wallet_templates_cover_all_digits(templates: &[WalletDigitTemplate]) -> bool {
+    (0..=9u8).all(|digit| templates.iter().any(|t| t.digit == digit))
+}
+
+pub fn match_wallet_stack_count(
+    crop: &RgbImage,
+    templates: &[WalletDigitTemplate],
+) -> Option<WalletTemplateMatch> {
+    if crop.width() < 2
+        || crop.height() < 2
+        || templates.is_empty()
+        || !wallet_templates_cover_all_digits(templates)
+    {
+        return None;
+    }
+    match_wallet_stack_count_impl(crop, templates)
+}
+
+fn suppress_overlapping_hits(mut accepted: Vec<TemplateHit>) -> Vec<TemplateHit> {
+    accepted.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    let mut kept: Vec<TemplateHit> = Vec::new();
+    for hit in accepted {
+        if kept
+            .iter()
+            .any(|k| hit_overlap_fraction(k, &hit) > WALLET_TEMPLATE_OVERLAP_FRACTION)
+        {
+            continue;
+        }
+        kept.push(hit);
+    }
+    kept
+}
+
+fn match_wallet_stack_count_impl(
+    crop: &RgbImage,
+    templates: &[WalletDigitTemplate],
+) -> Option<WalletTemplateMatch> {
+    let (cw, ch, gray) = luma_from_rgb(crop);
+    let mut hits: Vec<TemplateHit> = Vec::new();
+
+    for template in templates {
+        let (sw, sh, src) = luma_from_gray(&template.gray);
+        if sw < 2 || sh < 2 {
+            continue;
+        }
+        for &scale in &WALLET_TEMPLATE_SCALES {
+            let tw = ((sw as f32) * scale).round().max(1.0) as u32;
+            let th = ((sh as f32) * scale).round().max(1.0) as u32;
+            if tw > cw || th > ch {
+                continue;
+            }
+            let scaled = resize_luma(&src, sw, sh, tw, th);
+            let n = scaled.len() as f32;
+            let mean_t = scaled.iter().sum::<f32>() / n;
+            let centered: Vec<f32> = scaled.iter().map(|v| v - mean_t).collect();
+            let t_var = centered.iter().map(|v| v * v).sum::<f32>();
+            if t_var <= 1e-4 {
+                continue;
+            }
+            let pos_w = cw - tw + 1;
+            let pos_h = ch - th + 1;
+            let mut scores = vec![0.0f32; (pos_w * pos_h) as usize];
+            for y in 0..pos_h {
+                for x in 0..pos_w {
+                    scores[(y * pos_w + x) as usize] =
+                        ncc_at(&gray, cw, x, y, &centered, tw, th, t_var);
+                }
+            }
+            for y in 0..pos_h {
+                for x in 0..pos_w {
+                    let score = scores[(y * pos_w + x) as usize];
+                    if score < WALLET_TEMPLATE_MIN_SCORE {
+                        continue;
+                    }
+                    let mut is_max = true;
+                    'nbr: for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let nx = x as i32 + dx;
+                            let ny = y as i32 + dy;
+                            if nx < 0 || ny < 0 || nx >= pos_w as i32 || ny >= pos_h as i32 {
+                                continue;
+                            }
+                            if scores[(ny as u32 * pos_w + nx as u32) as usize] > score {
+                                is_max = false;
+                                break 'nbr;
+                            }
+                        }
+                    }
+                    if is_max {
+                        hits.push(TemplateHit {
+                            digit: template.digit,
+                            x,
+                            y,
+                            w: tw,
+                            h: th,
+                            score,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Merge hits at the same glyph location. A close runner-up digit rejects the location.
+    struct Cluster {
+        best: TemplateHit,
+        second_best: f32,
+    }
+    let mut clusters: Vec<Cluster> = Vec::new();
+    for hit in hits {
+        let (hx, hy) = hit.center();
+        let mut found = None;
+        for (i, cluster) in clusters.iter().enumerate() {
+            let (cx, cy) = cluster.best.center();
+            let near_x = (hx - cx).abs() <= hit.w.min(cluster.best.w) as f32 * 0.5;
+            let near_y = (hy - cy).abs() <= hit.h.min(cluster.best.h) as f32 * 0.5;
+            if near_x && near_y {
+                found = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = found {
+            let cluster = &mut clusters[i];
+            if hit.digit != cluster.best.digit {
+                cluster.second_best = cluster.second_best.max(hit.score);
+            }
+        } else {
+            clusters.push(Cluster {
+                best: hit,
+                second_best: 0.0,
+            });
+        }
+    }
+
+    let accepted: Vec<TemplateHit> = clusters
+        .into_iter()
+        .filter(|c| c.second_best <= 0.0 || c.best.score - c.second_best >= WALLET_TEMPLATE_AMBIGUITY_MARGIN)
+        .map(|c| c.best)
+        .collect();
+    let mut kept = suppress_overlapping_hits(accepted);
+    if kept.is_empty() || kept.len() > 3 {
+        return None;
+    }
+    kept.sort_by_key(|h| h.x);
+    for pair in kept.windows(2) {
+        let prev = &pair[0];
+        let cur = &pair[1];
+        let (_, py) = prev.center();
+        let (_, cy) = cur.center();
+        if (py - cy).abs() > prev.h.max(cur.h) as f32 * 0.5 {
+            return None;
+        }
+        let gap = cur.x as i32 - (prev.x + prev.w) as i32;
+        if gap > (prev.w.min(cur.w) as i32 / 4).max(2) {
+            return None;
+        }
+    }
+
+    let mut digits = String::with_capacity(kept.len());
+    let mut confidence = 0.0f32;
+    for hit in &kept {
+        digits.push((b'0' + hit.digit) as char);
+        confidence += hit.score;
+    }
+    confidence /= kept.len() as f32;
+    let qty = digits.parse::<u64>().ok().filter(|q| *q > 0)?;
+    Some(WalletTemplateMatch {
+        qty,
+        digits,
+        confidence,
+    })
 }
 
 fn has_top_right_close_button(img: &RgbImage) -> bool {
@@ -849,10 +1167,64 @@ pub fn scan_i_have_picker(
 /// Raw OCR cards of the `I Have` picker in reading order (rows top-down, columns left-right).
 /// Duplicate or merged detections are kept: scoring needs to see them, `scan_i_have_picker`
 /// collapses them by asset id.
+struct ScannedWalletCard {
+    top: i32,
+    col_idx: usize,
+    candidate: WalletSeedCandidate,
+    ctc_qty: Option<u64>,
+    template: Option<WalletTemplateMatch>,
+    roi_present: bool,
+}
+
 pub fn scan_i_have_picker_cards(
     img: &RgbImage,
     engine: &mut OcrEngine,
 ) -> Vec<WalletSeedCandidate> {
+    scan_i_have_picker_cards_inner(img, engine, None)
+        .into_iter()
+        .map(|card| card.candidate)
+        .collect()
+}
+
+pub fn scan_i_have_picker_cards_diagnostic(
+    img: &RgbImage,
+    engine: &mut OcrEngine,
+    templates: &[WalletDigitTemplate],
+) -> Vec<WalletCardDiagnostic> {
+    let usable = Some(templates).filter(|t| wallet_templates_cover_all_digits(t));
+    scan_i_have_picker_cards_inner(img, engine, usable)
+        .into_iter()
+        .map(|card| {
+            let ScannedWalletCard {
+                candidate,
+                ctc_qty,
+                template,
+                roi_present,
+                ..
+            } = card;
+            let (template_qty, template_confidence, template_digits) = match template {
+                Some(m) => (Some(m.qty), Some(m.confidence), Some(m.digits)),
+                None => (None, None, None),
+            };
+            WalletCardDiagnostic {
+                display_name: candidate.display_name,
+                ctc_qty,
+                detected_qty: candidate.detected_qty,
+                confidence: candidate.confidence,
+                template_qty,
+                template_confidence,
+                template_digits,
+                roi_present,
+            }
+        })
+        .collect()
+}
+
+fn scan_i_have_picker_cards_inner(
+    img: &RgbImage,
+    engine: &mut OcrEngine,
+    templates: Option<&[WalletDigitTemplate]>,
+) -> Vec<ScannedWalletCard> {
     if img.width() < 64 || img.height() < 64 {
         return Vec::new();
     }
@@ -876,8 +1248,7 @@ pub fn scan_i_have_picker_cards(
         let cluster_gap = (h * 0.010).round().max(5.0) as i32;
         let max_card_h = (h * 0.042).round().max(24.0) as i32;
 
-        // (card top, column index, candidate)
-        let mut cards: Vec<(i32, usize, WalletSeedCandidate)> = Vec::new();
+        let mut cards: Vec<ScannedWalletCard> = Vec::new();
 
         for (col_idx, (rx0, rx1)) in col_spans.into_iter().enumerate() {
             let x0 = (ox + u * rx0).round() as i32;
@@ -921,8 +1292,8 @@ pub fn scan_i_have_picker_cards(
 
             let qty_max_x = ((col_w as f32) * 0.25).round() as i32;
             let qty_crop_w = ((col_w as f32) * 0.132).round().max(16.0) as i32;
-            let qty_crop_h = (h * 0.017).round().max(14.0) as i32;
-            let badge_up_off = h * 0.005;
+            let qty_crop_h = (h * 0.026).round().max(14.0) as i32;
+            let badge_up_off = h * 0.012;
             let row_bucket = (h * 0.012).round().max(6.0) as i32;
 
             for mut group in groups {
@@ -975,15 +1346,22 @@ pub fn scan_i_have_picker_cards(
 
                 // Badge first: the stack count sits on the icon at the top line of the card, so a
                 // digits-only CTC pass on the masked badge beats any inline/labeled number.
-                let mut detected_qty: Option<u64> = None;
+                let mut ctc_qty: Option<u64> = None;
+                let mut template_match: Option<WalletTemplateMatch> = None;
+                let mut roi_present = false;
                 if name_top < i32::MAX {
                     let badge_top = (name_top as f32 - badge_up_off).round() as i32;
                     let qty_rect = ScreenRect::new(0, badge_top.max(0), qty_crop_w, qty_crop_h);
                     if let Some(qty_crop) = qty_rect.crop_from(&col_crop) {
+                        roi_present = true;
                         let masked = mask_white_stack_digits(&qty_crop);
-                        detected_qty = engine.recognize_stack_count(&masked).ok().flatten();
+                        ctc_qty = engine.recognize_stack_count(&masked).ok().flatten();
+                        if let Some(templates) = templates {
+                            template_match = match_wallet_stack_count(&qty_crop, templates);
+                        }
                     }
                 }
+                let mut detected_qty = ctc_qty;
                 if detected_qty.is_none() {
                     detected_qty = parse_uint_from_boxes(&qty_boxes)
                         .or(inline_qty)
@@ -1005,33 +1383,38 @@ pub fn scan_i_have_picker_cards(
                 } else {
                     group.iter().map(|b| b.bbox[1]).min().unwrap_or(0)
                 };
-                cards.push((
+                cards.push(ScannedWalletCard {
                     top,
                     col_idx,
-                    WalletSeedCandidate {
+                    candidate: WalletSeedCandidate {
                         asset_id,
                         display_name,
                         detected_qty: qty,
                         confidence,
                     },
-                ));
+                    ctc_qty,
+                    template: template_match,
+                    roi_present,
+                });
             }
         }
 
         // Row-major ordering: card tops within round(h * 0.012) of the row's first card share a row.
         let row_tol = (h * 0.012).round().max(1.0) as i32;
-        cards.sort_by_key(|(top, _, _)| *top);
-        let mut decorated: Vec<(usize, usize, WalletSeedCandidate)> = Vec::with_capacity(cards.len());
+        cards.sort_by_key(|card| card.top);
+        let mut decorated: Vec<(usize, usize, ScannedWalletCard)> = Vec::with_capacity(cards.len());
         let mut row_idx = 0usize;
         let mut row_top = 0i32;
-        for (i, (top, col, cand)) in cards.into_iter().enumerate() {
+        for (i, card) in cards.into_iter().enumerate() {
+            let top = card.top;
+            let col = card.col_idx;
             if i == 0 {
                 row_top = top;
             } else if top - row_top > row_tol {
                 row_top = top;
                 row_idx += 1;
             }
-            decorated.push((row_idx, col, cand));
+            decorated.push((row_idx, col, card));
         }
         decorated.sort_by_key(|(row, col, _)| (*row, *col));
         return decorated.into_iter().map(|(_, _, c)| c).collect();
@@ -1101,4 +1484,67 @@ fn scan_i_have_picker_icons(
     let mut out: Vec<WalletSeedCandidate> = best_by_asset.into_values().collect();
     out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
     out
+}
+
+#[cfg(test)]
+mod wallet_template_tests {
+    use super::*;
+    use image::Luma;
+    use std::path::PathBuf;
+
+    #[test]
+    fn exact_source_glyph_from_ihave2_matches_once() {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures");
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures.join("ihave2.templates.json")).expect("template manifest"),
+        )
+        .expect("template manifest json");
+        let mut chosen: Option<(u8, u32, u32, GrayImage)> = None;
+        for item in manifest["templates"].as_array().expect("templates") {
+            let digit = item["digit"].as_u64().expect("digit") as u8;
+            if digit != 3 {
+                continue;
+            }
+            let source_image = item["image"].as_str().expect("template image");
+            let src = image::open(fixtures.join(source_image))
+                .expect("template source image")
+                .to_rgb8();
+            let x = item["x"].as_u64().expect("x") as u32;
+            let y = item["y"].as_u64().expect("y") as u32;
+            let w = item["w"].as_u64().expect("w") as u32;
+            let h = item["h"].as_u64().expect("h") as u32;
+            let mut gray = GrayImage::new(w, h);
+            for gy in 0..h {
+                for gx in 0..w {
+                    let [r, g, b] = src.get_pixel(x + gx, y + gy).0;
+                    let luma =
+                        (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).round() as u8;
+                    gray.put_pixel(gx, gy, Luma([luma]));
+                }
+            }
+            chosen = Some((digit, x, y, gray));
+            break;
+        }
+        let (digit, x, y, gray) = chosen.expect("source template for digit 3");
+        let src = image::open(fixtures.join("ihave2.png"))
+            .expect("ihave2.png")
+            .to_rgb8();
+        let crop = image::imageops::crop_imm(&src, x, y, gray.width(), gray.height()).to_image();
+        let template = WalletDigitTemplate { digit, gray };
+        let matched = match_wallet_stack_count_impl(&crop, &[template]).expect("source glyph match");
+        assert_eq!(matched.qty, 3);
+        assert_eq!(matched.digits, "3");
+    }
+
+    #[test]
+    fn overlapping_hits_are_suppressed() {
+        let first = TemplateHit { digit: 1, x: 2, y: 1, w: 5, h: 7, score: 0.9 };
+        let second = TemplateHit { digit: 2, x: 5, y: 1, w: 5, h: 7, score: 0.8 };
+        let kept = suppress_overlapping_hits(vec![second, first]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].digit, 1);
+    }
 }

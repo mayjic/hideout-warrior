@@ -1,0 +1,20 @@
+{
+  "image": "ihave2.png",
+  "sources": ["ihave2.png", "ihave.jpg"],
+  "sourceNote": "Digit 7 uses original ihave.jpg because every ihave2.png 7 crop touches badge artwork; ihave1.png is held out and unused.",
+  "reviewed": true,
+  "coverage": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  "missing": [],
+  "templates": [
+    { "digit": 0, "image": "ihave2.png", "x": 929, "y": 105, "w": 8, "h": 11 },
+    { "digit": 1, "image": "ihave2.png", "x": 325, "y": 104, "w": 5, "h": 13 },
+    { "digit": 2, "image": "ihave2.png", "x": 622, "y": 401, "w": 8, "h": 13 },
+    { "digit": 3, "image": "ihave2.png", "x": 331, "y": 104, "w": 8, "h": 15 },
+    { "digit": 4, "image": "ihave2.png", "x": 325, "y": 617, "w": 10, "h": 14 },
+    { "digit": 5, "image": "ihave2.png", "x": 919, "y": 618, "w": 8, "h": 14 },
+    { "digit": 6, "image": "ihave2.png", "x": 339, "y": 103, "w": 9, "h": 13 },
+    { "digit": 7, "image": "ihave.jpg", "x": 547, "y": 603, "w": 8, "h": 14 },
+    { "digit": 8, "image": "ihave2.png", "x": 630, "y": 895, "w": 9, "h": 14 },
+    { "digit": 9, "image": "ihave2.png", "x": 628, "y": 617, "w": 10, "h": 15 }
+  ]
+}
