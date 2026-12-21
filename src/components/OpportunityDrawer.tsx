@@ -112,6 +112,21 @@ export function OpportunityDrawer({
 
   if (!pair) return null;
 
+  const budgetAliases: Record<string, string[]> = {
+    exalted: ['exalted', 'exalted_orb', 'exalted orb'],
+    chaos: ['chaos', 'chaos_orb', 'chaos orb'],
+    divine: ['divine', 'divine_orb', 'divine orb'],
+  };
+  const acceptedBudgetIds = budgetAliases[simCurrency] ?? [simCurrency.toLowerCase()];
+  const selectedWalletBalance = wallet.balances.find(
+    (balance) =>
+      acceptedBudgetIds.includes(balance.assetId.toLowerCase()) ||
+      acceptedBudgetIds.includes(balance.displayName.toLowerCase())
+  );
+  const walletTracked = wallet.balances.length > 0;
+  const walletHeld = Math.floor(selectedWalletBalance?.freeQty ?? 0);
+  const exceedsWallet = walletTracked && simAmount > walletHeld;
+
   const routeLabel =
     pair.path && pair.path.length >= 2
       ? pair.path.join(' → ')
@@ -150,18 +165,6 @@ export function OpportunityDrawer({
 
         {/* Simulation Controls */}
         {(() => {
-          const aliasesByKey: Record<string, string[]> = {
-            exalted: ['exalted', 'exalted_orb', 'exalted orb'],
-            chaos: ['chaos', 'chaos_orb', 'chaos orb'],
-            divine: ['divine', 'divine_orb', 'divine orb'],
-          };
-          const aliases = aliasesByKey[simCurrency] ?? [simCurrency];
-          const heldRow = wallet.balances.find(
-            (b) =>
-              aliases.includes(b.assetId.toLowerCase()) ||
-              aliases.includes(b.displayName.toLowerCase())
-          );
-          const walletHeld = Math.floor(heldRow?.freeQty ?? 0);
           return (
             <Card>
               <CardContent className="grid grid-cols-1 gap-3 pt-4 sm:grid-cols-3">
@@ -187,7 +190,7 @@ export function OpportunityDrawer({
                     value={simAmount}
                     onChange={(e) => setSimAmount(Math.max(1, Math.round(Number(e.target.value) || 1)))}
                   />
-                  {wallet.balances.length > 0 && simAmount > walletHeld && (
+                  {exceedsWallet && (
                     <div className="mt-1 text-[10.5px] text-[#fbbf24]">
                       Exceeds wallet ({formatInt(walletHeld)} free)
                     </div>
@@ -218,6 +221,15 @@ export function OpportunityDrawer({
           );
         })()}
 
+        {exceedsWallet && (
+          <div className="flex items-start gap-2 rounded-[9px] border border-[#f59e0b]/35 bg-[#f59e0b]/10 px-3.5 py-2.5 text-[12px] text-[#fbbf24]">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              This plan uses {formatInt(simAmount)} {simCurrency}, while the tracked wallet has {formatInt(walletHeld)} free. Reduce the budget or use the wallet balance before treating the projected return as fundable.
+            </span>
+          </div>
+        )}
+
         {/* Integer KPIs */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <div className="rounded-[9px] border border-[#27272a] bg-[#111113] p-3">
@@ -229,7 +241,11 @@ export function OpportunityDrawer({
           <div className="rounded-[9px] border border-[#27272a] bg-[#111113] p-3">
             <div className="text-[10.5px] uppercase text-[#71717a]">Net Profit</div>
             <div className="mono mt-1 text-[15px] font-semibold text-[#e5c354]">
-              {plan ? `${formatSigned(plan.netProfitQuoteInt, '', 0)} ${plan.startCurrency}` : '—'}
+              {plan && !exceedsWallet
+                ? `${formatSigned(plan.netProfitQuoteInt, '', 0)} ${plan.startCurrency}`
+                : plan
+                  ? 'Not funded'
+                  : '—'}
             </div>
           </div>
           <div className="rounded-[9px] border border-[#27272a] bg-[#111113] p-3">

@@ -1050,6 +1050,29 @@ fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u
         &templates,
     );
 
+    let ihave3 = load_fixture("ihave3.png");
+    let ihave3_expected = wallet_manifest_cards("ihave3.expected.json", "ihave3.png");
+    let (ihave3_exact, ihave3_total) =
+        score_production_wallet("ihave3.png [client capture]", &ihave3, &ihave3_expected, engine);
+    let ihave3_cards = scan_i_have_picker(&ihave3, &IconHashRegistry::new(), Some(engine));
+
+    let raw_wallet_scans: Vec<serde_json::Value> = (4..=9)
+        .map(|number| {
+            let image_name = format!("ihave{number}.jpg");
+            let image = load_fixture(&image_name);
+            let cards = scan_i_have_picker(&image, &IconHashRegistry::new(), Some(engine));
+            serde_json::json!({
+                "image": image_name,
+                "detectedCards": cards.len(),
+                "cards": cards.iter().map(|card| serde_json::json!({
+                    "name": card.display_name,
+                    "count": card.detected_qty,
+                    "confidence": card.confidence,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+
     let wallet_images = vec![ihave_score, ihave1_score, ihave2_score];
     let exact_hits: u64 = wallet_images
         .iter()
@@ -1185,6 +1208,17 @@ fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u
         "templateCoverageMissing": missing_digits,
         "templateSources": ["ihave2.png", "ihave.jpg"],
         "walletImages": wallet_images,
+        "clientCapture": {
+            "image": "ihave3.png",
+            "exactHits": ihave3_exact,
+            "expectedCards": ihave3_total,
+            "cards": ihave3_cards.iter().map(|card| serde_json::json!({
+                "name": card.display_name,
+                "count": card.detected_qty,
+                "confidence": card.confidence,
+            })).collect::<Vec<_>>(),
+        },
+        "rawWalletScans": raw_wallet_scans,
         "medianMs": {
             "ihave.jpg": ihave_ms,
             "ihave1.png": ihave1_ms,
@@ -1203,7 +1237,9 @@ fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u
 #[test]
 #[ignore]
 fn benchmark_ocr_production() {
-    let dir = resolve_models_dir("").expect("staged PP-OCRv4 models in src-tauri/models/");
+    let dir = std::env::var("HW_OCR_V4_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| resolve_models_dir("").expect("staged PP-OCRv4 models in src-tauri/models/"));
     let mut engine = OcrEngine::load(&dir)
         .unwrap_or_else(|e| panic!("Failed loading production models {}: {e}", dir.display()));
     let bundle_bytes: u64 = ["ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx"]
@@ -1223,7 +1259,12 @@ fn benchmark_wallet_ocr_v6() {
         !bundle.trim().is_empty(),
         "HW_OCR_BUNDLE must be set to the PP-OCRv6 bundle directory (det.onnx/rec.onnx/dict.txt)"
     );
-    let bundle_dir = PathBuf::from(bundle.trim());
+    let bundle_path = PathBuf::from(bundle.trim());
+    let bundle_dir = if bundle_path.is_absolute() {
+        bundle_path
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(bundle_path)
+    };
     let mut engine = OcrEngine::load_v6(&bundle_dir)
         .unwrap_or_else(|e| panic!("Failed loading bundle {}: {e}", bundle_dir.display()));
 

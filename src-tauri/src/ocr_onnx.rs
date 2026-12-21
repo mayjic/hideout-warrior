@@ -134,7 +134,13 @@ impl OcrEngine {
 
         let det = Self::open_session(&env, &det_path, "det")?;
         let rec = Self::open_session(&env, &rec_path, "rec")?;
-        let charset = Self::load_v6_charset(&dict_path)?;
+        let output_classes = rec.outputs()[0]
+            .dtype()
+            .tensor_shape()
+            .and_then(|shape| shape.last().copied())
+            .filter(|classes| *classes > 0)
+            .map(|classes| classes as usize);
+        let charset = Self::load_v6_charset(&dict_path, output_classes)?;
         let allowed_tokens = Self::build_allowed_mask(&charset);
         Ok(Self {
             det,
@@ -221,11 +227,22 @@ impl OcrEngine {
         Ok(out)
     }
 
-    /// PP-OCRv6 dictionaries carry the exact vocab the recognizer was exported with: the CTC
-    /// decoder prepends blank and appends nothing (no synthetic space token like v4).
-    fn load_v6_charset(dict_path: &Path) -> Result<Vec<String>, String> {
+    /// Aligns the upstream v6 dictionary with the exported CTC head, which may include a space
+    /// token that inference.yml omits from `character_dict`.
+    fn load_v6_charset(
+        dict_path: &Path,
+        output_classes: Option<usize>,
+    ) -> Result<Vec<String>, String> {
         let raw = std::fs::read_to_string(dict_path)
             .map_err(|e| format!("Failed reading {}: {e}", dict_path.display()))?;
+        Self::decode_v6_charset(&raw, dict_path, output_classes)
+    }
+
+    fn decode_v6_charset(
+        raw: &str,
+        dict_path: &Path,
+        output_classes: Option<usize>,
+    ) -> Result<Vec<String>, String> {
         let mut chars: Vec<String> = raw
             .lines()
             .map(|line| line.trim_end_matches('\r').to_string())
@@ -249,6 +266,18 @@ impl OcrEngine {
         let mut out = Vec::with_capacity(chars.len() + 1);
         out.push("blank".to_string());
         out.append(&mut chars);
+        if output_classes == Some(out.len() + 1) {
+            out.push(" ".to_string());
+        }
+        if let Some(classes) = output_classes {
+            if out.len() != classes {
+                return Err(format!(
+                    "Character dictionary {} has {} decoder tokens but recognizer emits {classes} classes",
+                    dict_path.display(),
+                    out.len()
+                ));
+            }
+        }
         Ok(out)
     }
 
@@ -413,11 +442,12 @@ impl OcrEngine {
             .as_slice()
             .ok_or_else(|| "Non-contiguous det output".to_string())?;
 
+        let pixel_threshold = if self.det_v6 { 0.20 } else { 0.30 };
         let mut mask = vec![false; ph * pw];
         for y in 0..ph {
             let row_off = y * pw;
             for x in 0..pw {
-                if pred_slice[row_off + x] > 0.30 {
+                if pred_slice[row_off + x] > pixel_threshold {
                     mask[row_off + x] = true;
                     if x + 1 < pw {
                         mask[row_off + x + 1] = true;
@@ -1171,6 +1201,18 @@ pub fn parse_order_book(boxes: &[DetectedBox]) -> ParsedOrderBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v6_charset_adds_space_only_when_recognizer_head_requires_it() {
+        let path = Path::new("dict.txt");
+        let with_space = OcrEngine::decode_v6_charset("a\nb", path, Some(4)).unwrap();
+        assert_eq!(with_space, ["blank", "a", "b", " "]);
+
+        let without_space = OcrEngine::decode_v6_charset("a\nb", path, Some(3)).unwrap();
+        assert_eq!(without_space, ["blank", "a", "b"]);
+
+        assert!(OcrEngine::decode_v6_charset("a\nb", path, Some(5)).is_err());
+    }
 
     #[test]
     fn clean_label_strips_cjk_and_fuzzy_matches() {

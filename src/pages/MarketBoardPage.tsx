@@ -43,7 +43,22 @@ export interface MarketBoardPageProps {
 
 type MarketTab = 'opportunities' | 'health' | 'discord';
 type SourceFilter = 'ALL' | 'LIVE' | 'GGG_1H' | 'SCOUT';
-type SortKey = 'roi' | 'gold' | 'winrate' | 'cap';
+type SortKey = 'fit' | 'roi' | 'gold' | 'winrate' | 'cap';
+
+function anchorWalletBalance(wallet: WalletSummary, currency: string): number | undefined {
+  const aliases: Record<string, string[]> = {
+    exalted: ['exalted', 'exalted_orb', 'exalted orb'],
+    chaos: ['chaos', 'chaos_orb', 'chaos orb'],
+    divine: ['divine', 'divine_orb', 'divine orb'],
+  };
+  const accepted = aliases[currency] ?? [currency.toLowerCase()];
+  const balance = wallet.balances.find(
+    (row) =>
+      accepted.includes(row.assetId.toLowerCase()) ||
+      accepted.includes(row.displayName.toLowerCase())
+  );
+  return balance ? Math.floor(balance.freeQty) : undefined;
+}
 
 function sourceBadge(source: string) {
   const s = source.toUpperCase();
@@ -71,7 +86,7 @@ export function MarketBoardPage({
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('ALL');
   const [kindFilter, setKindFilter] = useState<'ALL' | 'spread' | 'multihop'>('ALL');
   const [hideBait, setHideBait] = useState(false);
-  const [sortBy, setSortBy] = useState<SortKey>('roi');
+  const [sortBy, setSortBy] = useState<SortKey>('fit');
   const [selectedPair, setSelectedPair] = useState<MarketPair | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [postingDiscord, setPostingDiscord] = useState(false);
@@ -98,6 +113,11 @@ export function MarketBoardPage({
   }, [activeTab, opportunities, config.league, loadBoardPreviews]);
 
   const maxHops = Math.min(5, Math.max(2, config.maxHops ?? 3));
+  const budgetCurrency = config.budgetCurrency ?? 'exalted';
+  const budgetAmount = config.budgetAmount ?? 100;
+  const walletBudget = anchorWalletBalance(wallet, budgetCurrency);
+  const walletTracked = wallet.balances.length > 0;
+  const budgetFunded = !walletTracked || (walletBudget ?? 0) >= budgetAmount;
 
   const filteredOpps = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -121,6 +141,16 @@ export function MarketBoardPage({
 
     return [...list].sort((a, b) => {
       switch (sortBy) {
+        case 'fit': {
+          const aExecutable = a.executionPlan?.executable === true;
+          const bExecutable = b.executionPlan?.executable === true;
+          const aFunded = !walletTracked || (aExecutable && budgetFunded);
+          const bFunded = !walletTracked || (bExecutable && budgetFunded);
+          if (aFunded !== bFunded) return aFunded ? -1 : 1;
+          if (aExecutable !== bExecutable) return aExecutable ? -1 : 1;
+          if (a.isHighRisk !== b.isHighRisk) return a.isHighRisk ? 1 : -1;
+          return (b.executionPlan?.netRoiPct ?? 0) - (a.executionPlan?.netRoiPct ?? 0);
+        }
         case 'gold':
           return (b.profitPer10kGold ?? 0) - (a.profitPer10kGold ?? 0);
         case 'winrate':
@@ -132,7 +162,7 @@ export function MarketBoardPage({
           return b.spreadPct - a.spreadPct;
       }
     });
-  }, [opportunities, search, sourceFilter, kindFilter, maxHops, hideBait, sortBy]);
+  }, [opportunities, search, sourceFilter, kindFilter, maxHops, hideBait, sortBy, walletTracked, budgetFunded]);
 
   const volumeSurges = useMemo(
     () =>
@@ -267,6 +297,20 @@ export function MarketBoardPage({
                   {preset}
                 </Button>
               ))}
+              {walletTracked && (
+                <span
+                  className={`text-[11px] ${budgetFunded ? 'text-[#34d399]' : 'text-[#fbbf24]'}`}
+                  title="Compares the selected budget with this currency's tracked free wallet balance"
+                >
+                  Wallet {formatInt(walletBudget ?? 0)} free
+                  {!budgetFunded && ` · budget exceeds wallet by ${formatInt(budgetAmount - (walletBudget ?? 0))}`}
+                </span>
+              )}
+              {!walletTracked && (
+                <span className="text-[11px] text-[#71717a]">
+                  Wallet not seeded · plans use the selected budget
+                </span>
+              )}
               {(() => {
                 const anchors: Array<{ key: string; label: string; aliases: string[] }> = [
                   { key: 'exalted', label: 'Exalt', aliases: ['exalted', 'exalted_orb', 'exalted orb'] },
@@ -451,6 +495,7 @@ export function MarketBoardPage({
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortKey)}
               >
+                <option value="fit">Sort: Best fit for wallet</option>
                 <option value="roi">Sort: ROI %</option>
                 <option value="gold">Sort: Profit / 10k Gold</option>
                 <option value="winrate">Sort: Winrate</option>
@@ -468,7 +513,7 @@ export function MarketBoardPage({
                   <th className="px-4 py-2.5">Source</th>
                   <th className="px-4 py-2.5">Signals</th>
                   <th className="px-4 py-2.5">ROI %</th>
-                  <th className="px-4 py-2.5">Integer Plan</th>
+                  <th className="px-4 py-2.5">Budget Fit · Net</th>
                   <th className="px-4 py-2.5">Profit / 10k Gold</th>
                   <th className="px-4 py-2.5">Safe Cap</th>
                   <th className="px-4 py-2.5">Persistence</th>
@@ -543,13 +588,26 @@ export function MarketBoardPage({
                     </td>
                     <td className="mono px-4 py-2.5 text-[11.5px] text-[#fafafa]">
                       {pair.executionPlan ? (
-                        pair.executionPlan.executable ? (
-                          <span className="text-[#34d399]">
-                            {formatInt(pair.executionPlan.wholeUnits)}u ({formatSigned(pair.executionPlan.netProfitQuoteInt, '', 0)})
+                        <div className="flex flex-col gap-0.5">
+                          <span className={
+                            pair.executionPlan.executable && walletTracked && budgetFunded
+                              ? 'text-[#34d399]'
+                              : pair.executionPlan.executable && !walletTracked
+                                ? 'text-[#a1a1aa]'
+                                : 'text-[#fbbf24]'
+                          }>
+                            {walletTracked && !budgetFunded
+                              ? `Need ${formatInt(budgetAmount)} ${budgetCurrency}`
+                              : pair.executionPlan.executable
+                                ? `${formatInt(pair.executionPlan.wholeUnits)} units${walletTracked ? '' : ' · wallet untracked'}`
+                                : `Min ${formatInt(pair.executionPlan.steps[0]?.haveQty ?? 1)}`}
                           </span>
-                        ) : (
-                          <span className="text-[#fbbf24]">Min {formatInt(pair.executionPlan.steps[0]?.haveQty ?? 1)}</span>
-                        )
+                          {pair.executionPlan.executable && (
+                            <span className="text-[10.5px] text-[#a1a1aa]">
+                              Net {formatSigned(pair.executionPlan.netProfitQuoteInt, '', 0)} {pair.executionPlan.startCurrency}
+                            </span>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-[#71717a]">—</span>
                       )}
