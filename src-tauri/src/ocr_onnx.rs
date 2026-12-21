@@ -18,20 +18,17 @@ pub struct TierPayload {
     pub bbox: Option<[i32; 4]>,
 }
 
-const DET_MODEL_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
-const REC_MODEL_NAME: &str = "ch_PP-OCRv4_rec_infer.onnx";
+const DET_MODEL_NAME: &str = "det.onnx";
+const REC_MODEL_NAME: &str = "rec.onnx";
+const DICT_MODEL_NAME: &str = "dict.txt";
 const REC_BATCH_SIZE: usize = 8;
 
-/// PP-OCRv6 bundle layout produced by `tools/wallet_ocr.py train` (and later committed to
-/// `src-tauri/models/`). One dictionary per bundle: tiny and small do not share a dict file.
-const V6_DET_MODEL_NAME: &str = "det.onnx";
-const V6_REC_MODEL_NAME: &str = "rec.onnx";
-const V6_DICT_NAME: &str = "dict.txt";
-
 #[cfg(feature = "embed-models")]
-const EMBEDDED_DET_MODEL: &[u8] = include_bytes!("../models/ch_PP-OCRv4_det_infer.onnx");
+const EMBEDDED_DET_MODEL: &[u8] = include_bytes!("../models/det.onnx");
 #[cfg(feature = "embed-models")]
-const EMBEDDED_REC_MODEL: &[u8] = include_bytes!("../models/ch_PP-OCRv4_rec_infer.onnx");
+const EMBEDDED_REC_MODEL: &[u8] = include_bytes!("../models/rec.onnx");
+#[cfg(feature = "embed-models")]
+const EMBEDDED_DICT: &[u8] = include_bytes!("../models/dict.txt");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectedBox {
@@ -66,13 +63,16 @@ pub fn resolve_models_dir(configured: &str) -> Result<PathBuf, String> {
     }
 
     for cand in &candidates {
-        if cand.join(DET_MODEL_NAME).is_file() && cand.join(REC_MODEL_NAME).is_file() {
+        if cand.join(DET_MODEL_NAME).is_file()
+            && cand.join(REC_MODEL_NAME).is_file()
+            && cand.join(DICT_MODEL_NAME).is_file()
+        {
             return Ok(cand.clone());
         }
     }
 
     Err(format!(
-        "Could not find {DET_MODEL_NAME} and {REC_MODEL_NAME}. Set Models Dir or place them in a models/ folder next to the executable."
+        "Could not find PP-OCRv6 {DET_MODEL_NAME}, {REC_MODEL_NAME}, and {DICT_MODEL_NAME}. Set Models Dir or place the complete v6 bundle in a models/ folder next to the executable."
     ))
 }
 
@@ -82,41 +82,20 @@ pub struct OcrEngine {
     charset: Vec<String>,
     allowed_tokens: Vec<bool>,
     pub models_dir: PathBuf,
-    /// PP-OCRv6 detector preprocessing (mean/std normalisation, BGR planes) instead of v4's
-    /// symmetric `(pixel/127.5 - 1)` scaling.
+    /// Selects PP-OCRv6 detector preprocessing with mean/std normalization over BGR planes.
     det_v6: bool,
 }
 
 impl OcrEngine {
     pub fn load(models_dir: &Path) -> Result<Self, String> {
-        let env = ort::init()
-            .with_name("hideout_warrior")
-            .build()
-            .map_err(|e| format!("ort init: {e}"))?;
-
-        let det_path = models_dir.join(DET_MODEL_NAME);
-        let rec_path = models_dir.join(REC_MODEL_NAME);
-
-        let det = Self::open_session(&env, &det_path, "det")?;
-        let rec = Self::open_session(&env, &rec_path, "rec")?;
-
-        let charset = Self::load_charset(&rec, Some(models_dir))?;
-        let allowed_tokens = Self::build_allowed_mask(&charset);
-        Ok(Self {
-            det,
-            rec,
-            charset,
-            allowed_tokens,
-            models_dir: models_dir.to_path_buf(),
-            det_v6: false,
-        })
+        Self::load_v6(models_dir)
     }
 
     /// Loads a PP-OCRv6 bundle: `det.onnx`, `rec.onnx` and that bundle's own `dict.txt`.
     pub fn load_v6(models_dir: &Path) -> Result<Self, String> {
-        let det_path = models_dir.join(V6_DET_MODEL_NAME);
-        let rec_path = models_dir.join(V6_REC_MODEL_NAME);
-        let dict_path = models_dir.join(V6_DICT_NAME);
+        let det_path = models_dir.join(DET_MODEL_NAME);
+        let rec_path = models_dir.join(REC_MODEL_NAME);
+        let dict_path = models_dir.join(DICT_MODEL_NAME);
         for (path, what) in [
             (&det_path, "v6 detector"),
             (&rec_path, "v6 recognizer"),
@@ -182,7 +161,19 @@ impl OcrEngine {
             .commit_from_memory(EMBEDDED_REC_MODEL)
             .map_err(|e| format!("Failed loading embedded rec model: {e}"))?;
 
-        let charset = Self::load_charset(&rec, None)?;
+        let output_classes = rec.outputs()[0]
+            .dtype()
+            .tensor_shape()
+            .and_then(|shape| shape.last().copied())
+            .filter(|classes| *classes > 0)
+            .map(|classes| classes as usize);
+        let raw_dict = std::str::from_utf8(EMBEDDED_DICT)
+            .map_err(|e| format!("Embedded PP-OCRv6 dictionary is not UTF-8: {e}"))?;
+        let charset = Self::decode_v6_charset(
+            raw_dict,
+            Path::new("embedded/dict.txt"),
+            output_classes,
+        )?;
         let allowed_tokens = Self::build_allowed_mask(&charset);
         Ok(Self {
             det,
@@ -190,41 +181,8 @@ impl OcrEngine {
             charset,
             allowed_tokens,
             models_dir: PathBuf::from("embedded"),
-            det_v6: false,
+            det_v6: true,
         })
-    }
-
-    fn load_charset(rec: &Session, models_dir: Option<&Path>) -> Result<Vec<String>, String> {
-        let mut chars: Vec<String> = Vec::new();
-        if let Ok(meta) = rec.metadata() {
-            if let Some(raw) = meta.custom("character") {
-                for line in raw.lines() {
-                    chars.push(line.trim_end_matches('\r').to_string());
-                }
-            }
-        }
-        if chars.is_empty() {
-            if let Some(dir) = models_dir {
-                let dict_path = dir.join("ppocr_keys_v1.txt");
-                if dict_path.is_file() {
-                    if let Ok(raw) = std::fs::read_to_string(&dict_path) {
-                        for line in raw.lines() {
-                            chars.push(line.trim_end_matches('\r').to_string());
-                        }
-                    }
-                }
-            }
-        }
-        if chars.is_empty() {
-            return Err(
-                "No character dictionary found in ONNX metadata or ppocr_keys_v1.txt".to_string(),
-            );
-        }
-        let mut out = Vec::with_capacity(chars.len() + 2);
-        out.push("blank".to_string());
-        out.extend(chars);
-        out.push(" ".to_string());
-        Ok(out)
     }
 
     /// Aligns the upstream v6 dictionary with the exported CTC head, which may include a space

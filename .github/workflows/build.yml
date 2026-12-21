@@ -2,7 +2,7 @@ name: Build and Release Hideout Warrior
 
 on:
   push:
-    branches: [main]
+    branches: [main, fontin-v6]
     tags: ["v*"]
   pull_request:
     branches: [main]
@@ -45,29 +45,49 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Set up Python 3.11 for ONNX model staging
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
       - name: Install frontend dependencies & build UI
         run: |
           npm install
           npm run build
 
-      - name: Stage PP-OCRv4 ONNX models for embed-models
+      - name: Fetch PP-OCRv6-small bundle for the executable
         shell: pwsh
         run: |
-          $det = "src-tauri/models/ch_PP-OCRv4_det_infer.onnx"
-          $rec = "src-tauri/models/ch_PP-OCRv4_rec_infer.onnx"
-          if (-not ((Test-Path $det) -and (Test-Path $rec))) {
-            pip install --no-deps rapidocr-onnxruntime
-            $modelsDir = python -c "import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path('purelib')) / 'rapidocr_onnxruntime' / 'models')"
-            New-Item -ItemType Directory -Force -Path "src-tauri/models" | Out-Null
-            Copy-Item -Force "$modelsDir/ch_PP-OCRv4_det_infer.onnx" "src-tauri/models/"
-            Copy-Item -Force "$modelsDir/ch_PP-OCRv4_rec_infer.onnx" "src-tauri/models/"
+          $bundle = Join-Path $env:RUNNER_TEMP 'stock-small'
+          $models = 'src-tauri/models'
+          New-Item -ItemType Directory -Force $bundle | Out-Null
+          New-Item -ItemType Directory -Force $models | Out-Null
+          Invoke-WebRequest -Uri 'https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx' -OutFile (Join-Path $bundle 'det.onnx')
+          Invoke-WebRequest -Uri 'https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx' -OutFile (Join-Path $bundle 'rec.onnx')
+          $configPath = Join-Path $bundle 'inference.yml'
+          Invoke-WebRequest -Uri 'https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml' -OutFile $configPath
+          $lines = Get-Content $configPath
+          $start = [Array]::IndexOf($lines, '  character_dict:')
+          if ($start -lt 0) { throw 'The upstream recognizer config has no character_dict' }
+          $entries = [System.Collections.Generic.List[string]]::new()
+          for ($i = $start + 1; $i -lt $lines.Length; $i++) {
+            $line = $lines[$i]
+            if ($line -match '^\S') { break }
+            if ($line -match '^  - (.*)$') {
+              $value = $Matches[1]
+              if ($value.StartsWith("'")) {
+                if (-not $value.EndsWith("'")) { throw "Invalid single quoted dictionary entry: $value" }
+                $value = $value.Substring(1, $value.Length - 2).Replace("''", "'")
+              } elseif ($value.StartsWith('"')) {
+                $value = ConvertFrom-Json -InputObject $value
+              }
+              if ([string]::IsNullOrEmpty($value)) { throw 'The upstream dictionary contains an empty entry' }
+              $entries.Add($value)
+            }
           }
-          Get-Item "src-tauri/models/*.onnx" | Select-Object Name, Length
+          if ($entries.Count -eq 0) { throw 'The upstream recognizer dictionary is empty' }
+          [System.IO.File]::WriteAllLines((Join-Path $bundle 'dict.txt'), $entries, [System.Text.UTF8Encoding]::new($false))
+          foreach ($name in @('det.onnx', 'rec.onnx', 'dict.txt')) {
+            $source = Join-Path $bundle $name
+            if (-not (Test-Path -PathType Leaf $source)) { throw "Missing PP-OCRv6 input $source" }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $models $name) -Force
+          }
+          Get-ChildItem $models | Select-Object Name, Length
 
       - name: Run Rust unit & fixture tests
         working-directory: src-tauri

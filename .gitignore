@@ -21,6 +21,7 @@ Thumbs.db
 
 # Downloaded ONNX OCR models (staged at build time for embed-models)
 src-tauri/models/*.onnx
+src-tauri/models/dict.txt
 
 # Legacy/local Python virtualenvs if present on disk
 .venv/
@@ -29,5 +30,5 @@ src-tauri/models/*.onnx
 __pycache__/
 *.py[cod]
 
-# Local PP-OCRv4 binaries stay machine-local; v6 bundle files are committed at cutover
+# Local OCR model inputs stay machine-local and are staged by the branch's build workflow
 src-tauri/models/ch_PP-OCRv4_*.onnx
