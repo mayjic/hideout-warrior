@@ -442,93 +442,115 @@ fn match_wallet_stack_count_with_scales(
     })
 }
 
-fn has_top_right_close_button(img: &RgbImage) -> bool {
-    let w = img.width();
-    let h = img.height();
-    if w < 100 || h < 80 {
-        return false;
-    }
-    let x1 = ((w as f32) * 0.92).floor() as u32;
-    let y2 = (((w as f32) * 0.08).ceil() as u32).min(h);
-    let mut red_count = 0usize;
-    for y in 0..y2 {
-        for x in x1..w {
-            let [r, g, b] = img.get_pixel(x, y).0;
-            if r > 105 && (r as u16) > (g as u16) * 2 && r > b.saturating_add(60) {
-                red_count += 1;
+fn is_close_button_red([r, g, b]: [u8; 3]) -> bool {
+    r > 105 && u16::from(r) > 2 * u16::from(g) && r > b.saturating_add(55)
+}
+
+fn exchange_ornament_score(img: &RgbImage, x: i32, y: i32, width: i32) -> usize {
+    let step = (width / 400).max(1);
+    let mut hits = 0;
+    for dy in -6..=6 {
+        for dx in -6..=6 {
+            let px = x + dx * step;
+            let py = y + dy * step;
+            if px < 0 || py < 0 || px >= img.width() as i32 || py >= img.height() as i32 {
+                continue;
+            }
+            let [r, g, b] = img.get_pixel(px as u32, py as u32).0;
+            if b > 100 && b > r.saturating_add(40) && g > r.saturating_add(25) {
+                hits += 1;
             }
         }
     }
-    red_count >= 20
+    hits
 }
 
-/// Computes the height-scaled (`H`) anchor rectangle of the PoE 2 Currency Exchange panel.
-///
-/// Handles all three real input shapes cleanly:
-/// 1. Full cropped Currency Exchange panel (`CE1..CE5`, aspect ~0.85..1.15) -> `(0, 0, w, h)`
-/// 2. Top-cropped Exchange panel with Alt tooltip (`ratio.png`, top-right close `X` present)
-///    -> `(0, 0, w, round(w / 0.912))` so `H`-scaled ratios align identically!
-/// 3. Full-screen PoE 2 game capture (`1920x1080`, `2560x1440`, `3440x1440`, `3840x2160`)
-///    -> locates panel via `H`-scaled height (`0.835 * screen_h`) & width (`0.912 * panel_h`),
-///    refining horizontal anchor if the red close `X` button is visible.
+/// Finds the exchange panel in a game-client image using the close button and the two
+/// blue ornaments beside the title. Their separation gives the scale even when the
+/// panel shifts to make room for the inventory.
+pub fn find_exchange_panel(img: &RgbImage) -> Option<ScreenRect> {
+    find_exchange_panel_in_header(img, img.height() as i32)
+}
+
+/// Accepts the top quarter of a client without needing to capture the rest of it.
+pub(crate) fn find_exchange_panel_in_header(img: &RgbImage, client_height: i32) -> Option<ScreenRect> {
+    let w = img.width() as i32;
+    let h = client_height;
+    let mut best = None;
+    let mut best_score = 0;
+    let step = (h / 360).max(1);
+    for y in (0..(h / 4).min(img.height() as i32)).step_by(step as usize) {
+        for x in (h / 2..w).step_by(step as usize) {
+            if !is_close_button_red(img.get_pixel(x as u32, y as u32).0) {
+                continue;
+            }
+            // The panel occupies most of the client height. Check nearby scales
+            // so we can fit the header at different resolutions and UI sizes.
+            for width_percent in 61..=86 {
+                let width = h * width_percent / 100;
+                let panel_h = (width as f32 / PANEL_ASPECT_W_OVER_H).round() as i32;
+                let left = x - width * 965 / 1000;
+                let top = y - width * 36 / 1000;
+                let ornament_y = y - width * 7 / 1000;
+                let panel = ScreenRect::new(left, top, width, panel_h);
+                if panel != panel.clamp_to(img.width(), h as u32) {
+                    continue;
+                }
+                let left_score = exchange_ornament_score(img, left + width * 294 / 1000, ornament_y, width);
+                if left_score < 20 {
+                    continue;
+                }
+                let right_score = exchange_ornament_score(img, left + width * 706 / 1000, ornament_y, width);
+                let score = left_score.min(right_score);
+                if score >= 20 && score > best_score {
+                    best_score = score;
+                    best = Some(panel);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Also accepts tightly cropped exchange fixtures and manually calibrated panel images.
 pub fn anchor_from_image(img: &RgbImage) -> ScreenRect {
     let w = img.width() as i32;
     let h = img.height() as i32;
     if w <= 0 || h <= 0 {
-        return ScreenRect::new(0, 0, 0, 0);
+        return ScreenRect::default();
     }
-
-    let aspect = (w as f32) / (h as f32);
-    if aspect <= 1.15 {
-        return ScreenRect::new(0, 0, w, h);
+    if let Some(panel) = find_exchange_panel(img) {
+        return panel;
     }
-
-    // Cropped top portion of Currency Exchange (e.g. ratio.png 1297x870)
-    if has_top_right_close_button(img) {
-        let virtual_h = ((w as f32) / PANEL_ASPECT_W_OVER_H).round() as i32;
-        return ScreenRect::new(0, 0, w, virtual_h.max(h));
+    if !has_exchange_panel_header(img) {
+        return ScreenRect::default();
     }
-
-    // Full-screen PoE 2 client capture: H-scaled Currency Exchange geometry
-    let panel_h = ((h as f32) * 0.835).round() as i32;
-    let panel_w = ((panel_h as f32) * PANEL_ASPECT_W_OVER_H).round() as i32;
-    let panel_y = ((h as f32) * 0.065).round() as i32;
-
-    // Try to refine panel_x by searching for the bright red close (X) circle along top bar band
-    let band_y1 = (panel_y.max(0)) as u32;
-    let band_y2 = ((panel_y + (panel_h as f32 * 0.065) as i32).min(h)) as u32;
-    let mut best_col_x: Option<i32> = None;
-    let mut best_red_score = 0usize;
-
-    if band_y2 > band_y1 {
-        let step = 4u32;
-        let mut x = (panel_w.max(0) as u32).min(img.width());
-        while x < img.width().saturating_sub(8) {
-            let mut hits = 0usize;
-            for yy in (band_y1..band_y2).step_by(2) {
-                for dx in 0..8u32 {
-                    let [r, g, b] = img.get_pixel(x + dx, yy).0;
-                    if r > 120 && (r as u16) > (g as u16) * 2 && r > b.saturating_add(65) {
-                        hits += 1;
-                    }
-                }
-            }
-            if hits >= 16 && hits > best_red_score {
-                best_red_score = hits;
-                best_col_x = Some(x as i32);
-            }
-            x += step;
-        }
-    }
-
-    let panel_x = if let Some(red_x) = best_col_x {
-        // Close button center sits at ~0.967 * panel_w from panel left edge
-        (red_x - ((panel_w as f32) * 0.965).round() as i32).clamp(0, (w - panel_w).max(0))
+    let panel_h = if w as f32 / h as f32 <= 1.15 {
+        h
     } else {
-        ((w - panel_w) / 2).max(0)
+        // The older ratio capture ends partway down the panel.
+        (w as f32 / PANEL_ASPECT_W_OVER_H).round() as i32
     };
+    ScreenRect::new(0, 0, w, panel_h)
+}
 
-    ScreenRect::new(panel_x, panel_y, panel_w.min(w), panel_h.min(h))
+/// Checks that a crop still contains the exchange at the cached position.
+pub(crate) fn has_exchange_panel_header(img: &RgbImage) -> bool {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let close_x = w * 969 / 1000;
+    let sample_radius = (w / 42).max(1);
+    let close_red_hits = (0..(w * 55 / 1000).min(h))
+        .step_by(2)
+        .flat_map(|y| ((close_x - sample_radius).max(0)..(close_x + sample_radius).min(w))
+            .step_by(2)
+            .map(move |x| (x, y)))
+        .filter(|&(x, y)| is_close_button_red(img.get_pixel(x as u32, y as u32).0))
+        .count();
+    close_red_hits >= 6 && [20, 28].into_iter().any(|y| {
+        exchange_ornament_score(img, w * 294 / 1000, w * y / 1000, w) >= 20
+            && exchange_ornament_score(img, w * 706 / 1000, w * y / 1000, w) >= 20
+    })
 }
 
 /// Returns the bounding rectangle for one of the 10 Exchange slots (`slot_index` in `0..10`,
@@ -644,15 +666,14 @@ pub fn top_have_rect(anchor: ScreenRect) -> ScreenRect {
     )
 }
 
-/// Centered Alt Market Ratio tooltip box (`AVAILABLE TRADES` / `COMPETING TRADES`).
+/// Crop the centered Alt tooltip, which can open above or below the Market Ratio label.
 pub fn alt_tooltip_rect(anchor: ScreenRect) -> ScreenRect {
     let w = anchor.w as f32;
-    let h = anchor.h as f32;
     ScreenRect::new(
-        anchor.x + (0.360 * w).round() as i32,
-        anchor.y + (0.155 * h).round() as i32,
-        (0.280 * w).round() as i32,
-        (0.620 * h).round() as i32,
+        anchor.x + (0.375 * w).round() as i32,
+        anchor.y + (0.065 * w).round() as i32,
+        (0.275 * w).round() as i32,
+        (0.570 * w).round() as i32,
     )
 }
 
@@ -664,7 +685,10 @@ fn pixel_luma(rgb: [u8; 3]) -> f32 {
 /// overlaps the Currency Exchange panel (covering Slots 1-6 as seen in `tests/fixtures/ratio.png`),
 /// allowing slot diffing to pause cleanly with zero phantom clears!
 pub fn detect_alt_tooltip_overlap(img: &RgbImage) -> bool {
-    let anchor = anchor_from_image(img);
+    has_alt_tooltip_overlap(img, anchor_from_image(img))
+}
+
+pub(crate) fn has_alt_tooltip_overlap(img: &RgbImage, anchor: ScreenRect) -> bool {
     if !anchor.is_valid() {
         return false;
     }
@@ -896,10 +920,18 @@ fn ocr_text_joined(engine: &mut OcrEngine, crop: &RgbImage, scale: f32) -> Optio
 pub fn parse_exchange_frame(
     img: &RgbImage,
     registry: &IconHashRegistry,
+    ocr: Option<&mut OcrEngine>,
+) -> ParsedExchangeFrame {
+    parse_anchored_exchange_frame(img, anchor_from_image(img), registry, ocr)
+}
+
+pub(crate) fn parse_anchored_exchange_frame(
+    img: &RgbImage,
+    anchor: ScreenRect,
+    registry: &IconHashRegistry,
     mut ocr: Option<&mut OcrEngine>,
 ) -> ParsedExchangeFrame {
-    let anchor = anchor_from_image(img);
-    let alt_tooltip_active = detect_alt_tooltip_overlap(img);
+    let alt_tooltip_active = has_alt_tooltip_overlap(img, anchor);
 
     let mut top_want_name = None;
     let mut top_have_name = None;

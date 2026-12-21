@@ -154,6 +154,7 @@ pub struct AppConfig {
     #[serde(default = "default_bridge_proof_ttl_minutes")]
     pub bridge_proof_ttl_minutes: u32,
     pub auto_anchor: bool,
+    pub exchange_auto_wake: bool,
     pub beta_enabled: bool,
     pub prerelease_channel: bool,
     pub discord_mode: String,
@@ -191,6 +192,7 @@ impl Default for AppConfig {
             max_hops: 3,
             bridge_proof_ttl_minutes: 5,
             auto_anchor: true,
+            exchange_auto_wake: false,
             beta_enabled: false,
             prerelease_channel: false,
             discord_mode: "off".to_string(),

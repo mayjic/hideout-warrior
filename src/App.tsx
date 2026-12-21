@@ -829,6 +829,8 @@ export function App() {
                 wallet={snapshot.wallet}
                 currencyCatalog={snapshot.currencyCatalog ?? []}
                 sessionActive={Boolean(snapshot.sessionActive)}
+                exchangeAutoWake={snapshot.config.exchangeAutoWake}
+                onToggleAutoWake={(enabled) => handleSaveConfig({ ...snapshot.config, exchangeAutoWake: enabled })}
                 externalWalletScan={pendingScrollScan}
                 onClearExternalWalletScan={() => setPendingScrollScan(null)}
                 onScanSlots={handleScanSlots}

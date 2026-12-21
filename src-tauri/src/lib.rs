@@ -15,6 +15,8 @@ pub mod updater;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -34,7 +36,7 @@ use crate::ai_mcp::{
     AdvisorChatResponse, ChatMessage, McpSnapshot,
 };
 use crate::capture::{
-    capture_fullscreen_rgb, capture_region_rgb, find_poe2_client_bounds,
+    capture_fullscreen_rgb, capture_region_rgb, find_poe2_client_bounds, focused_poe2_client_bounds,
     get_primary_monitor_bounds, get_virtual_screen_bounds, is_alt_held, is_image_mostly_black,
     save_debug_snapshot as save_debug_png, set_exclude_from_capture, set_window_bounds_topmost,
     show_window_topmost_noactivate, ScreenRect,
@@ -43,7 +45,9 @@ use crate::discord_board::{
     build_board_embed, prefetch_board_icons, publish_board, render_market_board_png,
 };
 use crate::exchange_parser::{
-    alt_tooltip_rect, anchor_from_image, merge_wallet_scan_frames, parse_exchange_frame,
+    alt_tooltip_rect, anchor_from_image, find_exchange_panel, find_exchange_panel_in_header,
+    has_alt_tooltip_overlap, has_exchange_panel_header, merge_wallet_scan_frames,
+    parse_anchored_exchange_frame, slot_cell_rect,
     scan_i_have_picker as scan_picker_from_image, thumbnail_mean_abs_diff, top_have_rect,
     top_want_rect, viewport_thumbnail_luma, ObservedSlot, WalletSeedCandidate,
 };
@@ -215,6 +219,8 @@ pub struct AppState {
     pub available_leagues: Mutex<Vec<LeagueInfo>>,
     pub currency_catalog: Mutex<Vec<CurrencyCatalogItem>>,
     pub session_active: Mutex<bool>,
+    exchange_auto_awake: AtomicBool,
+    exchange_scan: Mutex<()>,
     pub pinned_book: Mutex<Option<LiveOrderBook>>,
     pub pathways: Mutex<Vec<FlipPathway>>,
     pub trade_plan: Mutex<Option<TradePlan>>,
@@ -236,6 +242,65 @@ pub struct AppState {
     pub wallet_scroll_status: Mutex<WalletScrollScanStatus>,
     pub wallet_scroll_results: Mutex<Vec<WalletSeedCandidate>>,
     pub dist_dir: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct ExchangeAutoWake {
+    candidate: Option<(ScreenRect, ScreenRect)>,
+    awake: bool,
+    last_seen: Option<u64>,
+    last_scanned: Option<u64>,
+}
+
+impl ExchangeAutoWake {
+    fn observe_header(&mut self, client: ScreenRect, panel: Option<ScreenRect>) {
+        let candidate = panel.map(|panel| (client, panel));
+        self.awake = candidate.is_some() && candidate == self.candidate;
+        self.candidate = candidate;
+    }
+
+    fn capture_board(&mut self, client: ScreenRect) -> Option<(RgbImage, ScreenRect)> {
+        if self.candidate.is_some_and(|(previous, _)| previous != client) {
+            *self = Self::default();
+        }
+        if !self.awake {
+            let header = ScreenRect::new(client.x, client.y, client.w, client.h / 4);
+            let panel = capture_region_rgb(header)
+                .ok()
+                .and_then(|img| find_exchange_panel_in_header(&img, client.h));
+            self.observe_header(client, panel);
+            if !self.awake {
+                return None;
+            }
+        }
+        let (_, panel) = self.candidate?;
+        let rect = ScreenRect::new(client.x + panel.x, client.y + panel.y, panel.w, panel.h);
+        let img = capture_region_rgb(rect).ok().filter(has_exchange_panel_header);
+        if img.is_none() {
+            *self = Self::default();
+        }
+        img.map(|img| (img, ScreenRect::new(0, 0, panel.w, panel.h)))
+    }
+
+    fn needs_scan(&mut self, fingerprint: u64) -> bool {
+        // Require the board to settle across two polls before committing slots.
+        self.last_seen.replace(fingerprint) == Some(fingerprint)
+            && self.last_scanned != Some(fingerprint)
+    }
+}
+
+fn exchange_board_fingerprint(img: &RgbImage, anchor: ScreenRect) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let stride = img.width() as usize * 3;
+    for index in 0..10 {
+        let cell = slot_cell_rect(anchor, index).clamp_to(img.width(), img.height());
+        for y in cell.y..(cell.y + cell.h) {
+            let start = y as usize * stride + cell.x as usize * 3;
+            let end = start + cell.w as usize * 3;
+            hasher.write(&img.as_raw()[start..end]);
+        }
+    }
+    hasher.finish()
 }
 
 fn try_load_ocr_engine() -> Option<OcrEngine> {
@@ -291,17 +356,6 @@ fn order_book_usable(parsed: &crate::ocr_onnx::ParsedOrderBook) -> bool {
     })
 }
 
-/// OCRs one image crop and returns its joined raw text (no correction applied).
-fn ocr_crop_text(engine: &mut OcrEngine, crop: &RgbImage) -> Option<String> {
-    let boxes = engine.scan_rgb(crop, 1.5).ok()?;
-    let joined = boxes
-        .into_iter()
-        .map(|b| b.text)
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!joined.trim().is_empty()).then_some(joined)
-}
-
 /// OCRs one calibrated label box and returns its joined raw text (no correction applied).
 fn ocr_label_text(engine: &mut OcrEngine, rect: Option<RectOverride>) -> Option<String> {
     let screen = to_screen_rect(&rect?);
@@ -309,7 +363,7 @@ fn ocr_label_text(engine: &mut OcrEngine, rect: Option<RectOverride>) -> Option<
         return None;
     }
     let crop = capture_region_rgb(screen).ok()?;
-    ocr_crop_text(engine, &crop)
+    engine.scan_label(&crop)
 }
 
 /// ASCII case fold with punctuation and spacing removed; tier and shard words are kept.
@@ -510,6 +564,8 @@ impl AppState {
             available_leagues: Mutex::new(default_leagues()),
             currency_catalog: Mutex::new(default_currency_catalog()),
             session_active: Mutex::new(false),
+            exchange_auto_awake: AtomicBool::new(false),
+            exchange_scan: Mutex::new(()),
             pinned_book: Mutex::new(None),
             pathways: Mutex::new(Vec::new()),
             trade_plan: Mutex::new(None),
@@ -705,7 +761,12 @@ impl AppState {
             visible: !dismissed && pinned.is_some() && within_linger,
             alt_held: is_alt_held(),
             alt_paused,
-            session_awake: find_poe2_client_bounds().is_some(),
+            session_awake: if cfg.exchange_auto_wake {
+                self.exchange_auto_awake.load(Ordering::Relaxed)
+                    || (*self.session_active.lock().unwrap() && find_poe2_client_bounds().is_some())
+            } else {
+                find_poe2_client_bounds().is_some()
+            },
             linger_secs: cfg.hud_linger_secs,
             sticky,
             pinned_book: pinned,
@@ -852,31 +913,27 @@ impl AppState {
         let armed_at_capture = self.bridge_session.lock().unwrap().armed.clone();
         let pin_pair_at_capture = self.pinned_book.lock().unwrap().as_ref().map(book_pair_key);
 
+        // Use one frame for the book and both labels, including when a saved
+        // calibration refers to a different client position or UI scale.
+        let full_client = find_poe2_client_bounds()
+            .map(capture_region_rgb)
+            .transpose()?;
+        let panel = full_client.as_ref().and_then(|img| {
+            let panel = find_exchange_panel(img)?;
+            Some((img, panel))
+        });
         let alt_override = cfg.alt_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
-        let want_override = cfg.want_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
-        let have_override = cfg.have_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
-        let need_full_client =
-            alt_override.is_none() || want_override.is_none() || have_override.is_none();
-
-        let full_client = if need_full_client {
-            let client_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
-            let full_img = capture_region_rgb(client_rect)?;
-            let anchor = anchor_from_image(&full_img);
-            Some((full_img, anchor))
-        } else {
-            None
-        };
-
-        let img = if let Some(rect) = alt_override {
-            capture_region_rgb(rect)?
-        } else if let Some((ref full_img, anchor)) = full_client {
-            alt_tooltip_rect(anchor)
+        let auto = panel.filter(|(img, panel)| {
+            (cfg.auto_anchor || alt_override.is_none()) && has_alt_tooltip_overlap(img, *panel)
+        });
+        let img = if let Some((full_img, panel)) = auto {
+            alt_tooltip_rect(panel)
                 .crop_from(full_img)
-                .unwrap_or_else(|| full_img.clone())
+                .ok_or("The exchange tooltip is outside the capture.")?
+        } else if let Some(rect) = alt_override {
+            capture_region_rgb(rect)?
         } else {
-            capture_region_rgb(
-                find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds),
-            )?
+            return Err("Market Ratio tooltip not detected. Open Currency Exchange and hold Alt.".into());
         };
 
         let mut ocr_guard = self.ocr.lock().unwrap();
@@ -888,23 +945,29 @@ impl AppState {
         })?;
         let boxes = eng.scan_rgb(&img, 1.0)?;
         let parsed = parse_order_book(&boxes);
-        let want_raw = if want_override.is_some() {
-            ocr_label_text(eng, cfg.want_box.clone())
-        } else if let Some((ref full_img, anchor)) = full_client {
-            top_want_rect(anchor)
+        let (want_raw, have_raw) = if let Some((full_img, panel)) = auto {
+            let want = top_want_rect(panel)
                 .crop_from(full_img)
-                .and_then(|crop| ocr_crop_text(eng, &crop))
-        } else {
-            None
-        };
-        let have_raw = if have_override.is_some() {
-            ocr_label_text(eng, cfg.have_box.clone())
-        } else if let Some((ref full_img, anchor)) = full_client {
-            top_have_rect(anchor)
+                .and_then(|crop| eng.scan_label(&crop));
+            let have = top_have_rect(panel)
                 .crop_from(full_img)
-                .and_then(|crop| ocr_crop_text(eng, &crop))
+                .and_then(|crop| eng.scan_label(&crop));
+            (want, have)
         } else {
-            None
+            let mut read_label = |calibration: Option<RectOverride>, roi: fn(ScreenRect) -> ScreenRect| {
+                if calibration.is_some() {
+                    ocr_label_text(eng, calibration)
+                } else if let Some((img, panel)) = panel {
+                    let crop = roi(panel).crop_from(img)?;
+                    eng.scan_label(&crop)
+                } else {
+                    None
+                }
+            };
+            (
+                read_label(cfg.want_box, top_want_rect),
+                read_label(cfg.have_box, top_have_rect),
+            )
         };
         drop(ocr_guard);
 
@@ -1505,22 +1568,58 @@ impl AppState {
     }
 
     pub fn scan_exchange_slots_internal(&self) -> Result<(Vec<ObservedSlot>, bool, WalletSummary), String> {
+        let _scan = self.exchange_scan.lock().unwrap();
         let cfg = self.config.lock().unwrap().clone();
-        let rect = cfg
-            .exchange_box
-            .as_ref()
-            .map(to_screen_rect)
-            .filter(|r| r.is_valid())
-            .or_else(find_poe2_client_bounds)
-            .unwrap_or_else(get_virtual_screen_bounds);
-        let img = capture_region_rgb(rect)?;
+        let calibration = cfg.exchange_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
+        let auto = if cfg.auto_anchor || calibration.is_none() {
+            find_poe2_client_bounds()
+                .map(capture_region_rgb)
+                .transpose()?
+                .and_then(|img| find_exchange_panel(&img).map(|panel| (img, panel)))
+        } else {
+            None
+        };
+        let (img, anchor) = if let Some(found) = auto {
+            found
+        } else if let Some(rect) = calibration {
+            let img = capture_region_rgb(rect)?;
+            let anchor = anchor_from_image(&img);
+            (img, anchor)
+        } else {
+            return Err("Currency Exchange panel not detected.".into());
+        };
+        if !anchor.is_valid() || anchor != anchor.clamp_to(img.width(), img.height()) {
+            return Err("The full Currency Exchange panel is not visible.".into());
+        }
+        self.apply_exchange_scan(&img, anchor, None)
+    }
 
+    fn apply_exchange_scan(
+        &self,
+        img: &RgbImage,
+        anchor: ScreenRect,
+        auto_client: Option<ScreenRect>,
+    ) -> Result<(Vec<ObservedSlot>, bool, WalletSummary), String> {
         let reg = self.icon_registry.lock().unwrap();
         let mut ocr_guard = self.ocr.lock().unwrap();
-        let frame = parse_exchange_frame(&img, &reg, ocr_guard.as_mut());
+        if auto_client.is_some() && ocr_guard.is_none() {
+            return Err("OCR models are unavailable.".into());
+        }
+        let frame = parse_anchored_exchange_frame(img, anchor, &reg, ocr_guard.as_mut());
         drop(reg);
         drop(ocr_guard);
 
+        if let Some(client) = auto_client {
+            if frame.alt_tooltip_active
+                || is_alt_held()
+                || focused_poe2_client_bounds() != Some(client)
+                || !self.config.lock().unwrap().exchange_auto_wake
+                || *self.session_active.lock().unwrap()
+                || self.wallet_scroll_active.load(Ordering::Relaxed)
+            {
+                return Err("Automatic exchange scan paused.".into());
+            }
+        }
         let mut ledger = self.ledger.lock().unwrap();
         let _delta = ledger.apply_frame(&frame, Utc::now().timestamp_millis());
         let wallet = ledger.summary();
@@ -1531,6 +1630,29 @@ impl AppState {
         *self.alt_tooltip_active.lock().unwrap() = frame.alt_tooltip_active;
 
         Ok((frame.slots, frame.alt_tooltip_active, wallet))
+    }
+
+    fn poll_exchange_auto_wake(
+        &self,
+        wake: &mut ExchangeAutoWake,
+    ) -> Option<(Vec<ObservedSlot>, bool, WalletSummary)> {
+        let Some(client) = focused_poe2_client_bounds() else {
+            *wake = ExchangeAutoWake::default();
+            return None;
+        };
+        let _scan = self.exchange_scan.try_lock().ok()?;
+        let (img, anchor) = wake.capture_board(client)?;
+        if has_alt_tooltip_overlap(&img, anchor) {
+            wake.last_seen = None;
+            return None;
+        }
+        let fingerprint = exchange_board_fingerprint(&img, anchor);
+        if !wake.needs_scan(fingerprint) {
+            return None;
+        }
+        let result = self.apply_exchange_scan(&img, anchor, Some(client)).ok()?;
+        wake.last_scanned = Some(fingerprint);
+        Some(result)
     }
 
     pub async fn render_board_previews_internal(&self) -> Result<(String, String), String> {
@@ -2718,7 +2840,7 @@ fn test_exchange_anchor(state: State<'_, Arc<AppState>>) -> Result<Value, String
     let img = capture_fullscreen_rgb()?;
     let anchor = anchor_from_image(&img);
     let reg = state.icon_registry.lock().unwrap();
-    let frame = parse_exchange_frame(&img, &reg, None);
+    let frame = parse_anchored_exchange_frame(&img, anchor, &reg, None);
     Ok(json!({
         "ok": anchor.is_valid(),
         "slotsDetected": frame.active_slot_count,
@@ -3090,6 +3212,7 @@ pub fn run() {
                 let mut tick: u32 = 0;
                 let mut last_should_show: Option<bool> = None;
                 let mut last_hud_rect: Option<ScreenRect> = None;
+                let mut exchange_wake = ExchangeAutoWake::default();
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
                     tick = tick.wrapping_add(1);
@@ -3101,13 +3224,27 @@ pub fn run() {
                         };
                         let _ = app_handle.emit("live-scan-update", &payload);
                     }
-                    if !alt && tick % 8 == 0 && *state_for_poll.session_active.lock().unwrap() {
-                        if let Ok((slots, alt_active, wallet)) = state_for_poll.scan_exchange_slots_internal() {
-                            let _ = app_handle.emit(
-                                "ledger-update",
-                                json!({ "slots": slots, "altTooltipActive": alt_active, "wallet": wallet }),
-                            );
-                        }
+                    let manual_session = *state_for_poll.session_active.lock().unwrap();
+                    let auto_wake = state_for_poll.config.lock().unwrap().exchange_auto_wake;
+                    if manual_session || !auto_wake {
+                        exchange_wake = ExchangeAutoWake::default();
+                    }
+                    let slots_update = if alt || state_for_poll.wallet_scroll_active.load(Ordering::Relaxed) {
+                        exchange_wake.last_seen = None;
+                        None
+                    } else if manual_session && tick % 8 == 0 {
+                        state_for_poll.scan_exchange_slots_internal().ok()
+                    } else if auto_wake && !manual_session && tick % 4 == 0 {
+                        state_for_poll.poll_exchange_auto_wake(&mut exchange_wake)
+                    } else {
+                        None
+                    };
+                    state_for_poll.exchange_auto_awake.store(exchange_wake.awake, Ordering::Relaxed);
+                    if let Some((slots, alt_active, wallet)) = slots_update {
+                        let _ = app_handle.emit(
+                            "ledger-update",
+                            json!({ "slots": slots, "altTooltipActive": alt_active, "wallet": wallet }),
+                        );
                     }
                     was_alt = alt;
                     let ov_payload = state_for_poll.build_overlay_payload();
@@ -3184,6 +3321,42 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_auto_wake_only_scans_stable_changes() {
+        let fixture = |name: &str| {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/fixtures")
+                .join(name);
+            image::open(path).unwrap().to_rgb8()
+        };
+        let before = fixture("CE1-N.jpg");
+        let after = fixture("CE2-N.jpg");
+        let client = ScreenRect::new(0, 0, before.width() as i32, before.height() as i32);
+        let top = ScreenRect::new(0, 0, client.w, client.h / 4);
+        let panel = find_exchange_panel_in_header(&top.crop_from(&before).unwrap(), client.h);
+        assert_eq!(panel, find_exchange_panel(&before));
+        let rect = panel.expect("panel in header");
+        assert!(has_exchange_panel_header(&rect.crop_from(&before).unwrap()));
+        assert!(has_exchange_panel_header(&rect.crop_from(&after).unwrap()));
+
+        let mut wake = ExchangeAutoWake::default();
+        wake.observe_header(client, panel);
+        assert!(!wake.awake);
+        wake.observe_header(client, panel);
+        assert!(wake.awake);
+        let board = exchange_board_fingerprint(&before, rect);
+        assert!(!wake.needs_scan(board));
+        assert!(wake.needs_scan(board));
+        wake.last_scanned = Some(board);
+        assert!(!wake.needs_scan(board));
+        let changed = exchange_board_fingerprint(&after, rect);
+        assert_ne!(board, changed);
+        assert!(!wake.needs_scan(changed));
+        assert!(wake.needs_scan(changed));
+        wake.observe_header(client, None);
+        assert!(!wake.awake);
+    }
 
     #[test]
     fn test_snapshot_json_matches_frontend_contract() {

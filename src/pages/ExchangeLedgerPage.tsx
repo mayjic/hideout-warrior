@@ -21,6 +21,7 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  Switch,
   Tabs,
 } from '@/components/ui';
 import { CurrencyCombobox } from '@/components/CurrencyCombobox';
@@ -49,10 +50,12 @@ export interface ExchangeLedgerPageProps {
   wallet: WalletSummary;
   currencyCatalog: CurrencyCatalogItem[];
   sessionActive: boolean;
+  exchangeAutoWake: boolean;
   externalWalletScan?: { candidates: WalletSeedCandidate[]; pagesCaptured: number } | null;
   onClearExternalWalletScan?: () => void;
   onScanSlots: () => Promise<void>;
   onToggleSession: (active: boolean) => Promise<void>;
+  onToggleAutoWake: (enabled: boolean) => Promise<boolean>;
   onWalletUpdated: (wallet: WalletSummary) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }
@@ -91,16 +94,19 @@ export function ExchangeLedgerPage({
   wallet,
   currencyCatalog,
   sessionActive,
+  exchangeAutoWake,
   externalWalletScan,
   onClearExternalWalletScan,
   onScanSlots,
   onToggleSession,
+  onToggleAutoWake,
   onWalletUpdated,
   onNotify,
 }: ExchangeLedgerPageProps) {
   const [activeTab, setActiveTab] = useState<ExchangeTab>('slots');
   const [scanning, setScanning] = useState(false);
   const [togglingSession, setTogglingSession] = useState(false);
+  const [savingAutoWake, setSavingAutoWake] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
@@ -412,6 +418,17 @@ export function ExchangeLedgerPage({
       {/* Tab 2.1: Active Slots (10/10) */}
       {activeTab === 'slots' && (
         <div className="flex flex-col gap-4">
+          <Switch
+            checked={exchangeAutoWake}
+            disabled={savingAutoWake}
+            label="Auto-wake Currency Exchange"
+            description="Scans the order board when it opens or changes in the focused game. A manually started trading session takes priority."
+            onCheckedChange={(enabled) => {
+              setSavingAutoWake(true);
+              void onToggleAutoWake(enabled).finally(() => setSavingAutoWake(false));
+            }}
+          />
+
           {altTooltipActive && (
             <div className="flex items-center justify-between gap-3 rounded-[9px] border border-[#f59e0b]/35 bg-[#f59e0b]/11 px-3.5 py-2.5 text-[12px] text-[#fbbf24]">
               <div className="flex items-center gap-2">

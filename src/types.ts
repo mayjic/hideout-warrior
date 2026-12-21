@@ -267,6 +267,7 @@ export interface AppConfig {
   maxHops?: number;
   bridgeProofTtlMinutes?: number;
   autoAnchor: boolean;
+  exchangeAutoWake: boolean;
   betaEnabled: boolean;
   prereleaseChannel: boolean;
   discordMode: DiscordMode;

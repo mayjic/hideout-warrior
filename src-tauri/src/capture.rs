@@ -63,7 +63,7 @@ mod win32 {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetClientRect, GetSystemMetrics, GetWindowTextLengthW,
+        EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindowTextLengthW,
         GetWindowTextW, IsIconic, IsWindowVisible, SetWindowDisplayAffinity, SetWindowPos,
         HWND_TOPMOST, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
         SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE,
@@ -299,6 +299,17 @@ mod win32 {
         }
         state.found
     }
+
+    pub fn focused_poe2_client_bounds() -> Option<ScreenRect> {
+        let mut state = EnumSearchState { found: None };
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if !hwnd.is_invalid() {
+                let _ = enum_poe2_window(hwnd, LPARAM((&mut state as *mut EnumSearchState) as isize));
+            }
+        }
+        state.found
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -373,6 +384,13 @@ pub fn show_window_topmost_noactivate(hwnd: isize, rect: ScreenRect) -> Result<(
 
 pub fn find_poe2_client_bounds() -> Option<ScreenRect> {
     win32::find_poe2_client_bounds()
+}
+
+pub fn focused_poe2_client_bounds() -> Option<ScreenRect> {
+    #[cfg(windows)]
+    return win32::focused_poe2_client_bounds();
+    #[cfg(not(windows))]
+    None
 }
 
 /// Detects dead/black GDI captures (e.g. exclusive fullscreen / minimized / DRM-protected surface).

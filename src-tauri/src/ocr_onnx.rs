@@ -265,6 +265,13 @@ impl OcrEngine {
             .collect()
     }
 
+    /// Joins OCR text from a small label crop without applying currency aliases.
+    pub fn scan_label(&mut self, crop: &RgbImage) -> Option<String> {
+        let boxes = self.scan_rgb(crop, 1.5).ok()?;
+        let joined = boxes.into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
+        (!joined.trim().is_empty()).then_some(joined)
+    }
+
     /// Scan `img` using DBNet detection (at `limit_side_len = 480`) + batched CTC recognition.
     /// `scale` > 1.0 upscales only small single-line label regions when requested; for the full
     /// tooltip order book pass `scale = 1.0` so we avoid redundant double-upscaling.

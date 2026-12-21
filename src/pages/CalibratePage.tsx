@@ -178,7 +178,7 @@ export function CalibratePage({
                 checked={config.autoAnchor}
                 onCheckedChange={(v) => void onSaveConfig({ ...config, autoAnchor: v })}
                 label="Auto-Anchor Geometry (Recommended)"
-                description="Locks onto the PoE 2 Currency Exchange window dynamically via H-scaling."
+                description="Uses the visible Currency Exchange panel first. Turn off to prefer saved regions."
               />
 
               <div className="flex items-center gap-2">
@@ -232,7 +232,7 @@ export function CalibratePage({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Badge variant="gold">
-                      {config.exchangeBox ? 'CUSTOM OVERRIDE' : 'AUTO-ANCHOR'}
+                      {config.exchangeBox && !config.autoAnchor ? 'CUSTOM OVERRIDE' : 'AUTO-ANCHOR'}
                     </Badge>
                     <span className="mono text-[11.5px] text-[#a1a1aa]">
                       Scale H/1080 = {scaleFactor}&times; &middot; Window {runtime.windowWidth}&times;
@@ -285,7 +285,7 @@ export function CalibratePage({
                 </CardDescription>
               </div>
               <Badge variant={config.altBox ? 'gold' : 'emerald'}>
-                {config.altBox ? 'Override Set' : 'Auto ROI'}
+                {config.altBox ? (config.autoAnchor ? 'Fallback Set' : 'Override Set') : 'Auto ROI'}
               </Badge>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">

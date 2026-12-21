@@ -331,6 +331,7 @@ export const DEMO_SNAPSHOT: AppSnapshot = {
     hudSticky: true,
     bridgeProofTtlMinutes: 5,
     autoAnchor: true,
+    exchangeAutoWake: false,
     betaEnabled: false,
     prereleaseChannel: false,
     discordMode: 'bot',

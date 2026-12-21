@@ -528,6 +528,119 @@ fn scenario_wallet_and_ratio_fixtures_end_to_end() {
     assert!((comp.left - 1.0).abs() < 1e-6 && (comp.right - 108.50).abs() < 1e-6 && comp.stock == 434);
 }
 
+#[cfg(feature = "embed-models")]
+#[test]
+fn scenario_embedded_exchange_captures() {
+    use hideout_warrior_lib::exchange_parser::{
+        alt_tooltip_rect, find_exchange_panel, top_have_rect, top_want_rect,
+    };
+    use SlotStatus::{Cancelled, Completed};
+
+    let mut engine = OcrEngine::load_embedded().expect("embedded OCR model");
+    let registry = build_registry_from_ce2(&load_fixture("CE2.png"));
+    for (name, want, have, available, competing) in [
+        ("ratio.png", "Divine Orb", "Exalted Orb", (1.0, 108.8, 20), (1.0, 108.5, 434)),
+        ("new_ratio.png", "Exalted Orb", "Divine Orb", (310.0, 1.0, 1240), (318.0, 1.0, 4)),
+    ] {
+        let img = load_fixture(name);
+        let anchor = if name == "new_ratio.png" {
+            find_exchange_panel(&img).expect("full client panel")
+        } else {
+            anchor_from_image(&img)
+        };
+        assert!(detect_alt_tooltip_overlap(&img), "{name}");
+        for (rect, label) in [(top_want_rect(anchor), want), (top_have_rect(anchor), have)] {
+            let crop = rect.crop_from(&img).expect("currency label crop");
+            assert_eq!(engine.scan_label(&crop).as_deref(), Some(label), "{name}");
+        }
+        let crop = alt_tooltip_rect(anchor).crop_from(&img).expect("tooltip crop");
+        let book = parse_order_book(&engine.scan_rgb(&crop, 1.0).expect("tooltip OCR"));
+        for (rows, expected) in [(&book.available, available), (&book.competing, competing)] {
+            assert_eq!(rows.len(), 6, "{name}");
+            let first = &rows[0];
+            assert_eq!((first.left, first.right, first.stock), expected, "{name}");
+            assert!(rows[5].is_tail, "{name}");
+        }
+        if name == "new_ratio.png" {
+            let quantities = |rows: &[TierPayload]| rows.iter().map(|row| row.stock).collect::<Vec<_>>();
+            assert_eq!(quantities(&book.available), [1240, 927, 306, 915, 604, 298951]);
+            assert_eq!(quantities(&book.competing), [4, 88, 162, 46, 27, 1209]);
+        }
+    }
+
+    for (name, active, first) in [
+        ("CE1.png", 0, None),
+        ("CE2.png", 10, Some((Completed, 160, 297, 10, 279))),
+        ("CE3.png", 9, Some((Completed, 160, 297, 54, 197))),
+        ("CE4.png", 10, Some((Completed, 160, 297, 0, 279))),
+        ("CE5.png", 1, Some((Cancelled, 1, 2, 0, 1))),
+        ("CE1-N.jpg", 10, Some((Completed, 10, 19, 7, 6))),
+        ("CE2-N.jpg", 9, Some((Completed, 10, 19, 10, 0))),
+    ] {
+        let img = load_fixture(name);
+        let start = std::time::Instant::now();
+        let frame = parse_exchange_frame(&img, &registry, Some(&mut engine));
+        eprintln!("{name} OCR and parsing: {:?}", start.elapsed());
+        assert!(!frame.alt_tooltip_active, "{name}");
+        assert_eq!(frame.active_slot_count, active, "{name}");
+        if let Some((status, want, have, received, leftover)) = first {
+            let slot = &frame.slots[0];
+            assert_eq!(slot.status, status, "{name}");
+            assert_eq!(slot.want_total, Some(want), "{name}");
+            assert_eq!(slot.have_total, Some(have), "{name}");
+            assert_eq!(slot.received_qty, Some(received), "{name}");
+            assert_eq!(slot.leftover_qty, Some(leftover), "{name}");
+        }
+        if name.ends_with("-N.jpg") {
+            let completed = if name == "CE1-N.jpg" { 5 } else { 4 };
+            assert_eq!(frame.top_want_name.as_deref(), Some("Armourer's Scrap"));
+            assert_eq!(frame.top_have_name.as_deref(), Some("Exalted Orb"));
+            for slot in &frame.slots[..completed] {
+                assert_eq!(slot.status, Completed);
+            }
+            for slot in &frame.slots[completed..active] {
+                assert_eq!(slot.status, SlotStatus::Listed);
+                assert_eq!((slot.want_total, slot.have_total), (Some(10), Some(17)));
+            }
+        }
+    }
+
+    for name in ["ihave.jpg", "ihave1.png", "ihave2.png", "ihave3.png",
+        "ihave4.jpg", "ihave5.jpg", "ihave6.jpg", "ihave7.jpg", "ihave8.jpg", "ihave9.jpg"] {
+        let img = load_fixture(name);
+        let cards = scan_i_have_picker(&img, &IconHashRegistry::new(), Some(&mut engine));
+        eprintln!("{name}: {} wallet candidates", cards.len());
+    }
+}
+
+#[test]
+fn scenario_exchange_panel_geometry() {
+    use hideout_warrior_lib::exchange_parser::find_exchange_panel;
+    use image::imageops::{replace, resize, FilterType};
+
+    let mut full = load_fixture("CE1-N.jpg");
+    let iterations = 30;
+    let started = std::time::Instant::now();
+    for _ in 0..iterations {
+        assert!(find_exchange_panel(std::hint::black_box(&full)).is_some());
+    }
+    eprintln!("Full client panel probe: {:?} per frame", started.elapsed() / iterations);
+
+    let panel = image::imageops::crop_imm(&full, 314, 146, 1044, 1142).to_image();
+    let centered = resize(&panel, 783, 857, FilterType::Triangle);
+    let mut client = RgbImage::new(1920, 1080);
+    replace(&mut client, &centered, 565, 105);
+    let anchor = find_exchange_panel(&client).expect("resized centered panel");
+    assert!((anchor.x - 565).abs() <= 12, "{anchor:?}");
+    assert!((anchor.y - 105).abs() <= 12, "{anchor:?}");
+    assert!((anchor.w - 783).abs() <= 12, "{anchor:?}");
+    assert!(!detect_alt_tooltip_overlap(&client));
+
+    replace(&mut full, &RgbImage::new(1052, 1150), 309, 145);
+    assert!(find_exchange_panel(&full).is_none(), "inventory alone");
+    assert!(!anchor_from_image(&full).is_valid(), "inventory alone");
+}
+
 #[test]
 fn scenario_new_test_1080p_multi_position_and_scroll() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
