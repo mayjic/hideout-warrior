@@ -2,7 +2,7 @@ name: OCR v4 and v6 experiment
 
 on:
   push:
-    branches: [experiment/ocr-fontin-v6]
+    branches: [fontin-v6]
   workflow_dispatch:
 
 permissions:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   compare-ocr:
-    if: github.ref == 'refs/heads/experiment/ocr-fontin-v6'
+    if: github.ref == 'refs/heads/fontin-v6'
     runs-on: windows-latest
     steps:
       - name: Check out experiment branch
