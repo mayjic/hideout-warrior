@@ -1,5 +1,57 @@
 # Wallet OCR handover — v6 training checkpoint
 
+## 0. Production Architecture Pivot — Hybrid PP-OCRv4 + Natural-Grayscale Digit Matcher
+
+**Status: Complete & Verified.** The 50-crop PP-OCRv6 fine-tuning path documented in §1+ below is **retired** (both tiers failed the mandatory `ratio.png` gate due to catastrophic forgetting on out-of-distribution `.` / `:` punctuation, overfit `ihave.jpg` at 8/23 exact, took 5.9–14.7 s on `CE2.png`, and consumed 745 MB–1.20 GB RAM).
+
+### Production pipeline summary
+- **Stock PP-OCRv4 models (`15,603,475` B, `src-tauri/models/`, gitignored)**: `ch_PP-OCRv4_det_infer.onnx` (`4.75 MB`) + `ch_PP-OCRv4_rec_infer.onnx` (`10.86 MB`) with `max_side <= 1152` in `detect_boxes` and batched single-line CTC helpers (`recognize_line_crops`, `recognize_stack_counts_batched`) that bypass DBNet for pre-cropped ROIs (`src-tauri/src/ocr_onnx.rs`).
+- **0-DBNet `parse_exchange_frame` fast path (`src-tauri/src/exchange_parser.rs`)**: Visually classifies all 10 slots, skips empty slots, and runs batched single-line CTC over active slot headers/totals/badges (`CE2.png` passes 10/10 slots, `160`/`297`).
+- **Universal `I Have` viewport + 2D card clustering (`src-tauri/src/exchange_parser.rs`)**: `detect_ihave_viewport` uses a position-independent paired-seam + red close `(X)` + sidebar detector across fullscreen (`2560×1440`, `1536×864`, `1920×1080` centered and inventory-open left-shifted) and modal-only cropped captures (`1242×1145`), stopping cleanly above the dark search box (`sbox_margin = 0.028` fullscreen / `0.020` cropped). A single DBNet pass + 2D clustering handles wrapped 2-line names, centered 1-/2-card rows, and standalone Roman numeral tier overlays (`II`/`III`/`IV`/`VI`). Top/bottom scroll-edge clipping guards suppress partially scrolled cards. Tight `card_top`/`card_left` snapping (`snap_y_rad = 0.13 * card_h`, `snap_x_rad = 0.24 * card_h`, first outer border cluster lock, `slate_l` in `56.0..=108.0`, `border_l <= 46.0`, score `slate_l - 2.0 * border_l`) keeps badge crops (`badge_w = 0.72 * card_h`, supporting up to 5 digits) inside the dark 1px card border without bright artwork hijacking. `merge_wallet_scan_frames` merges multi-scroll captures into one deduplicated wallet snapshot.
+- **Halo-masked stack-digit isolation (`src-tauri/src/capture.rs`)**: `mask_outlined_stack_digits` uses 3 resolution-banded thresholds (`h <= 14`: `130.0`/`98.0`, `15..=19`: `168.0`/`122.0`, `h > 19`: `172.0`/`126.0`), 8-connected components with dark-halo ring validation, aspect-ratio & solid-blob icon rejection, and left-anchored horizontal baseline chaining with sibling chroma consistency at `h >= 15` (`c.mean_chroma <= first.mean_chroma + 14.0`) to strip orb artwork glints, faces, and coloured crystal spikes.
+- **Embedded natural-grayscale `0..=9` templates + CTC consensus (`src-tauri/src/exchange_parser.rs`)**: `DEFAULT_DIGIT_TEMPLATES` embeds exact natural-grayscale luma crops from `tests/fixtures/ihave2.templates.json` (`ihave2.png` + `ihave.jpg` for digit `7`; `ihave1.png` is strictly held out and unused), preserving anti-aliased dark halos for downscaled 864p–1440p glyphs. Hybrid consensus prefers templates at `confidence >= 0.72`, falls back to batched CTC, then lower-margin templates (`>= 0.70`).
+- **631-item official GGG static currency catalog (`src-tauri/src/currency_catalog_names.rs`, `src-tauri/src/ocr_onnx.rs`)**: Generated from `https://www.pathofexile.com/api/trade2/data/static` (`CANONICAL_CURRENCIES`), wired with `[bool; 8]` tier flags, tie rejection, and compact alphanumeric fuzzy fallback (`strip_alnum_lower`, `sim >= 0.84`).
+- **Issue I2 outlier guard (`src-tauri/src/ocr_onnx.rs`)**: `parse_order_book` rejects rows deviating > `8×` from the median ratio magnitude (prevents lost-decimal 100× ratios).
+- **PoE 2 `Client.txt` hideout detection (`src-tauri/src/capture.rs`)**: `parse_poe2_latest_scene_is_hideout` / `poe2_client_log_in_hideout` parse PoE 2's `[SCENE] Set Source [...]` entries while ignoring transitional `(null)` / `(unknown)` markers.
+- **Multi-hop solver fix (`src-tauri/src/solver.rs`)**: `find_multi_hop_opportunities` now tracks Leg-0 `deployed_start_qty` (`ceil(next_qty / rate)`) instead of counting unspent budget remainder as a loss.
+
+### Measured benchmark vs historical PP-OCRv6 checkpoint
+
+> [!NOTE]
+> Wallet exact-hit counts below reflect the latest `fixtures_scenario` run after the 1080p multi-position/multi-scroll upgrade; timings and peak RAM reflect the earlier `--release` `benchmark_ocr_production` run.
+
+| Metric | PP-OCRv6 `tiny` (retired) | PP-OCRv6 `small` (retired) | Production PP-OCRv4 hybrid |
+|---|---|---|---|
+| Bundle size | 6.27 MB | 31.12 MB | **15.60 MB** (`15,603,475` B) |
+| `ihave.jpg` (`2560×1440`) exact | 8/23 | 8/23 | **23/23** (100.0%, `0` extra, `0` missed) |
+| `ihave1.png` (`1536×864`, held-out) exact | n/a | n/a | **27/29** (93.1%, `0` extra, `0` missed; prev. 24/29) |
+| `ihave2.png` (`1242×1145`, cropped/centered) exact | n/a | n/a | **30/30** (100.0%, `0` extra, `0` missed; prev. 29/30) |
+| Combined wallet exact | 8/23 | 8/23 | **80/82** (97.6%, `0` extra, `0` missed; prev. 76/82) |
+| `NEW_TEST` (10× live `1920×1080`, centered + left-shifted + scrolled) | n/a | n/a | **pass** (`vp.x = 705` & `372`, 4-digit `Verisium = 2443`, leveled gems, new-patch items, zero clipped scroll-edge artifacts) |
+| `CE2.png` gate (10 slots, `160`/`297`) | pass | pass | **pass** |
+| `ratio.png` gate (`1:108.80`/20, `1:108.50`/434) | **fail** | **fail** | **pass** |
+| Median `ihave.jpg` ms (`--release`) | 596 ms | 2,226 ms | **3,211 ms** |
+| Median `ihave1.png` ms (`--release`) | n/a | n/a | **3,701 ms** |
+| Median `ihave2.png` ms (`--release`) | n/a | n/a | **3,124 ms** |
+| Median `CE2.png` ms (`--release`) | 5,864 ms | 14,683 ms | **1,599 ms** |
+| Median `ratio.png` ms (`--release`) | 153 ms | 534 ms | **1,257 ms** |
+| Peak working set (`--release`) | 745 MB | 1.20 GB | **528.7 MiB** (`554,393,600` B) |
+
+### Verification suite results
+- `cargo test --lib`: **50/50 passed** (`0` failed, `0` warnings).
+- `cargo test --test fixtures_scenario`: **13/13 passed** (`0` failed, `2` ignored benchmarks), including `scenario_new_test_1080p_multi_position_and_scroll` (10 live `1920×1080` captures covering inventory-closed `vp=(705, 128, 700, 778)` and inventory-open `vp=(372, 128, 700, 778)` positions, top/mid/bottom scroll states, `Verisium = 2443`, `Arcanist's Etcher = 28`, `Exalted Orb = 10`, `Greater Essence of Abrasion = 3`, `Greater Essence of Thawing = 3`, `Crimson Iron = 4`, leveled gems, and scroll-edge clipping guards).
+- Also verified in `src-tauri/src/ocr_onnx.rs`: scoped `digit_signature` guard in `fuzzy_match_currency` (prevents `Level 18` ↔ `Level 19` collisions without breaking `"1lAugmentation"`), possessive camel-case splitting (`Daresso'sPassion -> Daresso's Passion`), and lowercase garbage-prefix stripping (`stek. Vaal Orb -> Vaal Orb`).
+- Reproduce release benchmark:
+  ```powershell
+  . F:\toolchain\env.ps1
+  cargo test -j 2 --release --manifest-path src-tauri\Cargo.toml --test fixtures_scenario benchmark_ocr_production -- --ignored --exact --nocapture
+  ```
+- **Zero-`C:` toolchain**: Source `. F:\toolchain\env.ps1` before running `cargo`, `rustc`, `cl.exe`, `npm`, or `python` so Portable MSVC, Rust (`RUSTUP_HOME`/`CARGO_HOME`), temp dirs, and package caches all stay under `F:\toolchain`.
+
+---
+
+## Historical v6 training checkpoint (archived reference)
+
 State at this checkpoint: both PP-OCRv6 tiers trained and benchmarked. **Neither tier passes the mandatory `ratio.png` gate, so no `winner.json` exists and the v6 cutover is still blocked.** Source work for the cutover is already written but inactive (`OcrEngine::load_v6` is unused in production).
 
 Everything below is measured on this workstation, not inferred.

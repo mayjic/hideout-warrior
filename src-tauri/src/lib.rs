@@ -1,5 +1,6 @@
 pub mod ai_mcp;
 pub mod capture;
+pub mod currency_catalog_names;
 pub mod discord_board;
 pub mod exchange_parser;
 pub mod icon_hash;
@@ -14,7 +15,8 @@ pub mod updater;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -35,14 +37,15 @@ use crate::capture::{
     capture_fullscreen_rgb, capture_region_rgb, find_poe2_client_bounds,
     get_primary_monitor_bounds, get_virtual_screen_bounds, is_alt_held, is_image_mostly_black,
     save_debug_snapshot as save_debug_png, set_exclude_from_capture, set_window_bounds_topmost,
-    ScreenRect,
+    show_window_topmost_noactivate, ScreenRect,
 };
 use crate::discord_board::{
     build_board_embed, prefetch_board_icons, publish_board, render_market_board_png,
 };
 use crate::exchange_parser::{
-    anchor_from_image, parse_exchange_frame, scan_i_have_picker as scan_picker_from_image,
-    ObservedSlot, WalletSeedCandidate,
+    alt_tooltip_rect, anchor_from_image, merge_wallet_scan_frames, parse_exchange_frame,
+    scan_i_have_picker as scan_picker_from_image, thumbnail_mean_abs_diff, top_have_rect,
+    top_want_rect, viewport_thumbnail_luma, ObservedSlot, WalletSeedCandidate,
 };
 use crate::icon_hash::IconHashRegistry;
 use crate::ledger::{LedgerEngine, WalletSummary};
@@ -118,6 +121,30 @@ impl Default for CalibrationStatePayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WalletScrollScanStatus {
+    pub active: bool,
+    pub phase: String,
+    pub pages_captured: usize,
+    pub pages_processed: usize,
+    pub items_found: usize,
+    pub message: String,
+}
+
+impl Default for WalletScrollScanStatus {
+    fn default() -> Self {
+        Self {
+            active: false,
+            phase: "idle".to_string(),
+            pages_captured: 0,
+            pages_processed: 0,
+            items_found: 0,
+            message: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OverlayPayload {
     pub visible: bool,
     pub alt_held: bool,
@@ -128,6 +155,7 @@ pub struct OverlayPayload {
     pub pinned_book: Option<LiveOrderBook>,
     pub pathways: Vec<FlipPathway>,
     pub trade_plan: Option<TradePlan>,
+    pub wallet_scroll: Option<WalletScrollScanStatus>,
 }
 
 /// Session-only bridge state: never persisted, never restored.
@@ -204,6 +232,9 @@ pub struct AppState {
     pub bridge_lock: Mutex<()>,
     /// (league, direct feed pairs) for bridge estimates; never reused across leagues.
     pub bridge_market: Mutex<(String, Vec<MarketPair>)>,
+    pub wallet_scroll_active: Arc<AtomicBool>,
+    pub wallet_scroll_status: Mutex<WalletScrollScanStatus>,
+    pub wallet_scroll_results: Mutex<Vec<WalletSeedCandidate>>,
     pub dist_dir: Option<PathBuf>,
 }
 
@@ -260,6 +291,17 @@ fn order_book_usable(parsed: &crate::ocr_onnx::ParsedOrderBook) -> bool {
     })
 }
 
+/// OCRs one image crop and returns its joined raw text (no correction applied).
+fn ocr_crop_text(engine: &mut OcrEngine, crop: &RgbImage) -> Option<String> {
+    let boxes = engine.scan_rgb(crop, 1.5).ok()?;
+    let joined = boxes
+        .into_iter()
+        .map(|b| b.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!joined.trim().is_empty()).then_some(joined)
+}
+
 /// OCRs one calibrated label box and returns its joined raw text (no correction applied).
 fn ocr_label_text(engine: &mut OcrEngine, rect: Option<RectOverride>) -> Option<String> {
     let screen = to_screen_rect(&rect?);
@@ -267,13 +309,7 @@ fn ocr_label_text(engine: &mut OcrEngine, rect: Option<RectOverride>) -> Option<
         return None;
     }
     let crop = capture_region_rgb(screen).ok()?;
-    let boxes = engine.scan_rgb(&crop, 1.5).ok()?;
-    let joined = boxes
-        .into_iter()
-        .map(|b| b.text)
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!joined.trim().is_empty()).then_some(joined)
+    ocr_crop_text(engine, &crop)
 }
 
 /// ASCII case fold with punctuation and spacing removed; tier and shard words are kept.
@@ -488,6 +524,9 @@ impl AppState {
             bridge_session: Mutex::new(WalletBridgeSession::default()),
             bridge_lock: Mutex::new(()),
             bridge_market: Mutex::new((String::new(), Vec::new())),
+            wallet_scroll_active: Arc::new(AtomicBool::new(false)),
+            wallet_scroll_status: Mutex::new(WalletScrollScanStatus::default()),
+            wallet_scroll_results: Mutex::new(Vec::new()),
             dist_dir,
         }))
     }
@@ -655,6 +694,12 @@ impl AppState {
         let sticky = cfg.hud_sticky || cfg.hud_linger_secs == 0;
         let within_linger = sticky
             || (last_scan > 0 && (now_ms - last_scan) <= (cfg.hud_linger_secs as i64) * 1000);
+        let scroll_status = self.wallet_scroll_status.lock().unwrap().clone();
+        let wallet_scroll = if scroll_status.active || scroll_status.phase == "merging" {
+            Some(scroll_status)
+        } else {
+            None
+        };
 
         OverlayPayload {
             visible: !dismissed && pinned.is_some() && within_linger,
@@ -666,6 +711,7 @@ impl AppState {
             pinned_book: pinned,
             pathways,
             trade_plan,
+            wallet_scroll,
         }
     }
 
@@ -806,23 +852,60 @@ impl AppState {
         let armed_at_capture = self.bridge_session.lock().unwrap().armed.clone();
         let pin_pair_at_capture = self.pinned_book.lock().unwrap().as_ref().map(book_pair_key);
 
-        let rect = cfg
-            .alt_box
-            .as_ref()
-            .map(to_screen_rect)
-            .filter(|r| r.is_valid())
-            .or_else(find_poe2_client_bounds)
-            .unwrap_or_else(get_virtual_screen_bounds);
-        let img = capture_region_rgb(rect)?;
+        let alt_override = cfg.alt_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
+        let want_override = cfg.want_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
+        let have_override = cfg.have_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
+        let need_full_client =
+            alt_override.is_none() || want_override.is_none() || have_override.is_none();
+
+        let full_client = if need_full_client {
+            let client_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+            let full_img = capture_region_rgb(client_rect)?;
+            let anchor = anchor_from_image(&full_img);
+            Some((full_img, anchor))
+        } else {
+            None
+        };
+
+        let img = if let Some(rect) = alt_override {
+            capture_region_rgb(rect)?
+        } else if let Some((ref full_img, anchor)) = full_client {
+            alt_tooltip_rect(anchor)
+                .crop_from(full_img)
+                .unwrap_or_else(|| full_img.clone())
+        } else {
+            capture_region_rgb(
+                find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds),
+            )?
+        };
 
         let mut ocr_guard = self.ocr.lock().unwrap();
+        if ocr_guard.is_none() {
+            *ocr_guard = try_load_ocr_engine();
+        }
         let eng = ocr_guard.as_mut().ok_or_else(|| {
             "ONNX OCR models not loaded (place models in models/ or build with embed-models).".to_string()
         })?;
         let boxes = eng.scan_rgb(&img, 1.0)?;
         let parsed = parse_order_book(&boxes);
-        let want_raw = ocr_label_text(eng, cfg.want_box.clone());
-        let have_raw = ocr_label_text(eng, cfg.have_box.clone());
+        let want_raw = if want_override.is_some() {
+            ocr_label_text(eng, cfg.want_box.clone())
+        } else if let Some((ref full_img, anchor)) = full_client {
+            top_want_rect(anchor)
+                .crop_from(full_img)
+                .and_then(|crop| ocr_crop_text(eng, &crop))
+        } else {
+            None
+        };
+        let have_raw = if have_override.is_some() {
+            ocr_label_text(eng, cfg.have_box.clone())
+        } else if let Some((ref full_img, anchor)) = full_client {
+            top_have_rect(anchor)
+                .crop_from(full_img)
+                .and_then(|crop| ocr_crop_text(eng, &crop))
+        } else {
+            None
+        };
         drop(ocr_guard);
 
         let _guard = self.bridge_lock.lock().unwrap();
@@ -1646,13 +1729,30 @@ impl ServiceBridge for AppState {
                     let (slots, alt_active, wallet) = self.scan_exchange_slots_internal()?;
                     Ok(json!({ "slots": slots, "altTooltipActive": alt_active, "wallet": wallet }))
                 }
-                "wallet_scan_picker" => {
-                    let img = capture_fullscreen_rgb()?;
+                "wallet_scan_picker" => tokio::task::block_in_place(|| -> Result<Value, String> {
+                    let target_rect =
+                        find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+                    let img = capture_region_rgb(target_rect)?;
+                    if is_image_mostly_black(&img) {
+                        return Err(
+                            "Captured a black frame — switch PoE 2 to Windowed Fullscreen and try again."
+                                .to_string(),
+                        );
+                    }
                     let reg = self.icon_registry.lock().unwrap();
                     let mut ocr_guard = self.ocr.lock().unwrap();
+                    if ocr_guard.is_none() {
+                        *ocr_guard = try_load_ocr_engine();
+                    }
+                    if ocr_guard.is_none() {
+                        let reason = resolve_models_dir("")
+                            .err()
+                            .unwrap_or_else(|| "ONNX OCR engine failed to initialize".to_string());
+                        return Err(format!("ONNX OCR models not loaded: {reason}"));
+                    }
                     let candidates = scan_picker_from_image(&img, &reg, ocr_guard.as_mut());
                     Ok(serde_json::to_value(candidates).unwrap_or(json!([])))
-                }
+                }),
                 "wallet_seed" => {
                     let seeds_arr = body
                         .get("seeds")
@@ -1899,7 +1999,9 @@ fn get_app_snapshot(state: State<'_, Arc<AppState>>) -> Value {
 fn rescan_live_ratio(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<Value, String> {
     let payload = state.rescan_live_ratio_internal(false)?;
     let _ = app.emit("live-scan-update", &payload);
-    let _ = app.emit("overlay-update", state.build_overlay_payload());
+    let ov_payload = state.build_overlay_payload();
+    sync_overlay_window(&app, state.inner(), &ov_payload);
+    let _ = app.emit("overlay-update", ov_payload);
     Ok(payload)
 }
 
@@ -1918,7 +2020,9 @@ fn pin_live_book(app: AppHandle, state: State<'_, Arc<AppState>>, book_id: Strin
     let payload = state.pin_book_internal(found, pathways);
     drop(guard);
     let _ = app.emit("live-scan-update", &payload);
-    let _ = app.emit("overlay-update", state.build_overlay_payload());
+    let ov_payload = state.build_overlay_payload();
+    sync_overlay_window(&app, state.inner(), &ov_payload);
+    let _ = app.emit("overlay-update", ov_payload);
     Ok(payload)
 }
 
@@ -1937,6 +2041,9 @@ fn pin_market_pair(app: AppHandle, state: State<'_, Arc<AppState>>, pair_id: Str
     let payload = state.pin_book_internal(book, pathways);
     drop(guard);
     let _ = app.emit("live-scan-update", &payload);
+    let ov_payload = state.build_overlay_payload();
+    sync_overlay_window(&app, state.inner(), &ov_payload);
+    let _ = app.emit("overlay-update", ov_payload);
     Ok(payload)
 }
 
@@ -2007,6 +2114,212 @@ async fn scan_i_have_picker(
     })
     .await
     .map_err(|e| format!("OCR task failed: {e}"))?
+}
+
+fn start_wallet_scroll_scan_internal(
+    app: AppHandle,
+    state: Arc<AppState>,
+    minimize_main: bool,
+) -> WalletScrollScanStatus {
+    if state.wallet_scroll_active.swap(true, Ordering::SeqCst) {
+        return state.wallet_scroll_status.lock().unwrap().clone();
+    }
+
+    if minimize_main {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.minimize();
+        }
+    }
+
+    state.wallet_scroll_results.lock().unwrap().clear();
+    let initial = WalletScrollScanStatus {
+        active: true,
+        phase: "capturing".to_string(),
+        pages_captured: 0,
+        pages_processed: 0,
+        items_found: 0,
+        message: "Scroll slowly through I Have — press F7 when done".to_string(),
+    };
+    *state.wallet_scroll_status.lock().unwrap() = initial.clone();
+    let ov_init = state.build_overlay_payload();
+    sync_overlay_window(&app, &state, &ov_init);
+    let _ = app.emit("wallet-scroll-update", &initial);
+    let _ = app.emit("overlay-update", ov_init);
+
+    let (tx, rx) = mpsc::channel::<RgbImage>();
+
+    // Background OCR worker thread: processes each captured scroll keyframe while player keeps scrolling.
+    let app_ocr = app.clone();
+    let state_ocr = Arc::clone(&state);
+    std::thread::spawn(move || {
+        let mut frames: Vec<Vec<WalletSeedCandidate>> = Vec::new();
+        while let Ok(img) = rx.recv() {
+            let cards = {
+                let reg = state_ocr.icon_registry.lock().unwrap();
+                let mut ocr_guard = state_ocr.ocr.lock().unwrap();
+                if ocr_guard.is_none() {
+                    *ocr_guard = try_load_ocr_engine();
+                }
+                scan_picker_from_image(&img, &reg, ocr_guard.as_mut())
+            };
+            frames.push(cards);
+            let merged_so_far = merge_wallet_scan_frames(&frames);
+            let st = {
+                let mut guard = state_ocr.wallet_scroll_status.lock().unwrap();
+                guard.pages_processed = frames.len();
+                guard.items_found = merged_so_far.len();
+                guard.clone()
+            };
+            let _ = app_ocr.emit("wallet-scroll-update", &st);
+            let _ = app_ocr.emit("overlay-update", state_ocr.build_overlay_payload());
+        }
+
+        let merged = merge_wallet_scan_frames(&frames);
+        *state_ocr.wallet_scroll_results.lock().unwrap() = merged.clone();
+        let final_status = {
+            let mut guard = state_ocr.wallet_scroll_status.lock().unwrap();
+            guard.active = false;
+            guard.phase = "done".to_string();
+            guard.pages_processed = frames.len();
+            guard.items_found = merged.len();
+            guard.message = format!(
+                "Captured {} page(s) — {} owned currencies merged.",
+                guard.pages_captured,
+                merged.len()
+            );
+            guard.clone()
+        };
+        let ov_done = state_ocr.build_overlay_payload();
+        sync_overlay_window(&app_ocr, &state_ocr, &ov_done);
+        let _ = app_ocr.emit("overlay-update", ov_done);
+        let _ = app_ocr.emit("wallet-scroll-update", &final_status);
+        let _ = app_ocr.emit(
+            "wallet-scroll-complete",
+            json!({
+                "candidates": merged,
+                "pagesCaptured": final_status.pages_captured,
+                "pagesProcessed": final_status.pages_processed,
+            }),
+        );
+        if let Some(main_win) = app_ocr.get_webview_window("main") {
+            let _ = main_win.unminimize();
+            let _ = main_win.show();
+            let _ = main_win.set_focus();
+        }
+    });
+
+    // Fast settled-keyframe capture thread (150ms poll, <1ms thumbnail diff; zero synthetic input).
+    let app_cap = app.clone();
+    let state_cap = Arc::clone(&state);
+    std::thread::spawn(move || {
+        if minimize_main {
+            std::thread::sleep(Duration::from_millis(160));
+        }
+        const MAX_PAGES: usize = 25;
+        const SETTLE_DIFF_MAX: f32 = 2.5;
+        const NEW_PAGE_DIFF_MIN: f32 = 6.0;
+
+        let mut prev_thumb: Option<Vec<u8>> = None;
+        let mut last_captured_thumb: Option<Vec<u8>> = None;
+        let mut last_valid_img: Option<RgbImage> = None;
+        let mut stable_ticks: u32 = 0;
+        let mut pages: usize = 0;
+
+        while state_cap.wallet_scroll_active.load(Ordering::Relaxed) && pages < MAX_PAGES {
+            let rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+            if let Ok(img) = capture_region_rgb(rect) {
+                if !is_image_mostly_black(&img) {
+                    if let Some(thumb) = viewport_thumbnail_luma(&img) {
+                        let settled = prev_thumb
+                            .as_ref()
+                            .map(|p| thumbnail_mean_abs_diff(p, &thumb) <= SETTLE_DIFF_MAX)
+                            .unwrap_or(true);
+                        if settled {
+                            stable_ticks = stable_ticks.saturating_add(1);
+                        } else {
+                            stable_ticks = 0;
+                        }
+                        prev_thumb = Some(thumb.clone());
+                        last_valid_img = Some(img.clone());
+
+                        let should_capture = match last_captured_thumb.as_ref() {
+                            None => stable_ticks >= 1,
+                            Some(last) => {
+                                stable_ticks >= 2
+                                    && thumbnail_mean_abs_diff(last, &thumb) >= NEW_PAGE_DIFF_MIN
+                            }
+                        };
+                        if should_capture && tx.send(img).is_ok() {
+                            pages += 1;
+                            last_captured_thumb = Some(thumb);
+                            stable_ticks = 0;
+                            let st = {
+                                let mut guard = state_cap.wallet_scroll_status.lock().unwrap();
+                                guard.pages_captured = pages;
+                                guard.clone()
+                            };
+                            let ov = state_cap.build_overlay_payload();
+                            sync_overlay_window(&app_cap, &state_cap, &ov);
+                            let _ = app_cap.emit("wallet-scroll-update", &st);
+                            let _ = app_cap.emit("overlay-update", ov);
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        // Flush final settled position if it moved since last captured keyframe.
+        if pages < MAX_PAGES {
+            if let (Some(final_img), Some(final_thumb)) = (last_valid_img, prev_thumb) {
+                let changed = last_captured_thumb
+                    .as_ref()
+                    .map(|last| thumbnail_mean_abs_diff(last, &final_thumb) >= NEW_PAGE_DIFF_MIN)
+                    .unwrap_or(true);
+                if changed && tx.send(final_img).is_ok() {
+                    pages += 1;
+                    let mut guard = state_cap.wallet_scroll_status.lock().unwrap();
+                    guard.pages_captured = pages;
+                }
+            }
+        }
+
+        state_cap.wallet_scroll_active.store(false, Ordering::SeqCst);
+        let merging_st = {
+            let mut guard = state_cap.wallet_scroll_status.lock().unwrap();
+            guard.phase = "merging".to_string();
+            guard.message = format!("Finishing OCR across {} page(s)...", guard.pages_captured);
+            guard.clone()
+        };
+        let _ = app_cap.emit("wallet-scroll-update", &merging_st);
+        let _ = app_cap.emit("overlay-update", state_cap.build_overlay_payload());
+        drop(tx);
+    });
+
+    initial
+}
+
+fn stop_wallet_scroll_scan_internal(state: &AppState) -> WalletScrollScanStatus {
+    state.wallet_scroll_active.store(false, Ordering::SeqCst);
+    state.wallet_scroll_status.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn start_wallet_scroll_scan(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> WalletScrollScanStatus {
+    start_wallet_scroll_scan_internal(app, Arc::clone(state.inner()), true)
+}
+
+#[tauri::command]
+fn stop_wallet_scroll_scan(state: State<'_, Arc<AppState>>) -> WalletScrollScanStatus {
+    stop_wallet_scroll_scan_internal(state.inner())
+}
+
+#[tauri::command]
+fn get_wallet_scroll_status(state: State<'_, Arc<AppState>>) -> WalletScrollScanStatus {
+    state.wallet_scroll_status.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -2152,6 +2465,39 @@ fn position_overlay_rect(ov: &tauri::WebviewWindow, rect: ScreenRect) {
     #[cfg(windows)]
     if let Ok(hwnd) = ov.hwnd() {
         let _ = set_window_bounds_topmost(hwnd.0 as isize, rect);
+    }
+}
+
+fn sync_overlay_window(app: &AppHandle, state: &AppState, payload: &OverlayPayload) {
+    if state.calibration.lock().unwrap().active {
+        return;
+    }
+    let dismissed = *state.overlay_dismissed.lock().unwrap();
+    let scroll_active = payload
+        .wallet_scroll
+        .as_ref()
+        .map(|s| s.active)
+        .unwrap_or(false);
+    let should_show =
+        scroll_active || (!dismissed && (payload.visible || payload.session_awake || payload.alt_paused));
+    let Some(ov) = app.get_webview_window("overlay") else {
+        return;
+    };
+    if should_show {
+        let hud_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+        let _ = ov.set_ignore_cursor_events(true);
+        #[cfg(windows)]
+        if let Ok(hwnd) = ov.hwnd() {
+            let _ = set_exclude_from_capture(hwnd.0 as isize);
+            let _ = show_window_topmost_noactivate(hwnd.0 as isize, hud_rect);
+        }
+        #[cfg(not(windows))]
+        {
+            position_overlay_rect(&ov, hud_rect);
+            let _ = ov.show();
+        }
+    } else {
+        let _ = ov.hide();
     }
 }
 
@@ -2361,7 +2707,9 @@ async fn recompute_live_plan(
     let res = state
         .api_action("live_recompute", json!({ "strategy": strategy }))
         .await?;
-    let _ = app.emit("overlay-update", state.build_overlay_payload());
+    let ov_payload = state.build_overlay_payload();
+    sync_overlay_window(&app, state.inner(), &ov_payload);
+    let _ = app.emit("overlay-update", ov_payload);
     Ok(res)
 }
 
@@ -2534,7 +2882,9 @@ fn get_overlay_state(state: State<'_, Arc<AppState>>) -> OverlayPayload {
 #[tauri::command]
 fn dismiss_overlay(app: AppHandle, state: State<'_, Arc<AppState>>) {
     *state.overlay_dismissed.lock().unwrap() = true;
-    let _ = app.emit("overlay-update", state.build_overlay_payload());
+    let ov_payload = state.build_overlay_payload();
+    sync_overlay_window(&app, state.inner(), &ov_payload);
+    let _ = app.emit("overlay-update", ov_payload);
 }
 
 /// Runs Hideout Warrior in pure headless server mode (`--headless`) without opening Tauri GUI windows.
@@ -2603,18 +2953,37 @@ pub fn run() {
                     if event.state != ShortcutState::Pressed {
                         return;
                     }
-                    if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F8) {
-                        let payload = match state_for_hk.rescan_live_ratio_internal(false) {
-                            Ok(payload) => payload,
-                            Err(err) => state_for_hk.live_update_value(Some(err)),
-                        };
-                        let _ = app.emit("live-scan-update", &payload);
-                        let _ = app.emit("overlay-update", state_for_hk.build_overlay_payload());
+                    if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F7) {
+                        if state_for_hk.wallet_scroll_active.load(Ordering::SeqCst) {
+                            let st = stop_wallet_scroll_scan_internal(&state_for_hk);
+                            let _ = app.emit("wallet-scroll-update", &st);
+                        } else {
+                            let _ = start_wallet_scroll_scan_internal(
+                                app.clone(),
+                                Arc::clone(&state_for_hk),
+                                false,
+                            );
+                        }
+                    } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F8) {
+                        let app_f8 = app.clone();
+                        let state_f8 = Arc::clone(&state_for_hk);
+                        std::thread::spawn(move || {
+                            let payload = match state_f8.rescan_live_ratio_internal(false) {
+                                Ok(payload) => payload,
+                                Err(err) => state_f8.live_update_value(Some(err)),
+                            };
+                            let _ = app_f8.emit("live-scan-update", &payload);
+                            let ov_payload = state_f8.build_overlay_payload();
+                            sync_overlay_window(&app_f8, &state_f8, &ov_payload);
+                            let _ = app_f8.emit("overlay-update", ov_payload);
+                        });
                     } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F9) {
                         let mut dismissed = state_for_hk.overlay_dismissed.lock().unwrap();
                         *dismissed = !*dismissed;
                         drop(dismissed);
-                        let _ = app.emit("overlay-update", state_for_hk.build_overlay_payload());
+                        let ov_payload = state_for_hk.build_overlay_payload();
+                        sync_overlay_window(app, &state_for_hk, &ov_payload);
+                        let _ = app.emit("overlay-update", ov_payload);
                     } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F10) {
                         let mut sess = state_for_hk.session_active.lock().unwrap();
                         *sess = !*sess;
@@ -2629,6 +2998,7 @@ pub fn run() {
             {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt;
                 let gs = app.global_shortcut();
+                let _ = gs.register("F7");
                 let _ = gs.register("F8");
                 let _ = gs.register("F9");
                 let _ = gs.register("F10");
@@ -2681,6 +3051,8 @@ pub fn run() {
                     let _ = set_exclude_from_capture(hwnd.0 as isize);
                 }
             }
+            let init_ov = state_for_poll.build_overlay_payload();
+            sync_overlay_window(app.handle(), &state_for_poll, &init_ov);
 
             // Embedded Axum HTTP + MCP server
             let cfg = state_for_server.config.lock().unwrap().clone();
@@ -2716,6 +3088,8 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut was_alt = false;
                 let mut tick: u32 = 0;
+                let mut last_should_show: Option<bool> = None;
+                let mut last_hud_rect: Option<ScreenRect> = None;
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
                     tick = tick.wrapping_add(1);
@@ -2736,7 +3110,25 @@ pub fn run() {
                         }
                     }
                     was_alt = alt;
-                    let _ = app_handle.emit("overlay-update", state_for_poll.build_overlay_payload());
+                    let ov_payload = state_for_poll.build_overlay_payload();
+                    let dismissed = *state_for_poll.overlay_dismissed.lock().unwrap();
+                    let scroll_active = ov_payload
+                        .wallet_scroll
+                        .as_ref()
+                        .map(|s| s.active)
+                        .unwrap_or(false);
+                    let should_show = scroll_active
+                        || (!dismissed
+                            && (ov_payload.visible || ov_payload.session_awake || ov_payload.alt_paused));
+                    let hud_rect = find_poe2_client_bounds();
+                    if last_should_show != Some(should_show)
+                        || (should_show && last_hud_rect != hud_rect)
+                    {
+                        sync_overlay_window(&app_handle, &state_for_poll, &ov_payload);
+                        last_should_show = Some(should_show);
+                        last_hud_rect = hud_rect;
+                    }
+                    let _ = app_handle.emit("overlay-update", ov_payload);
                 }
             });
 
@@ -2750,6 +3142,9 @@ pub fn run() {
             set_wallet_bridge,
             scan_exchange_slots,
             scan_i_have_picker,
+            start_wallet_scroll_scan,
+            stop_wallet_scroll_scan,
+            get_wallet_scroll_status,
             seed_wallet_balances,
             update_wallet_balance,
             delete_wallet_balance,

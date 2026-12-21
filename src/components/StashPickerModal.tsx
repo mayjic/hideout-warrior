@@ -1,21 +1,29 @@
 import { useEffect, useState } from 'react';
-import { Camera, Check, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Camera, Check, Layers, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react';
 import { Badge, Button, Input } from '@/components/ui';
 import { CurrencyCombobox } from '@/components/CurrencyCombobox';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
-import { api } from '@/lib/api';
+import { api, isTauri, subscribeAppEvents } from '@/lib/api';
 import { formatAssetName, normalizeAssetKey } from '@/lib/format';
-import type { CurrencyCatalogItem, WalletSeedCandidate, WalletSummary } from '@/types';
+import type {
+  CurrencyCatalogItem,
+  WalletScrollScanStatus,
+  WalletSeedCandidate,
+  WalletSummary,
+} from '@/types';
 
 export interface StashPickerModalProps {
   open: boolean;
   currencyCatalog: CurrencyCatalogItem[];
+  initialCandidates?: WalletSeedCandidate[] | null;
+  initialPagesCaptured?: number;
+  onClearInitial?: () => void;
   onClose: () => void;
   onConfirm: (wallet: WalletSummary) => void;
   onNotify: (msg: string, tone?: 'gold' | 'emerald' | 'rose' | 'zinc') => void;
 }
 
-type WizardStep = 'intro' | 'countdown' | 'scanning' | 'review';
+type WizardStep = 'intro' | 'countdown' | 'scanning' | 'scroll-scanning' | 'review';
 
 interface EditableSeed {
   id: string;
@@ -48,16 +56,73 @@ function playCaptureBeep() {
   }
 }
 
+function toEditableRows(candidates: WalletSeedCandidate[]): EditableSeed[] {
+  return candidates.map((c, idx) => ({
+    id: `${c.assetId}-${idx}`,
+    assetId: c.assetId,
+    displayName: formatAssetName(c.assetId, c.displayName),
+    qty: String(c.detectedQty),
+    confidence: c.confidence,
+  }));
+}
+
+function mergeEditableRows(
+  existing: EditableSeed[],
+  incoming: WalletSeedCandidate[]
+): { merged: EditableSeed[]; addedCount: number; updatedCount: number } {
+  const byKey = new Map<string, EditableSeed>();
+  for (const row of existing) {
+    byKey.set(normalizeAssetKey(row.assetId || row.displayName), row);
+  }
+  let addedCount = 0;
+  let updatedCount = 0;
+  for (const cand of incoming) {
+    const key = normalizeAssetKey(cand.assetId || cand.displayName);
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, {
+        id: `${cand.assetId}-${Date.now()}-${addedCount}`,
+        assetId: cand.assetId,
+        displayName: formatAssetName(cand.assetId, cand.displayName),
+        qty: String(cand.detectedQty),
+        confidence: cand.confidence,
+      });
+      addedCount += 1;
+    } else {
+      const prevQty = Number(prev.qty);
+      const replaceFallback = prevQty <= 1 && prev.confidence <= 0.66 && cand.detectedQty > 1;
+      const higherConfidence = cand.confidence > prev.confidence + 0.03;
+      if (replaceFallback || higherConfidence) {
+        byKey.set(key, {
+          ...prev,
+          qty: String(cand.detectedQty),
+          confidence: Math.max(prev.confidence, cand.confidence),
+        });
+        updatedCount += 1;
+      }
+    }
+  }
+  const merged = Array.from(byKey.values()).sort((a, b) =>
+    a.displayName.localeCompare(b.displayName)
+  );
+  return { merged, addedCount, updatedCount };
+}
+
 export function StashPickerModal({
   open,
   currencyCatalog,
+  initialCandidates,
+  initialPagesCaptured,
+  onClearInitial,
   onClose,
   onConfirm,
   onNotify,
 }: StashPickerModalProps) {
   const [step, setStep] = useState<WizardStep>('intro');
   const [countdown, setCountdown] = useState<number>(3);
+  const [scanMode, setScanMode] = useState<'replace' | 'merge'>('replace');
   const [rows, setRows] = useState<EditableSeed[]>([]);
+  const [scrollStatus, setScrollStatus] = useState<WalletScrollScanStatus | null>(null);
   const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCatalogItem | null>(null);
   const [newQty, setNewQty] = useState('');
   const [saving, setSaving] = useState(false);
@@ -68,7 +133,9 @@ export function StashPickerModal({
     if (!open) {
       setStep('intro');
       setCountdown(3);
+      setScanMode('replace');
       setRows([]);
+      setScrollStatus(null);
       setSelectedCurrency(null);
       setNewQty('');
       setErrorMsg(null);
@@ -76,11 +143,71 @@ export function StashPickerModal({
     }
   }, [open]);
 
+  // Populate directly into Review when opened by an in-game F7 Scroll-to-Scan completion
+  useEffect(() => {
+    if (!open || !initialCandidates) return;
+    setRows(toEditableRows(initialCandidates));
+    const pages = initialPagesCaptured ?? 1;
+    if (initialCandidates.length > 0) {
+      setCaptureBanner({
+        tone: 'emerald',
+        text: `Scroll-to-Scan merged ${pages} page(s) — ${initialCandidates.length} owned currencies detected.`,
+      });
+    } else {
+      setCaptureBanner({
+        tone: 'amber',
+        text: `Scroll-to-Scan finished (${pages} page(s)), but 0 currencies matched. Make sure PoE 2 is in Windowed Fullscreen with "I Have → Owned" open.`,
+      });
+    }
+    setStep('review');
+    onClearInitial?.();
+  }, [open, initialCandidates, initialPagesCaptured, onClearInitial]);
+
+  // Listen for live Scroll-to-Scan updates & completion while the modal is open
+  useEffect(() => {
+    if (!open || !isTauri()) return;
+    let cleanup: (() => void) | undefined;
+    void subscribeAppEvents({
+      onWalletScrollUpdate: (status) => {
+        setScrollStatus(status);
+        if (status.active || status.phase === 'merging') {
+          setStep('scroll-scanning');
+        }
+      },
+      onWalletScrollComplete: (payload) => {
+        playCaptureBeep();
+        setScrollStatus(null);
+        setRows(toEditableRows(payload.candidates));
+        if (payload.candidates.length > 0) {
+          setCaptureBanner({
+            tone: 'emerald',
+            text: `Scroll-to-Scan merged ${payload.pagesCaptured} page(s) — ${payload.candidates.length} owned currencies detected.`,
+          });
+          onNotify(
+            `Scroll-to-Scan merged ${payload.pagesCaptured} page(s) (${payload.candidates.length} currencies).`,
+            'emerald'
+          );
+        } else {
+          setCaptureBanner({
+            tone: 'amber',
+            text: `Scroll-to-Scan captured ${payload.pagesCaptured} page(s), but 0 currencies matched.`,
+          });
+        }
+        setStep('review');
+      },
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      cleanup?.();
+    };
+  }, [open, onNotify]);
+
   useEffect(() => {
     if (!open || step !== 'countdown') return;
     if (countdown <= 0) {
       setStep('scanning');
-      void runScan();
+      void runScan(scanMode);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -90,33 +217,45 @@ export function StashPickerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, step, countdown]);
 
-  async function runScan() {
+  async function runScan(mode: 'replace' | 'merge') {
     setErrorMsg(null);
     setCaptureBanner(null);
     try {
       const candidates: WalletSeedCandidate[] = await api.scanIHavePicker();
       playCaptureBeep();
-      setRows(
-        candidates.map((c, idx) => ({
-          id: `${c.assetId}-${idx}`,
-          assetId: c.assetId,
-          displayName: formatAssetName(c.assetId, c.displayName),
-          qty: String(c.detectedQty),
-          confidence: c.confidence,
-        }))
-      );
-      if (candidates.length > 0) {
-        setCaptureBanner({
-          tone: 'emerald',
-          text: `Screen captured — detected ${candidates.length} owned currencies.`,
-        });
-        onNotify(`Captured "I Have" picker — ${candidates.length} currencies detected.`, 'emerald');
+      if (mode === 'merge') {
+        const { merged, addedCount, updatedCount } = mergeEditableRows(rows, candidates);
+        setRows(merged);
+        if (candidates.length > 0) {
+          setCaptureBanner({
+            tone: 'emerald',
+            text: `Page merged — +${addedCount} new, ${updatedCount} updated (${merged.length} total owned currencies).`,
+          });
+          onNotify(
+            `Merged page: +${addedCount} new, ${updatedCount} updated (${merged.length} total).`,
+            'emerald'
+          );
+        } else {
+          setCaptureBanner({
+            tone: 'amber',
+            text: 'Captured page had 0 matched currencies; existing rows preserved.',
+          });
+        }
       } else {
-        setCaptureBanner({
-          tone: 'amber',
-          text: 'Screen captured, but 0 currencies matched. Make sure PoE 2 is in Windowed Fullscreen with the "I Have" → "Owned" tab open, or enter counts manually below.',
-        });
-        onNotify('Capture completed — 0 currencies matched. Check Windowed Fullscreen & retry.', 'gold');
+        setRows(toEditableRows(candidates));
+        if (candidates.length > 0) {
+          setCaptureBanner({
+            tone: 'emerald',
+            text: `Screen captured — detected ${candidates.length} owned currencies.`,
+          });
+          onNotify(`Captured "I Have" picker — ${candidates.length} currencies detected.`, 'emerald');
+        } else {
+          setCaptureBanner({
+            tone: 'amber',
+            text: 'Screen captured, but 0 currencies matched. Make sure PoE 2 is in Windowed Fullscreen with the "I Have" → "Owned" tab open, or enter counts manually below.',
+          });
+          onNotify('Capture completed — 0 currencies matched. Check Windowed Fullscreen & retry.', 'gold');
+        }
       }
       setStep('review');
     } catch (err) {
@@ -127,18 +266,43 @@ export function StashPickerModal({
           : err instanceof Error
             ? err.message
             : String(err);
-      setErrorMsg(
-        `Scan failed: ${msg}. You can retry or select currencies below.`
-      );
-      setRows([]);
+      setErrorMsg(`Scan failed: ${msg}. You can retry or select currencies below.`);
+      if (mode === 'replace') {
+        setRows([]);
+      }
       setStep('review');
     }
   }
 
-  function handleStartCountdown() {
+  function handleStartCountdown(mode: 'replace' | 'merge' = 'replace') {
+    setScanMode(mode);
     setCountdown(3);
     setErrorMsg(null);
     setStep('countdown');
+  }
+
+  async function handleStartScrollScan() {
+    setErrorMsg(null);
+    setCaptureBanner(null);
+    try {
+      const st = await api.startWalletScrollScan();
+      setScrollStatus(st);
+      setStep('scroll-scanning');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      onNotify(msg, 'rose');
+    }
+  }
+
+  async function handleStopScrollScan() {
+    try {
+      const st = await api.stopWalletScrollScan();
+      setScrollStatus(st);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+    }
   }
 
   function handleAddCustomRow() {
@@ -242,21 +406,27 @@ export function StashPickerModal({
                     Click the <strong className="text-[#e5c354]">I Have</strong> slot, then click the <strong className="text-[#fafafa]">Owned</strong> tab on the left so your owned currency cards are visible.
                   </li>
                   <li>
-                    Click <strong className="text-[#fafafa]">Start 3s Countdown</strong>, then Alt-Tab back to PoE 2 before the capture fires.
+                    For a multi-page stash, click <strong className="text-[#e5c354]">Scroll-to-Scan (F7)</strong> (or press <strong className="text-[#e5c354]">F7</strong> directly in-game), scroll down manually pausing ~0.3s per page, then press <strong className="text-[#e5c354]">F7</strong> again to merge all pages.
                   </li>
                   <li>
                     Review or edit any extracted stack counts before confirming your starting wallet.
                   </li>
                 </ol>
               </div>
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button variant="ghost" onClick={onClose}>
                   Cancel
                 </Button>
-                <Button variant="gold" onClick={handleStartCountdown}>
+                <Button variant="default" onClick={() => handleStartCountdown('replace')}>
                   <Camera className="h-3.5 w-3.5" />
-                  Start 3s Countdown
+                  Single Page (3s)
                 </Button>
+                {isTauri() && (
+                  <Button variant="gold" onClick={() => void handleStartScrollScan()}>
+                    <Layers className="h-3.5 w-3.5" />
+                    Scroll-to-Scan (F7)
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -289,6 +459,46 @@ export function StashPickerModal({
             </div>
           )}
 
+          {step === 'scroll-scanning' && (
+            <div className="flex flex-col items-center justify-center gap-4 py-8 text-center">
+              <div className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-[#d4af37] bg-[#d4af37]/12 text-[#e5c354] shadow-[0_0_28px_rgba(212,175,55,0.22)]">
+                <Layers className="h-7 w-7 animate-pulse" />
+              </div>
+              <div>
+                <p className="text-[14px] font-semibold text-[#fafafa]">
+                  {scrollStatus?.phase === 'merging'
+                    ? 'Finishing OCR & merging captured pages...'
+                    : 'Scroll-to-Scan active — scroll through "I Have" in PoE 2'}
+                </p>
+                <p className="mt-1.5 text-[12px] text-[#a1a1aa]">
+                  Pages captured:{' '}
+                  <strong className="mono text-[#34d399]">
+                    {scrollStatus?.pagesCaptured ?? 0}
+                  </strong>{' '}
+                  &middot; OCR done:{' '}
+                  <strong className="mono text-[#fafafa]">
+                    {scrollStatus?.pagesProcessed ?? 0}
+                  </strong>{' '}
+                  &middot; Unique currencies:{' '}
+                  <strong className="mono text-[#e5c354]">
+                    {scrollStatus?.itemsFound ?? 0}
+                  </strong>
+                </p>
+                <p className="mt-1 text-[11.5px] text-[#71717a]">
+                  Pause ~0.3s after each scroll step; press <strong className="text-[#e5c354]">F7</strong> in-game or click below when done.
+                </p>
+              </div>
+              <Button
+                variant="gold"
+                disabled={scrollStatus?.phase === 'merging'}
+                onClick={() => void handleStopScrollScan()}
+              >
+                <Square className="h-3.5 w-3.5" />
+                {scrollStatus?.phase === 'merging' ? 'Merging...' : 'Finish & Merge (F7)'}
+              </Button>
+            </div>
+          )}
+
           {step === 'review' && (
             <div className="flex flex-col gap-4">
               {captureBanner && (
@@ -315,10 +525,25 @@ export function StashPickerModal({
                     Edit any stack count before confirming
                   </span>
                 </div>
-                <Button variant="default" size="sm" onClick={handleStartCountdown}>
-                  <RefreshCw className="h-3 w-3" />
-                  Rescan (3s)
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => handleStartCountdown('merge')}
+                    title="Capture another scrolled page and merge into this list"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add Page (3s)
+                  </Button>
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => handleStartCountdown('replace')}
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Rescan (3s)
+                  </Button>
+                </div>
               </div>
 
               <div className="max-h-72 overflow-y-auto rounded-[10px] border border-[#27272a] bg-[#0c0c0e]">

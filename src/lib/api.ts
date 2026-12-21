@@ -23,6 +23,7 @@ import type {
   TradePlan,
   UpdateInfo,
   WalletBridgeSnapshot,
+  WalletScrollScanStatus,
   WalletSeedCandidate,
   WalletSummary,
 } from '@/types';
@@ -167,6 +168,34 @@ export const api = {
     return httpJson<WalletSeedCandidate[]>('/api/wallet/scan-picker', {
       method: 'POST',
     });
+  },
+
+  async startWalletScrollScan(): Promise<WalletScrollScanStatus> {
+    if (!isTauri()) {
+      throw new Error('Scroll-to-Scan (F7) requires the desktop app.');
+    }
+    return invoke<WalletScrollScanStatus>('start_wallet_scroll_scan');
+  },
+
+  async stopWalletScrollScan(): Promise<WalletScrollScanStatus> {
+    if (!isTauri()) {
+      throw new Error('Scroll-to-Scan (F7) requires the desktop app.');
+    }
+    return invoke<WalletScrollScanStatus>('stop_wallet_scroll_scan');
+  },
+
+  async getWalletScrollStatus(): Promise<WalletScrollScanStatus> {
+    if (!isTauri()) {
+      return {
+        active: false,
+        phase: 'idle',
+        pagesCaptured: 0,
+        pagesProcessed: 0,
+        itemsFound: 0,
+        message: '',
+      };
+    }
+    return invoke<WalletScrollScanStatus>('get_wallet_scroll_status');
   },
 
   async seedWalletBalances(
@@ -505,6 +534,12 @@ export interface MarketEventPayload {
   currencyCatalog?: CurrencyCatalogItem[];
 }
 
+export interface WalletScrollCompletePayload {
+  candidates: WalletSeedCandidate[];
+  pagesCaptured: number;
+  pagesProcessed: number;
+}
+
 export async function subscribeAppEvents(handlers: {
   onLiveScan?: (payload: LiveScanEventPayload) => void;
   onLedgerUpdate?: (payload: LedgerEventPayload) => void;
@@ -513,6 +548,8 @@ export async function subscribeAppEvents(handlers: {
   onMarketUpdate?: (payload: MarketEventPayload) => void;
   onSessionUpdate?: (payload: { sessionActive: boolean }) => void;
   onConfigUpdate?: (cfg: AppConfig) => void;
+  onWalletScrollUpdate?: (status: WalletScrollScanStatus) => void;
+  onWalletScrollComplete?: (payload: WalletScrollCompletePayload) => void;
 }): Promise<() => void> {
   if (!isTauri()) {
     return () => {};
@@ -565,6 +602,20 @@ export async function subscribeAppEvents(handlers: {
     unlisteners.push(
       await listen<AppConfig>('config-update', (ev) =>
         handlers.onConfigUpdate?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onWalletScrollUpdate) {
+    unlisteners.push(
+      await listen<WalletScrollScanStatus>('wallet-scroll-update', (ev) =>
+        handlers.onWalletScrollUpdate?.(ev.payload)
+      )
+    );
+  }
+  if (handlers.onWalletScrollComplete) {
+    unlisteners.push(
+      await listen<WalletScrollCompletePayload>('wallet-scroll-complete', (ev) =>
+        handlers.onWalletScrollComplete?.(ev.payload)
       )
     );
   }

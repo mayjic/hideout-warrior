@@ -66,7 +66,7 @@ mod win32 {
         EnumWindows, GetClassNameW, GetClientRect, GetSystemMetrics, GetWindowTextLengthW,
         GetWindowTextW, IsIconic, IsWindowVisible, SetWindowDisplayAffinity, SetWindowPos,
         HWND_TOPMOST, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE,
     };
 
     pub fn get_virtual_screen_bounds() -> ScreenRect {
@@ -214,6 +214,24 @@ mod win32 {
         }
     }
 
+    pub fn show_window_topmost_noactivate(hwnd: isize, rect: ScreenRect) -> Result<(), String> {
+        if hwnd == 0 {
+            return Err("Null HWND passed to show_window_topmost_noactivate".to_string());
+        }
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as *mut c_void),
+                HWND_TOPMOST,
+                rect.x,
+                rect.y,
+                rect.w.max(1),
+                rect.h.max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .map_err(|e| format!("SetWindowPos (SWP_SHOWWINDOW) failed: {e}"))
+        }
+    }
+
     struct EnumSearchState {
         found: Option<ScreenRect>,
     }
@@ -312,6 +330,10 @@ mod win32 {
         Ok(())
     }
 
+    pub fn show_window_topmost_noactivate(_hwnd: isize, _rect: ScreenRect) -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn find_poe2_client_bounds() -> Option<ScreenRect> {
         None
     }
@@ -343,6 +365,10 @@ pub fn set_exclude_from_capture(hwnd: isize) -> Result<(), String> {
 
 pub fn set_window_bounds_topmost(hwnd: isize, rect: ScreenRect) -> Result<(), String> {
     win32::set_window_bounds_topmost(hwnd, rect)
+}
+
+pub fn show_window_topmost_noactivate(hwnd: isize, rect: ScreenRect) -> Result<(), String> {
+    win32::show_window_topmost_noactivate(hwnd, rect)
 }
 
 pub fn find_poe2_client_bounds() -> Option<ScreenRect> {
@@ -528,6 +554,348 @@ pub fn mask_white_stack_digits(img: &RgbImage) -> RgbImage {
     out
 }
 
+/// Trims a black-background masked glyph image tightly around non-black foreground pixels
+/// and applies a uniform `pad` pixel black border. Returns `None` if no foreground exists.
+pub fn trim_foreground_padded(masked: &RgbImage, pad: u32) -> Option<RgbImage> {
+    let w = masked.width();
+    let h = masked.height();
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+
+    for y in 0..h {
+        for x in 0..w {
+            let [r, g, b] = masked.get_pixel(x, y).0;
+            if r > 20 || g > 20 || b > 20 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+                found = true;
+            }
+        }
+    }
+    if !found {
+        return None;
+    }
+
+    let fw = max_x - min_x + 1;
+    let fh = max_y - min_y + 1;
+    let mut out = RgbImage::from_pixel(fw + pad * 2, fh + pad * 2, Rgb([0, 0, 0]));
+    for y in 0..fh {
+        for x in 0..fw {
+            out.put_pixel(x + pad, y + pad, *masked.get_pixel(min_x + x, min_y + y));
+        }
+    }
+    Some(out)
+}
+
+/// Isolates PoE 2's white top-left stack-count digits using both color neutrality and PoE 2's
+/// dark outline halo around each glyph, rejecting bright un-outlined currency artwork glints.
+/// Output is tightly cropped around surviving digits with a 6px black pad.
+pub fn mask_outlined_stack_digits(img: &RgbImage) -> RgbImage {
+    let w = img.width();
+    let h = img.height();
+    let pad = 6u32;
+    if w == 0 || h == 0 {
+        return RgbImage::from_pixel(pad * 2, pad * 2, Rgb([0, 0, 0]));
+    }
+
+    let wu = w as usize;
+    let hu = h as usize;
+    let len = wu * hu;
+    let mut orig_luma = vec![0.0f32; len];
+    let mut orig_chroma = vec![0.0f32; len];
+    let mut core = vec![false; len];
+    let mut soft = vec![false; len];
+
+    // 864p downscales (h <= 14) blend 1px strokes with dark halos; 1080p (15..=19) and 1440p+ (h > 19)
+    // render crisp native 255-luma digits that need higher thresholds to prevent adjacent digits bridging.
+    let (core_luma, soft_luma, min_comp_h, dark_luma, min_dark_ratio) = if h <= 14 {
+        (130.0f32, 98.0f32, 4usize, 88.0f32, 0.25f32)
+    } else if h <= 19 {
+        (168.0f32, 122.0f32, 5usize, 90.0f32, 0.28f32)
+    } else {
+        (
+            172.0f32,
+            126.0f32,
+            ((hu * 28) / 100).max(5),
+            90.0f32,
+            0.30f32,
+        )
+    };
+
+    for y in 0..hu {
+        let row_off = y * wu;
+        for x in 0..wu {
+            let [r, g, b] = img.get_pixel(x as u32, y as u32).0;
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let chroma = max_c - min_c;
+            let luma = 0.299 * (r as f32) + 0.587 * (g as f32) + 0.114 * (b as f32);
+            orig_luma[row_off + x] = luma;
+            orig_chroma[row_off + x] = chroma as f32;
+
+            if luma >= core_luma && chroma <= 68 {
+                core[row_off + x] = true;
+            } else if luma >= soft_luma && chroma <= 75 {
+                soft[row_off + x] = true;
+            }
+        }
+    }
+
+    struct CompInfo {
+        label: u32,
+        min_x: usize,
+        max_x: usize,
+        min_y: usize,
+        max_y: usize,
+        mean_chroma: f32,
+        keep_halo: bool,
+        keep_fb: bool,
+    }
+
+    // 8-connected components over core pixels
+    let mut labels = vec![0u32; len];
+    let mut next_label = 1u32;
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(64);
+    let mut comps: Vec<CompInfo> = Vec::new();
+
+    let max_start_y = ((hu * 60) / 100).max(6);
+    let max_start_x = ((wu * 85) / 100).max(8);
+    let wi = w as isize;
+    let hi = h as isize;
+
+    for sy in 0..hu {
+        for sx in 0..wu {
+            let start_idx = sy * wu + sx;
+            if !core[start_idx] || labels[start_idx] != 0 {
+                continue;
+            }
+            let lbl = next_label;
+            next_label += 1;
+            let mut min_x = sx;
+            let mut min_y = sy;
+            let mut max_x = sx;
+            let mut max_y = sy;
+            let mut comp_px: Vec<(usize, usize)> = Vec::new();
+
+            labels[start_idx] = lbl;
+            stack.push((sx, sy));
+            while let Some((cx, cy)) = stack.pop() {
+                comp_px.push((cx, cy));
+                min_x = min_x.min(cx);
+                min_y = min_y.min(cy);
+                max_x = max_x.max(cx);
+                max_y = max_y.max(cy);
+
+                for dy in -1isize..=1 {
+                    let ny = cy as isize + dy;
+                    if ny < 0 || ny >= hi {
+                        continue;
+                    }
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = cx as isize + dx;
+                        if nx < 0 || nx >= wi {
+                            continue;
+                        }
+                        let nidx = (ny as usize) * wu + (nx as usize);
+                        if core[nidx] && labels[nidx] == 0 {
+                            labels[nidx] = lbl;
+                            stack.push((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+
+            let comp_h = max_y - min_y + 1;
+            let comp_w = max_x - min_x + 1;
+            let in_zone = min_y <= max_start_y && min_x <= max_start_x;
+            let valid_aspect = if min_x <= (wu * 35) / 100 {
+                comp_w <= comp_h * 2 + 3
+            } else {
+                comp_w <= (comp_h * 85) / 100 + 1
+            };
+            let valid_size = comp_h >= min_comp_h && comp_w <= wu && valid_aspect;
+            // Reject solid filled icon-art highlights (e.g. Exalted Orb face): digit strokes stay hollow/sparse.
+            let bbox_area = (comp_w * comp_h).max(1);
+            let fill_ratio = (comp_px.len() as f32) / (bbox_area as f32);
+            let not_solid_blob = !(comp_w >= 8 && comp_h >= 7 && fill_ratio > 0.62);
+
+            // Measure 1-2px outer ring darkness around this component in the original image.
+            let mut ring_total = 0usize;
+            let mut ring_dark = 0usize;
+            let mut visited_ring = std::collections::HashSet::new();
+            for &(cx, cy) in &comp_px {
+                for dy in -2isize..=2 {
+                    let ny = cy as isize + dy;
+                    if ny < 0 || ny >= hi {
+                        continue;
+                    }
+                    for dx in -2isize..=2 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = cx as isize + dx;
+                        if nx < 0 || nx >= wi {
+                            continue;
+                        }
+                        let nidx = (ny as usize) * wu + (nx as usize);
+                        if labels[nidx] == lbl || core[nidx] {
+                            continue;
+                        }
+                        if visited_ring.insert(nidx) {
+                            ring_total += 1;
+                            if orig_luma[nidx] <= dark_luma {
+                                ring_dark += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let dark_ratio = if ring_total > 0 {
+                (ring_dark as f32) / (ring_total as f32)
+            } else {
+                0.0
+            };
+
+            let mean_chroma = comp_px
+                .iter()
+                .map(|&(cx, cy)| orig_chroma[cy * wu + cx])
+                .sum::<f32>()
+                / (comp_px.len().max(1) as f32);
+
+            let keep_halo = valid_size && in_zone && not_solid_blob && dark_ratio >= min_dark_ratio;
+            let keep_fb = valid_size && in_zone && not_solid_blob;
+            comps.push(CompInfo {
+                label: lbl,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                mean_chroma,
+                keep_halo,
+                keep_fb,
+            });
+        }
+    }
+
+    let use_halo = comps.iter().any(|c| c.keep_halo);
+    let mut active: Vec<&CompInfo> = comps
+        .iter()
+        .filter(|c| if use_halo { c.keep_halo } else { c.keep_fb })
+        .collect();
+    active.sort_by_key(|c| (c.min_x, c.min_y));
+
+    let mut accepted_label = vec![false; next_label as usize];
+    if let Some(first) = active.first() {
+        let anchor_max_x = ((wu * 45) / 100).max(6);
+        if first.min_x <= anchor_max_x {
+            accepted_label[first.label as usize] = true;
+            let ref_min_y = first.min_y;
+            let ref_max_y = first.max_y;
+            let mut prev_max_x = first.max_x;
+            let y_tol = 2usize;
+            let max_gap = if h <= 14 { 3usize } else { 4usize };
+            for c in &active[1..] {
+                if c.min_x <= prev_max_x + max_gap + 1
+                    && c.min_y.abs_diff(ref_min_y) <= y_tol
+                    && c.max_y.abs_diff(ref_max_y) <= y_tol
+                    && (h <= 14 || c.mean_chroma <= first.mean_chroma + 14.0)
+                {
+                    accepted_label[c.label as usize] = true;
+                    prev_max_x = prev_max_x.max(c.max_x);
+                }
+            }
+        }
+    }
+
+    let chosen = &accepted_label;
+
+    let mut raw_out = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+    for y in 0..hu {
+        let row_off = y * wu;
+        for x in 0..wu {
+            let idx = row_off + x;
+            let lbl = labels[idx] as usize;
+            if lbl > 0 && chosen.get(lbl).copied().unwrap_or(false) {
+                raw_out.put_pixel(x as u32, y as u32, Rgb([255, 255, 255]));
+                continue;
+            }
+            if soft[idx] {
+                let mut touches_kept = false;
+                'nbr: for dy in -1isize..=1 {
+                    let ny = y as isize + dy;
+                    if ny < 0 || ny >= hi {
+                        continue;
+                    }
+                    let nrow = (ny as usize) * wu;
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as isize + dx;
+                        if nx >= 0 && nx < wi {
+                            let nlbl = labels[nrow + nx as usize] as usize;
+                            if nlbl > 0 && chosen.get(nlbl).copied().unwrap_or(false) {
+                                touches_kept = true;
+                                break 'nbr;
+                            }
+                        }
+                    }
+                }
+                if touches_kept {
+                    raw_out.put_pixel(x as u32, y as u32, Rgb([210, 210, 210]));
+                }
+            }
+        }
+    }
+
+    trim_foreground_padded(&raw_out, pad)
+        .unwrap_or_else(|| mask_white_stack_digits(img))
+}
+
+/// Parses a PoE 2 `Client.txt` tail and returns whether the most recent non-transitional
+/// `[SCENE] Set Source [...]` entry is a Hideout. Ignores `(null)` and `(unknown)` markers.
+pub fn parse_poe2_latest_scene_is_hideout(log_tail: &str) -> Option<bool> {
+    const MARKER: &str = "[SCENE] Set Source [";
+    for line in log_tail.lines().rev() {
+        let Some(pos) = line.find(MARKER) else {
+            continue;
+        };
+        let rest = &line[pos + MARKER.len()..];
+        let Some(end) = rest.find(']') else {
+            continue;
+        };
+        let scene = rest[..end].trim();
+        if scene.is_empty() || scene == "(null)" || scene == "(unknown)" {
+            continue;
+        }
+        return Some(scene.to_ascii_lowercase().contains("hideout"));
+    }
+    None
+}
+
+/// Reads up to the last 128 KB of a PoE 2 `Client.txt` log file and returns whether the player's
+/// most recent scene is a Hideout (useful to auto-pause screen capture while mapping).
+pub fn poe2_client_log_in_hideout(log_path: &Path) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(log_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let max_tail = 128 * 1024u64;
+    let start = len.saturating_sub(max_tail);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf).ok()?;
+    let tail = String::from_utf8_lossy(&buf);
+    parse_poe2_latest_scene_is_hideout(&tail)
+}
+
 pub fn save_debug_snapshot(img: &RgbImage, dir: &Path, label: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("Failed creating debug snapshot dir {}: {e}", dir.display()))?;
@@ -585,5 +953,91 @@ mod tests {
         assert_eq!(masked.get_pixel(11, 10).0, [210, 210, 210]);
         assert_eq!(masked.get_pixel(20, 20).0, [255, 255, 255]);
         assert_eq!(masked.get_pixel(5, 5).0, [0, 0, 0]);
+    }
+
+    #[test]
+    fn outlined_stack_mask_rejects_unoutlined_glint_and_keeps_dark_halo_digit() {
+        let mut img = RgbImage::from_pixel(40, 28, Rgb([45, 42, 38]));
+        // Draw a crisp vertical digit '1' with a 1px dark outline halo at top-left
+        for y in 2..=12u32 {
+            for x in 4..=8u32 {
+                img.put_pixel(x, y, Rgb([12, 12, 12]));
+            }
+        }
+        for y in 3..=11u32 {
+            img.put_pixel(6, y, Rgb([245, 245, 245]));
+        }
+        // Bright un-outlined artwork glint inside a bright patch at bottom-right
+        for y in 16..=25u32 {
+            for x in 24..=36u32 {
+                img.put_pixel(x, y, Rgb([150, 160, 180]));
+            }
+        }
+        for y in 18..=23u32 {
+            for x in 28..=32u32 {
+                img.put_pixel(x, y, Rgb([240, 245, 255]));
+            }
+        }
+        let masked = mask_outlined_stack_digits(&img);
+        // Tightly trimmed around the 1px-wide x 9px-tall digit + 6px pad on each side
+        assert_eq!(masked.width(), 1 + 12);
+        assert_eq!(masked.height(), 9 + 12);
+        assert_eq!(masked.get_pixel(6, 6).0, [255, 255, 255]);
+    }
+
+    #[test]
+    fn outlined_stack_mask_strips_misaligned_right_icon_face_and_crystal_spike() {
+        let mut img = RgbImage::from_pixel(36, 24, Rgb([40, 38, 36]));
+        // Draw two dark-haloed digits aligned horizontally at y = 3..=13 (x = 2..=6 and x = 9..=13).
+        for &(x0, x1) in &[(2u32, 6u32), (9u32, 13u32)] {
+            for y in 2..=14u32 {
+                for x in (x0 - 1)..=(x1 + 1) {
+                    img.put_pixel(x, y, Rgb([10, 10, 10]));
+                }
+            }
+            for x in x0..=x1 {
+                img.put_pixel(x, 3, Rgb([245, 245, 245]));
+                img.put_pixel(x, 13, Rgb([245, 245, 245]));
+            }
+            for y in 3..=13u32 {
+                img.put_pixel(x0, y, Rgb([245, 245, 245]));
+                img.put_pixel(x1, y, Rgb([245, 245, 245]));
+            }
+        }
+        // Right-side hollow square/crystal spike at x = 18..=28, y = 7..=21 with dark ring.
+        for y in 6..=22u32 {
+            for x in 17..=29u32 {
+                img.put_pixel(x, y, Rgb([10, 10, 10]));
+            }
+        }
+        for x in 18..=28u32 {
+            img.put_pixel(x, 7, Rgb([245, 245, 245]));
+            img.put_pixel(x, 21, Rgb([245, 245, 245]));
+        }
+        for y in 7..=21u32 {
+            img.put_pixel(18, y, Rgb([245, 245, 245]));
+            img.put_pixel(28, y, Rgb([245, 245, 245]));
+        }
+        let masked = mask_outlined_stack_digits(&img);
+        // Must retain only x = 2..=13 (width 12) and y = 3..=13 (height 11), plus 6px pad on each side.
+        assert_eq!(masked.width(), 12 + 12);
+        assert_eq!(masked.height(), 11 + 12);
+    }
+
+    #[test]
+    fn poe2_scene_log_detects_hideout_ignoring_null_and_unknown() {
+        let tail_hideout = "\
+2026/12/18 22:00:00 1 a [INFO Client 1] [SCENE] Set Source [The Riverbank]\n\
+2026/12/18 22:05:00 2 b [INFO Client 1] [SCENE] Set Source [Felled Hideout]\n\
+2026/12/18 22:05:01 3 c [INFO Client 1] [SCENE] Set Source [(null)]\n\
+2026/12/18 22:05:02 4 d [INFO Client 1] [SCENE] Set Source [(unknown)]\n";
+        assert_eq!(parse_poe2_latest_scene_is_hideout(tail_hideout), Some(true));
+
+        let tail_map = "\
+2026/12/18 22:05:00 2 b [INFO Client 1] [SCENE] Set Source [Felled Hideout]\n\
+2026/12/18 22:10:00 3 c [INFO Client 1] [SCENE] Set Source [Steppe]\n\
+2026/12/18 22:10:01 4 d [INFO Client 1] [SCENE] Set Source [(null)]\n";
+        assert_eq!(parse_poe2_latest_scene_is_hideout(tail_map), Some(false));
+        assert_eq!(parse_poe2_latest_scene_is_hideout("no scene lines"), None);
     }
 }

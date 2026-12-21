@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   Check,
@@ -39,6 +39,7 @@ import type {
   AssetBalance,
   CurrencyCatalogItem,
   ObservedSlot,
+  WalletSeedCandidate,
   WalletSummary,
 } from '@/types';
 
@@ -48,6 +49,8 @@ export interface ExchangeLedgerPageProps {
   wallet: WalletSummary;
   currencyCatalog: CurrencyCatalogItem[];
   sessionActive: boolean;
+  externalWalletScan?: { candidates: WalletSeedCandidate[]; pagesCaptured: number } | null;
+  onClearExternalWalletScan?: () => void;
   onScanSlots: () => Promise<void>;
   onToggleSession: (active: boolean) => Promise<void>;
   onWalletUpdated: (wallet: WalletSummary) => void;
@@ -88,6 +91,8 @@ export function ExchangeLedgerPage({
   wallet,
   currencyCatalog,
   sessionActive,
+  externalWalletScan,
+  onClearExternalWalletScan,
   onScanSlots,
   onToggleSession,
   onWalletUpdated,
@@ -97,6 +102,13 @@ export function ExchangeLedgerPage({
   const [scanning, setScanning] = useState(false);
   const [togglingSession, setTogglingSession] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  useEffect(() => {
+    if (externalWalletScan) {
+      setActiveTab('wallet');
+      setPickerOpen(true);
+    }
+  }, [externalWalletScan]);
 
   // Inline wallet edit state
   const [editingAssetId, setEditingAssetId] = useState<string | null>(null);
@@ -912,6 +924,9 @@ export function ExchangeLedgerPage({
       <StashPickerModal
         open={pickerOpen}
         currencyCatalog={currencyCatalog}
+        initialCandidates={externalWalletScan?.candidates ?? null}
+        initialPagesCaptured={externalWalletScan?.pagesCaptured}
+        onClearInitial={onClearExternalWalletScan}
         onClose={() => setPickerOpen(false)}
         onConfirm={onWalletUpdated}
         onNotify={onNotify}

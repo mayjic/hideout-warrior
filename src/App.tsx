@@ -34,6 +34,7 @@ import type {
   ToastItem,
   TradePlan,
   WalletBridgeSnapshot,
+  WalletSeedCandidate,
   WalletSummary,
 } from '@/types';
 
@@ -194,6 +195,10 @@ export function App() {
   const [cycleSecs, setCycleSecs] = useState<number>(
     DEMO_SNAPSHOT.runtime.nextGggCycleSecs ?? 2772
   );
+  const [pendingScrollScan, setPendingScrollScan] = useState<{
+    candidates: WalletSeedCandidate[];
+    pagesCaptured: number;
+  } | null>(null);
 
   const notify = useCallback(
     (message: string, tone: ToastItem['tone'] = 'gold') => {
@@ -266,6 +271,17 @@ export function App() {
             currencyCatalog: payload.currencyCatalog ?? prev.currencyCatalog,
           }));
           void loadSnapshot(true);
+        },
+        onWalletScrollComplete: (payload) => {
+          setPendingScrollScan({
+            candidates: payload.candidates,
+            pagesCaptured: payload.pagesCaptured,
+          });
+          setActiveView('exchange-ledger');
+          notify(
+            `Scroll-to-Scan merged ${payload.pagesCaptured} page(s) (${payload.candidates.length} currencies).`,
+            'emerald'
+          );
         },
       }).then((fn) => {
         cleanup = fn;
@@ -813,6 +829,8 @@ export function App() {
                 wallet={snapshot.wallet}
                 currencyCatalog={snapshot.currencyCatalog ?? []}
                 sessionActive={Boolean(snapshot.sessionActive)}
+                externalWalletScan={pendingScrollScan}
+                onClearExternalWalletScan={() => setPendingScrollScan(null)}
                 onScanSlots={handleScanSlots}
                 onToggleSession={handleToggleSession}
                 onWalletUpdated={handleWalletUpdated}

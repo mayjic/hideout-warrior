@@ -2208,7 +2208,7 @@ pub fn analyze_ggg_snapshots(
     }
 
     let mut seen_cycles: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (anchor, budget_qty) in [("exalted", 100.0), ("chaos", 25.0), ("divine", 5.0)] {
+    for (anchor, budget_qty) in [("exalted", 500.0), ("chaos", 25.0), ("divine", 5.0)] {
         let cycles = crate::solver::find_multi_hop_opportunities(&edges, anchor, budget_qty, 5);
         let mut counts_by_len: std::collections::HashMap<usize, usize> =
             std::collections::HashMap::new();
@@ -3339,8 +3339,15 @@ mod tests {
         let s3 = parse_ggg_snapshot(&ggg_payload, "Standard", 3000, Some(&cat));
         let analyzed = analyze_ggg_snapshots(&[s1, s2, s3], Some(&cat));
 
-        assert_eq!(analyzed.len(), 1);
-        let p = &analyzed[0];
+        assert!(
+            !analyzed
+                .iter()
+                .any(|p| p.base_asset.contains("duplicate") || p.quote_asset.contains("duplicate")),
+            "one-sided market must be rejected from both spread and multihop output"
+        );
+        let spreads: Vec<_> = analyzed.iter().filter(|p| p.kind == "spread").collect();
+        assert_eq!(spreads.len(), 1);
+        let p = spreads[0];
         assert_eq!(p.base_name, "Divine Orb");
         assert_eq!(p.quote_name, "Exalted Orb");
         assert_eq!(p.persistence_hits, 3);

@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
 use hideout_warrior_lib::exchange_parser::{
-    anchor_from_image, detect_alt_tooltip_overlap, match_wallet_stack_count, parse_exchange_frame,
-    scan_i_have_picker, scan_i_have_picker_cards, scan_i_have_picker_cards_diagnostic,
-    slot_buying_icon_rect, slot_cell_rect, slot_selling_icon_rect,
-    wallet_templates_cover_all_digits, ParsedExchangeFrame, SlotStatus, WalletDigitTemplate,
+    anchor_from_image, detect_alt_tooltip_overlap, detect_ihave_viewport, match_wallet_stack_count,
+    merge_wallet_scan_frames, parse_exchange_frame, scan_i_have_picker, scan_i_have_picker_cards,
+    scan_i_have_picker_cards_diagnostic, slot_buying_icon_rect, slot_cell_rect,
+    slot_selling_icon_rect, wallet_templates_cover_all_digits, ParsedExchangeFrame, SlotStatus,
+    WalletDigitTemplate,
 };
 use hideout_warrior_lib::icon_hash::{compute_phash_16x16, hamming_distance, IconHashRegistry};
 use hideout_warrior_lib::ledger::LedgerEngine;
@@ -430,6 +431,279 @@ fn scenario_ihave_jpg_parses_owned_cards() {
     }
 }
 
+fn score_production_wallet(
+    label: &str,
+    img: &RgbImage,
+    expected: &[(String, u64)],
+    engine: &mut OcrEngine,
+) -> (usize, usize) {
+    let candidates = scan_i_have_picker(img, &IconHashRegistry::new(), Some(engine));
+    let mut exp_map: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+    for (name, qty) in expected {
+        exp_map.insert(name.as_str(), *qty);
+    }
+    let mut exact = 0usize;
+    let mut misses: Vec<String> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for c in &candidates {
+        let key = norm_wallet_name(&c.display_name);
+        if let Some(&want) = exp_map.get(key.as_str()) {
+            seen.insert(key);
+            if c.detected_qty == want {
+                exact += 1;
+            } else {
+                misses.push(format!("{} got {} want {} (conf {:.2})", c.display_name, c.detected_qty, want, c.confidence));
+            }
+        } else {
+            misses.push(format!("EXTRA {} = {} (conf {:.2})", c.display_name, c.detected_qty, c.confidence));
+        }
+    }
+    for (name, want) in expected {
+        if !seen.contains(name) {
+            misses.push(format!("MISSING {name} (want {want})"));
+        }
+    }
+    eprintln!("=== {label}: exact {exact}/{} (detected {}) ===", expected.len(), candidates.len());
+    for m in misses {
+        eprintln!("  {m}");
+    }
+    (exact, expected.len())
+}
+
+#[test]
+fn scenario_wallet_and_ratio_fixtures_end_to_end() {
+    let Ok(dir) = resolve_models_dir("") else {
+        eprintln!("skipping live OCR end-to-end test: models not found");
+        return;
+    };
+    let Ok(mut engine) = OcrEngine::load(&dir) else {
+        eprintln!("skipping live OCR end-to-end test: failed to load models");
+        return;
+    };
+
+    // 1. ihave.jpg (2560x1440 baseline)
+    let ihave = load_fixture("ihave.jpg");
+    let ihave_exp = wallet_expected_cards();
+    let (ih_exact, ih_total) = score_production_wallet("ihave.jpg", &ihave, &ihave_exp, &mut engine);
+    assert!(
+        ih_exact >= 22,
+        "ihave.jpg exact matches {ih_exact}/{ih_total} below target 22"
+    );
+
+    // 2. ihave1.png (1536x864 held-out with Essences)
+    let ihave1 = load_fixture("ihave1.png");
+    let ihave1_exp = wallet_manifest_cards("ihave1.expected.json", "ihave1.png");
+    let (ih1_exact, ih1_total) = score_production_wallet("ihave1.png [held-out]", &ihave1, &ihave1_exp, &mut engine);
+    assert!(
+        ih1_exact >= 23,
+        "ihave1.png exact matches {ih1_exact}/{ih1_total} below target 23"
+    );
+
+    // 3. ihave2.png (1242x1145 cropped modal with centered 1- and 2-card rows)
+    let ihave2 = load_fixture("ihave2.png");
+    let ihave2_exp = wallet_csv_cards("ihave2.csv");
+    let (ih2_exact, ih2_total) = score_production_wallet("ihave2.png [cropped/centered]", &ihave2, &ihave2_exp, &mut engine);
+    assert!(
+        ih2_exact >= 28,
+        "ihave2.png exact matches {ih2_exact}/{ih2_total} below target 28"
+    );
+
+    // 4. CE2.png live OCR slot parsing (0-DBNet batched fast path)
+    let ce2 = load_fixture("CE2.png");
+    let reg = build_registry_from_ce2(&ce2);
+    let ce2_frame = parse_exchange_frame(&ce2, &reg, Some(&mut engine));
+    assert_eq!(ce2_frame.active_slot_count, 10, "CE2 live OCR must detect 10 active slots");
+    let slot0 = &ce2_frame.slots[0];
+    assert_eq!(slot0.want_total, Some(160), "CE2 slot 0 want_total");
+    assert_eq!(slot0.have_total, Some(297), "CE2 slot 0 have_total");
+
+    // 5. ratio.png Alt tooltip live OCR
+    let ratio = load_fixture("ratio.png");
+    let tooltip = image::imageops::crop_imm(&ratio, 480, 158, 835 - 480, 818 - 158).to_image();
+    let boxes = engine.scan_rgb(&tooltip, 1.0).expect("ratio tooltip scan");
+    let book = parse_order_book(&boxes);
+    let avail = book.available.first().expect("ratio first available row");
+    let comp = book.competing.first().expect("ratio first competing row");
+    assert!((avail.left - 1.0).abs() < 1e-6 && (avail.right - 108.80).abs() < 1e-6 && avail.stock == 20);
+    assert!((comp.left - 1.0).abs() < 1e-6 && (comp.right - 108.50).abs() < 1e-6 && comp.stock == 434);
+}
+
+#[test]
+fn scenario_new_test_1080p_multi_position_and_scroll() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir_path = manifest
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join("NEW_TEST");
+    if !dir_path.is_dir() {
+        eprintln!("skipping NEW_TEST 1080p scenario: {} not found", dir_path.display());
+        return;
+    }
+    let Ok(models_dir) = resolve_models_dir("") else {
+        eprintln!("skipping NEW_TEST 1080p scenario: models not found");
+        return;
+    };
+    let Ok(mut engine) = OcrEngine::load(&models_dir) else {
+        eprintln!("skipping NEW_TEST 1080p scenario: failed to load models");
+        return;
+    };
+
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir_path)
+        .expect("read NEW_TEST dir")
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 10, "expected 10 screenshots in NEW_TEST");
+
+    let reg = IconHashRegistry::new();
+    let mut frames = Vec::with_capacity(files.len());
+    let mut by_name: std::collections::BTreeMap<String, Vec<hideout_warrior_lib::exchange_parser::WalletSeedCandidate>> =
+        std::collections::BTreeMap::new();
+
+    for (idx, path) in files.iter().enumerate() {
+        let fname = path.file_name().unwrap().to_string_lossy().to_string();
+        let img = image::open(path)
+            .unwrap_or_else(|e| panic!("open {fname}: {e}"))
+            .to_rgb8();
+        let vp = detect_ihave_viewport(&img);
+        eprintln!("=== NEW_TEST[{idx}] {fname}: vp=({}, {}, {}, {}) ===", vp.x, vp.y, vp.w, vp.h);
+        if idx < 5 {
+            assert!(
+                (690..=720).contains(&vp.x) && (685..=715).contains(&vp.w),
+                "{fname} centered viewport out of range: {:?}",
+                vp
+            );
+        } else {
+            assert!(
+                (358..=388).contains(&vp.x) && (685..=715).contains(&vp.w),
+                "{fname} left-shifted viewport out of range: {:?}",
+                vp
+            );
+        }
+        let cards = scan_i_have_picker(&img, &reg, Some(&mut engine));
+        eprintln!("  detected {} cards:", cards.len());
+        for c in &cards {
+            eprintln!("    {} = {} (conf {:.2})", c.display_name, c.detected_qty, c.confidence);
+        }
+        by_name.insert(fname, cards.clone());
+        frames.push(cards);
+    }
+
+    let find_qty = |fname_sub: &str, item: &str| -> Option<u64> {
+        by_name
+            .iter()
+            .find(|(k, _)| k.contains(fname_sub))
+            .and_then(|(_, cards)| {
+                cards
+                    .iter()
+                    .find(|c| c.display_name == item)
+                    .map(|c| c.detected_qty)
+            })
+    };
+
+    // 1. Core currency counts on both centered (8_25_32) and left-shifted (8_25_47) captures.
+    let core_expected = [
+        ("Orb of Augmentation", 71),
+        ("Orb of Transmutation", 68),
+        ("Greater Orb of Augmentation", 38),
+        ("Greater Orb of Transmutation", 36),
+        ("Regal Orb", 26),
+        ("Exalted Orb", 10),
+        ("Chaos Orb", 17),
+        ("Orb of Alchemy", 14),
+        ("Artificer's Orb", 17),
+        ("Lesser Jeweller's Orb", 25),
+        ("Armourer's Scrap", 12),
+        ("Blacksmith's Whetstone", 24),
+        ("Arcanist's Etcher", 28),
+        ("Scroll of Wisdom", 123),
+    ];
+    for frame_key in ["8_25_32", "8_25_47"] {
+        for &(name, want) in &core_expected {
+            assert_eq!(
+                find_qty(frame_key, name),
+                Some(want),
+                "{frame_key} expected {name} = {want}"
+            );
+        }
+    }
+
+    // 2. 4-digit stack count on both centered (8_25_39) and left-shifted (8_25_52).
+    assert_eq!(find_qty("8_25_39", "Verisium"), Some(2443), "8_25_39 Verisium = 2443");
+    assert_eq!(find_qty("8_25_52", "Verisium"), Some(2443), "8_25_52 Verisium = 2443");
+    assert_eq!(
+        find_qty("8_25_48", "Greater Essence of Abrasion"),
+        Some(3),
+        "8_25_48 Greater Essence of Abrasion = 3"
+    );
+    assert_eq!(
+        find_qty("8_25_48", "Greater Essence of Thawing"),
+        Some(3),
+        "8_25_48 Greater Essence of Thawing = 3"
+    );
+    assert_eq!(
+        find_qty("8_25_39", "Crimson Iron"),
+        Some(4),
+        "8_25_39 Crimson Iron = 4"
+    );
+
+    // 3. Merged scroll inventory (leveled & new-patch items).
+    let merged = merge_wallet_scan_frames(&frames);
+    let merged_qty = |name: &str| -> Option<u64> {
+        merged
+            .iter()
+            .find(|c| c.display_name == name)
+            .map(|c| c.detected_qty)
+    };
+    let merged_expected = [
+        ("Uncut Skill Gem (Level 18)", 19),
+        ("Uncut Support Gem (Level 5)", 11),
+        ("Expedition Logbook", 4),
+        ("Exceptional Verisium", 5),
+        ("Swift Alloy", 2),
+        ("Greater Glacial Rune", 10),
+        ("Breach Splinter", 13),
+        ("Diluted Liquid Ire", 3),
+        ("Crimson Iron", 4),
+        ("Scarlet Hide", 5),
+        ("Daresso's Passion", 1),
+    ];
+    for &(name, want) in &merged_expected {
+        assert_eq!(merged_qty(name), Some(want), "merged expected {name} = {want}");
+    }
+
+    // 4. Scroll-edge clipped cards must not be emitted as truncated artifacts.
+    assert!(
+        !by_name
+            .iter()
+            .find(|(k, _)| k.contains("8_25_49"))
+            .unwrap()
+            .1
+            .iter()
+            .any(|c| c.display_name.eq_ignore_ascii_case("Sovereign")
+                || c.display_name.eq_ignore_ascii_case("WardingRuneof")),
+        "8_25_49 must not emit clipped 'Sovereign' or 'WardingRuneof' cards"
+    );
+    for clipped_name in ["Omen of Refreshment", "Omen of Bartering"] {
+        assert!(
+            find_qty("8_25_50", clipped_name).is_none(),
+            "8_25_50 must not emit top-clipped '{clipped_name}'"
+        );
+    }
+    assert!(
+        !by_name
+            .iter()
+            .find(|(k, _)| k.contains("8_25_36"))
+            .unwrap()
+            .1
+            .iter()
+            .any(|c| c.display_name.eq_ignore_ascii_case("Greater Inspiration")),
+        "8_25_36 must not emit bottom-clipped 'Greater Inspiration' card"
+    );
+}
+
 fn norm_wallet_name(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -664,7 +938,25 @@ fn score_wallet_image(
         }));
     }
     let missed = expected_map.values().filter(|(_, consumed)| !*consumed).count();
-    eprintln!("--- {label}: expected {} detected {} ---", expected.len(), diagnostics.len());
+    let prod_cards = scan_i_have_picker(img, &IconHashRegistry::new(), Some(engine));
+    let mut hybrid_exp: std::collections::BTreeMap<String, (u64, bool)> =
+        std::collections::BTreeMap::new();
+    for (name, qty) in expected {
+        hybrid_exp.insert(name.clone(), (*qty, false));
+    }
+    let mut hybrid_correct = 0usize;
+    for card in &prod_cards {
+        let key = norm_wallet_name(&card.display_name);
+        if let Some((want, consumed)) = hybrid_exp.get_mut(&key) {
+            if !*consumed {
+                *consumed = true;
+                if card.detected_qty == *want {
+                    hybrid_correct += 1;
+                }
+            }
+        }
+    }
+    eprintln!("--- {label}: expected {} detected {} (hybrid {hybrid_correct}/{}) ---", expected.len(), diagnostics.len(), expected.len());
     for row in &rows {
         eprintln!(
             "  {} exp {:?} ctc {:?} det {} conf {:.2} | tpl {:?} digits {:?} tconf {:?} exact {:?}",
@@ -686,6 +978,7 @@ fn score_wallet_image(
         "templateIncorrectNonempty": if template_available { Some(template_incorrect_nonempty) } else { None },
         "templateMissed": if template_available { Some(template_missed) } else { None },
         "templateUnscorable": template_unscorable,
+        "hybridCorrect": hybrid_correct,
         "unscorable": template_unscorable,
         "rows": rows,
     })
@@ -720,29 +1013,7 @@ fn peak_working_set_bytes() -> Option<u64> {
     None
 }
 
-/// Model-backed comparison of one PP-OCRv6 bundle. `HW_OCR_BUNDLE` must point at a directory with
-/// `det.onnx`, `rec.onnx` and `dict.txt`; a missing or unusable bundle is a failure, never a skip.
-#[test]
-#[ignore]
-fn benchmark_wallet_ocr_v6() {
-    let bundle = std::env::var("HW_OCR_BUNDLE").unwrap_or_default();
-    assert!(
-        !bundle.trim().is_empty(),
-        "HW_OCR_BUNDLE must be set to the PP-OCRv6 bundle directory (det.onnx/rec.onnx/dict.txt)"
-    );
-    let bundle_dir = PathBuf::from(bundle.trim());
-    let mut engine = OcrEngine::load_v6(&bundle_dir)
-        .unwrap_or_else(|e| panic!("Failed loading bundle {}: {e}", bundle_dir.display()));
-
-    let bundle_bytes: u64 = ["det.onnx", "rec.onnx", "dict.txt"]
-        .iter()
-        .map(|name| {
-            std::fs::metadata(bundle_dir.join(name))
-                .unwrap_or_else(|e| panic!("bundle file {name}: {e}"))
-                .len()
-        })
-        .sum();
-
+fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u64) -> serde_json::Value {
     // --- wallet images: baseline CTC and diagnostic template matching ---
     let (templates, missing_digits) = wallet_template_manifest();
     let template_available = wallet_templates_cover_all_digits(&templates);
@@ -757,7 +1028,7 @@ fn benchmark_wallet_ocr_v6() {
         "ihave.jpg [original baseline]",
         &ihave,
         &ihave_expected,
-        &mut engine,
+        engine,
         &templates,
     );
     let ihave1 = load_fixture("ihave1.png");
@@ -766,7 +1037,7 @@ fn benchmark_wallet_ocr_v6() {
         "ihave1.png [held-out]",
         &ihave1,
         &ihave1_expected,
-        &mut engine,
+        engine,
         &templates,
     );
     let ihave2 = load_fixture("ihave2.png");
@@ -775,14 +1046,36 @@ fn benchmark_wallet_ocr_v6() {
         "ihave2.png [in-sample calibration]",
         &ihave2,
         &ihave2_expected,
-        &mut engine,
+        engine,
         &templates,
     );
+
+    let wallet_images = vec![ihave_score, ihave1_score, ihave2_score];
+    let exact_hits: u64 = wallet_images
+        .iter()
+        .map(|s| s["ctcCorrect"].as_u64().unwrap_or(0))
+        .sum();
+    let hybrid_exact_hits: u64 = wallet_images
+        .iter()
+        .map(|s| s["hybridCorrect"].as_u64().unwrap_or(0))
+        .sum();
+    let expected_cards: u64 = wallet_images
+        .iter()
+        .map(|s| s["expected"].as_u64().unwrap_or(0))
+        .sum();
+    let detected_cards: u64 = wallet_images
+        .iter()
+        .map(|s| s["detected"].as_u64().unwrap_or(0))
+        .sum();
+    let true_extra_cards: u64 = wallet_images
+        .iter()
+        .map(|s| s["extra"].as_u64().unwrap_or(0))
+        .sum();
 
     // --- CE2.png: slot structure + Slot 0 quantity totals (160 Exalt / 297 Splinters) ---
     let ce2 = load_fixture("CE2.png");
     let reg = build_registry_from_ce2(&ce2);
-    let ce2_frame = parse_exchange_frame(&ce2, &reg, Some(&mut engine));
+    let ce2_frame = parse_exchange_frame(&ce2, &reg, Some(engine));
     let ce2_pass = ce2_frame.active_slot_count == 10
         && ce2_frame.slots.first().is_some_and(|s| {
             s.want_total == Some(160) && s.have_total == Some(297)
@@ -848,13 +1141,25 @@ fn benchmark_wallet_ocr_v6() {
     // --- timing: one warm run each, then median of three ---
     let ihave_ms = {
         let mut run = || {
-            let _ = scan_i_have_picker_cards(&ihave, &mut engine);
+            let _ = scan_i_have_picker_cards(&ihave, engine);
+        };
+        median_ms(&mut run)
+    };
+    let ihave1_ms = {
+        let mut run = || {
+            let _ = scan_i_have_picker_cards(&ihave1, engine);
+        };
+        median_ms(&mut run)
+    };
+    let ihave2_ms = {
+        let mut run = || {
+            let _ = scan_i_have_picker_cards(&ihave2, engine);
         };
         median_ms(&mut run)
     };
     let ce2_ms = {
         let mut run = || {
-            let _ = parse_exchange_frame(&ce2, &reg, Some(&mut engine));
+            let _ = parse_exchange_frame(&ce2, &reg, Some(engine));
         };
         median_ms(&mut run)
     };
@@ -868,15 +1173,22 @@ fn benchmark_wallet_ocr_v6() {
     };
 
     let report = serde_json::json!({
-        "bundle": bundle_dir.display().to_string(),
+        "bundle": bundle_label,
         "ce2Pass": ce2_pass,
         "ratioPass": ratio_pass,
+        "exactHits": exact_hits,
+        "hybridExactHits": hybrid_exact_hits,
+        "expectedCards": expected_cards,
+        "detectedCards": detected_cards,
+        "trueExtraCards": true_extra_cards,
         "templateAvailable": template_available,
         "templateCoverageMissing": missing_digits,
         "templateSources": ["ihave2.png", "ihave.jpg"],
-        "walletImages": [ihave_score, ihave1_score, ihave2_score],
+        "walletImages": wallet_images,
         "medianMs": {
             "ihave.jpg": ihave_ms,
+            "ihave1.png": ihave1_ms,
+            "ihave2.png": ihave2_ms,
             "CE2.png": ce2_ms,
             "ratio.png": ratio_ms,
         },
@@ -884,4 +1196,45 @@ fn benchmark_wallet_ocr_v6() {
         "bundleBytes": bundle_bytes,
     });
     println!("HW_OCR_RESULT {report}");
+    report
+}
+
+/// Model-backed comparison of the production PP-OCRv4 hybrid pipeline.
+#[test]
+#[ignore]
+fn benchmark_ocr_production() {
+    let dir = resolve_models_dir("").expect("staged PP-OCRv4 models in src-tauri/models/");
+    let mut engine = OcrEngine::load(&dir)
+        .unwrap_or_else(|e| panic!("Failed loading production models {}: {e}", dir.display()));
+    let bundle_bytes: u64 = ["ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx"]
+        .iter()
+        .filter_map(|name| std::fs::metadata(dir.join(name)).ok().map(|m| m.len()))
+        .sum();
+    let _ = run_ocr_benchmark(&mut engine, &format!("production-v4 ({})", dir.display()), bundle_bytes);
+}
+
+/// Model-backed comparison of one PP-OCRv6 bundle. `HW_OCR_BUNDLE` must point at a directory with
+/// `det.onnx`, `rec.onnx` and `dict.txt`; a missing or unusable bundle is a failure, never a skip.
+#[test]
+#[ignore]
+fn benchmark_wallet_ocr_v6() {
+    let bundle = std::env::var("HW_OCR_BUNDLE").unwrap_or_default();
+    assert!(
+        !bundle.trim().is_empty(),
+        "HW_OCR_BUNDLE must be set to the PP-OCRv6 bundle directory (det.onnx/rec.onnx/dict.txt)"
+    );
+    let bundle_dir = PathBuf::from(bundle.trim());
+    let mut engine = OcrEngine::load_v6(&bundle_dir)
+        .unwrap_or_else(|e| panic!("Failed loading bundle {}: {e}", bundle_dir.display()));
+
+    let bundle_bytes: u64 = ["det.onnx", "rec.onnx", "dict.txt"]
+        .iter()
+        .map(|name| {
+            std::fs::metadata(bundle_dir.join(name))
+                .unwrap_or_else(|e| panic!("bundle file {name}: {e}"))
+                .len()
+        })
+        .sum();
+
+    let _ = run_ocr_benchmark(&mut engine, &bundle_dir.display().to_string(), bundle_bytes);
 }

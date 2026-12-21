@@ -348,6 +348,15 @@ export interface CalibrationState {
   isBlackFrame?: boolean;
 }
 
+export interface WalletScrollScanStatus {
+  active: boolean;
+  phase: 'idle' | 'capturing' | 'merging' | 'done' | 'error' | string;
+  pagesCaptured: number;
+  pagesProcessed: number;
+  itemsFound: number;
+  message: string;
+}
+
 export interface OverlayPayload {
   visible: boolean;
   altHeld: boolean;
@@ -358,6 +367,7 @@ export interface OverlayPayload {
   pinnedBook?: LiveOrderBook | null;
   pathways: FlipPathway[];
   tradePlan?: TradePlan | null;
+  walletScroll?: WalletScrollScanStatus | null;
 }
 
 export interface IconHashEntry {

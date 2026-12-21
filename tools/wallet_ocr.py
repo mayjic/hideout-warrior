@@ -496,13 +496,24 @@ def run_benchmark(bundle: Path, repo_root: Path) -> dict | None:
     return None
 
 
+def report_wallet_totals(report: dict) -> tuple[int, int, int] | None:
+    if all(isinstance(report.get(k), int) for k in ("exactHits", "expectedCards", "detectedCards")):
+        return (report["exactHits"], report["expectedCards"], report["detectedCards"])
+    images = report.get("walletImages")
+    if isinstance(images, list) and images:
+        exact = sum(int(img.get("ctcCorrect", 0)) for img in images if isinstance(img, dict))
+        expected = sum(int(img.get("expected", 0)) for img in images if isinstance(img, dict))
+        detected = sum(int(img.get("detected", 0)) for img in images if isinstance(img, dict))
+        return (exact, expected, detected)
+    return None
+
+
 def valid_report(report: dict | None) -> bool:
     if not isinstance(report, dict):
         return False
-    for key in ("ce2Pass", "ratioPass", "exactHits", "expectedCards", "detectedCards"):
-        if key not in report:
-            return False
-    return all(isinstance(report[k], int) for k in ("exactHits", "expectedCards", "detectedCards"))
+    if "ce2Pass" not in report or "ratioPass" not in report:
+        return False
+    return report_wallet_totals(report) is not None
 
 
 def cmd_select(args) -> None:
@@ -521,12 +532,21 @@ def cmd_select(args) -> None:
         ok = valid_report(report)
         results.append({"tier": tier, "bundle": bundle, "report": report, "valid": ok})
         if ok:
+            exact, expected, detected = report_wallet_totals(report)
             print(
                 f"{tier}: ce2 {'pass' if report['ce2Pass'] else 'FAIL'} "
                 f"ratio {'pass' if report['ratioPass'] else 'FAIL'} "
-                f"exact {report['exactHits']}/{report['expectedCards']} "
-                f"(detected {report['detectedCards']})"
+                f"exact {exact}/{expected} "
+                f"(detected {detected})"
             )
+            for img in report.get("walletImages", []):
+                if isinstance(img, dict):
+                    print(
+                        f"  - {img.get('label', '?')}: "
+                        f"ctc {img.get('ctcCorrect', 0)}/{img.get('expected', 0)} "
+                        f"(det {img.get('detected', 0)}, wrong {img.get('ctcIncorrectNonempty', 0)}, "
+                        f"missed {img.get('missed', 0)}, extra {img.get('extra', 0)})"
+                    )
         else:
             print(f"{tier}: benchmark report unusable")
 
@@ -540,9 +560,9 @@ def cmd_select(args) -> None:
         return
 
     def accuracy(row: dict) -> tuple[int, int]:
-        rep = row["report"]
-        denom = max(rep["expectedCards"], rep["detectedCards"], 1)
-        return (rep["exactHits"], denom)
+        exact, expected, detected = report_wallet_totals(row["report"])
+        denom = max(expected, detected, 1)
+        return (exact, denom)
 
     best = eligible[0]
     for row in eligible[1:]:

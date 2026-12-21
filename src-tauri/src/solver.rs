@@ -1320,18 +1320,28 @@ pub fn find_multi_hop_opportunities(
         }
 
         let mut curr_qty = start_qty as u64;
+        let mut deployed_start_qty = curr_qty;
         let mut legs = Vec::with_capacity(cycle.len());
         let mut warnings = Vec::new();
         let mut total_gold = 0u64;
         let mut valid_chain = true;
 
-        for &eidx in &cycle {
+        for (leg_idx, &eidx) in cycle.iter().enumerate() {
             let e = &edges[eidx];
             let next_qty = ((curr_qty as f64) * e.rate).floor() as u64;
             if next_qty == 0 {
                 valid_chain = false;
                 break;
             }
+            let leg_have_qty = if leg_idx == 0 {
+                let spent = (((next_qty as f64) / e.rate - 1e-9).ceil() as u64)
+                    .max(1)
+                    .min(curr_qty);
+                deployed_start_qty = spent;
+                spent
+            } else {
+                curr_qty
+            };
             let gold = if e.gold_per_unit_to > 0 {
                 (e.gold_per_unit_to.saturating_mul(next_qty)).max(25)
             } else {
@@ -1357,7 +1367,7 @@ pub fn find_multi_hop_opportunities(
                 to_asset: e.to_asset.clone(),
                 source: e.source.clone(),
                 want_qty: next_qty,
-                have_qty: curr_qty,
+                have_qty: leg_have_qty,
                 rate: e.rate,
                 gold_cost: gold,
                 queue_depth: e.queue_depth,
@@ -1370,7 +1380,7 @@ pub fn find_multi_hop_opportunities(
             continue;
         }
 
-        let input_qty = start_qty;
+        let input_qty = deployed_start_qty as f64;
         let output_qty = curr_qty as f64;
         let profit_qty = output_qty - input_qty;
         if profit_qty <= 0.0 {

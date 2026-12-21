@@ -350,6 +350,8 @@ impl OcrEngine {
         } else {
             1.0
         };
+        let max_side = h.max(w).max(1.0);
+        let ratio = ratio.min(1152.0 / max_side);
         let resize_h = ((((h * ratio) / 32.0).round() * 32.0) as u32).max(32);
         let resize_w = ((((w * ratio) / 32.0).round() * 32.0) as u32).max(32);
 
@@ -509,9 +511,47 @@ impl OcrEngine {
         self.recognize_slices(&refs, digits_only)
     }
 
+    /// Runs CTC recognition directly on pre-cropped single-line ROIs, bypassing DBNet detection.
+    pub fn recognize_line_crops(
+        &mut self,
+        crops: &[RgbImage],
+        digits_only: bool,
+    ) -> Result<Vec<(String, f32)>, String> {
+        self.recognize_crops_batched(crops, digits_only)
+    }
+
+    /// OCRs a batch of masked stack-count / integer crops in one recognizer pass.
+    pub fn recognize_stack_counts_batched(
+        &mut self,
+        imgs: &[RgbImage],
+    ) -> Result<Vec<Option<u64>>, String> {
+        let mut out = vec![None; imgs.len()];
+        let mut valid_indices: Vec<usize> = Vec::with_capacity(imgs.len());
+        let mut valid_refs: Vec<&RgbImage> = Vec::with_capacity(imgs.len());
+        for (idx, img) in imgs.iter().enumerate() {
+            if img.width() >= 2 && img.height() >= 2 {
+                valid_indices.push(idx);
+                valid_refs.push(img);
+            }
+        }
+        if valid_refs.is_empty() {
+            return Ok(out);
+        }
+        let rec = self.recognize_slices(&valid_refs, true)?;
+        for (idx, (text, conf)) in valid_indices.into_iter().zip(rec.into_iter()) {
+            if conf < 0.45 {
+                continue;
+            }
+            let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+            out[idx] = digits.parse::<u64>().ok().filter(|v| *v > 0);
+        }
+        Ok(out)
+    }
+
     /// OCRs one masked stack-count badge. CTC is restricted to blank + ASCII digits + comma so a
     /// badge cannot decode as a name; commas are stripped, and empty/overflow/zero/unsure
     /// readings return `Ok(None)` rather than a guessed count.
+    #[allow(dead_code)]
     pub(crate) fn recognize_stack_count(&mut self, img: &RgbImage) -> Result<Option<u64>, String> {
         if img.width() < 2 || img.height() < 2 {
             return Ok(None);
@@ -701,63 +741,7 @@ fn enhance_tooltip_contrast(img: &RgbImage) -> RgbImage {
     out
 }
 
-const CANONICAL_CURRENCIES: &[&str] = &[
-    "Divine Orb",
-    "Exalted Orb",
-    "Chaos Orb",
-    "Mirror of Kalandra",
-    "Orb of Annulment",
-    "Orb of Chance",
-    "Orb of Alchemy",
-    "Regal Orb",
-    "Vaal Orb",
-    "Fracturing Orb",
-    "Hinekora's Lock",
-    "Perfect Jeweller's Orb",
-    "Greater Jeweller's Orb",
-    "Lesser Jeweller's Orb",
-    "Greater Orb of Augmentation",
-    "Perfect Orb of Augmentation",
-    "Greater Orb of Transmutation",
-    "Greater Regal Orb",
-    "Perfect Regal Orb",
-    "Artificer's Shard",
-    "Scroll of Wisdom",
-    "Gnawed Rib",
-    "Gemcutter's Prism",
-    "Glassblower's Bauble",
-    "Armourer's Scrap",
-    "Blacksmith's Whetstone",
-    "Arcanist's Etcher",
-    "Artificer's Orb",
-    "Orb of Augmentation",
-    "Orb of Transmutation",
-    "Chance Shard",
-    "Regal Shard",
-    "Breach Splinter",
-    "Simulacrum Splinter",
-    "An Audience with the King",
-    "Omen of Whittling",
-    "Omen of Dextral Erasure",
-    "Omen of Sinistral Erasure",
-    "Omen of Corruption",
-    "Omen of Amelioration",
-    "Soul Core of Azcapa",
-    "Soul Core of Citaqualotl",
-    "Soul Core of Zalatl",
-    "Adaptive Catalyst",
-    "Flesh Catalyst",
-    "Neural Catalyst",
-    "Carapace Catalyst",
-    "Reaver Catalyst",
-    "Sibilant Catalyst",
-    "Skittering Catalyst",
-    "Chayula's Catalyst",
-    "Esh's Catalyst",
-    "Tul's Catalyst",
-    "Uul-Netol's Catalyst",
-    "Xoph's Catalyst",
-];
+use crate::currency_catalog_names::CANONICAL_CURRENCIES;
 
 fn edit_distance(a: &str, b: &str) -> usize {
     let ab: Vec<char> = a.chars().collect();
@@ -776,11 +760,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[n]
 }
 
-/// Whole-token tier flags `[greater, perfect, lesser, shard]`. A fuzzy candidate must agree on all
-/// four, so `Perfect Chaos Orb` can never resolve to `Chaos Orb` and shards never mix with orbs.
-fn tier_flags(text: &str) -> [bool; 4] {
+/// Whole-token tier/family flags `[greater, perfect, lesser, shard, essence, catalyst, omen, core]`.
+/// A fuzzy candidate must agree on all flags so tiers and item families never cross-contaminate.
+fn tier_flags(text: &str) -> [bool; 8] {
     let low = text.to_ascii_lowercase();
-    let mut flags = [false; 4];
+    let mut flags = [false; 8];
     for tok in low.split_whitespace() {
         match tok {
             "greater" => flags[0] = true,
@@ -789,6 +773,14 @@ fn tier_flags(text: &str) -> [bool; 4] {
             _ => {
                 if tok.starts_with("shard") {
                     flags[3] = true;
+                } else if tok.starts_with("essence") {
+                    flags[4] = true;
+                } else if tok.starts_with("catalyst") {
+                    flags[5] = true;
+                } else if tok.starts_with("omen") {
+                    flags[6] = true;
+                } else if tok.starts_with("core") {
+                    flags[7] = true;
                 }
             }
         }
@@ -796,8 +788,8 @@ fn tier_flags(text: &str) -> [bool; 4] {
     flags
 }
 
-fn canonical_with_flags() -> &'static [(&'static str, [bool; 4])] {
-    static TABLE: std::sync::LazyLock<Vec<(&'static str, [bool; 4])>> =
+fn canonical_with_flags() -> &'static [(&'static str, [bool; 8])] {
+    static TABLE: std::sync::LazyLock<Vec<(&'static str, [bool; 8])>> =
         std::sync::LazyLock::new(|| {
             CANONICAL_CURRENCIES
                 .iter()
@@ -807,29 +799,107 @@ fn canonical_with_flags() -> &'static [(&'static str, [bool; 4])] {
     TABLE.as_slice()
 }
 
+fn strip_alnum_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn digit_signature(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
 fn fuzzy_match_currency(cleaned: &str) -> Option<&'static str> {
     let norm = cleaned.to_ascii_lowercase();
     if norm.len() < 4 {
         return None;
     }
+    let norm_digits = digit_signature(&norm);
+    let norm_has_level = norm.contains("level");
+    let norm_compact = strip_alnum_lower(&norm);
+    // Exact compact match handles merged DBNet words (e.g. "GreaterOrbof Transmutation").
+    for &(cand, _) in canonical_with_flags() {
+        let cn = cand.to_ascii_lowercase();
+        if norm == cn || (!norm_compact.is_empty() && strip_alnum_lower(&cn) == norm_compact) {
+            return Some(cand);
+        }
+    }
+
     let wanted = tier_flags(&norm);
+    let min_sim = if norm.len() < 10 { 0.76 } else { 0.70 };
     let mut best: Option<(&'static str, f32)> = None;
+    let mut tied = false;
     for &(cand, cand_flags) in canonical_with_flags() {
-        if cand_flags != wanted {
+        let cand_digits = digit_signature(cand);
+        if cand_flags != wanted || ((!cand_digits.is_empty() || norm_has_level) && cand_digits != norm_digits) {
             continue;
         }
         let cn = cand.to_ascii_lowercase();
-        if norm == cn {
-            return Some(cand);
-        }
         let max_len = norm.len().max(cn.len()) as f32;
         let dist = edit_distance(&norm, &cn) as f32;
         let sim = 1.0 - (dist / max_len);
-        if sim >= 0.65 && best.map(|(_, bs)| sim > bs).unwrap_or(true) {
-            best = Some((cand, sim));
+        if sim < min_sim {
+            continue;
+        }
+        match best {
+            None => {
+                best = Some((cand, sim));
+                tied = false;
+            }
+            Some((_, bs)) if sim > bs + 1e-4 => {
+                best = Some((cand, sim));
+                tied = false;
+            }
+            Some((_, bs)) if (sim - bs).abs() <= 1e-4 => {
+                tied = true;
+            }
+            _ => {}
         }
     }
-    best.map(|(c, _)| c)
+    if !tied && best.is_some() {
+        return best.map(|(c, _)| c);
+    }
+
+    // Fallback compact match (ignores dropped spaces and 1-char OCR typos like "Catalvst" or "Lessereweller's").
+    // Requires high similarity (>= 0.84) and strict uniqueness so distinct tiers never collide.
+    if norm_compact.len() < 8 {
+        return None;
+    }
+    let mut c_best: Option<(&'static str, f32)> = None;
+    let mut c_tied = false;
+    for &(cand, _) in canonical_with_flags() {
+        let cand_digits = digit_signature(cand);
+        if (!cand_digits.is_empty() || norm_has_level) && cand_digits != norm_digits {
+            continue;
+        }
+        let cc = strip_alnum_lower(cand);
+        let max_len = norm_compact.len().max(cc.len()) as f32;
+        let dist = edit_distance(&norm_compact, &cc) as f32;
+        let sim = 1.0 - (dist / max_len);
+        if sim < 0.84 {
+            continue;
+        }
+        match c_best {
+            None => {
+                c_best = Some((cand, sim));
+                c_tied = false;
+            }
+            Some((_, bs)) if sim > bs + 1e-4 => {
+                c_best = Some((cand, sim));
+                c_tied = false;
+            }
+            Some((_, bs)) if (sim - bs).abs() <= 1e-4 => {
+                c_tied = true;
+            }
+            _ => {}
+        }
+    }
+    if c_tied {
+        None
+    } else {
+        c_best.map(|(c, _)| c)
+    }
 }
 
 /// Label cleanup without any fuzzy correction: symbols, leading stack counts and camel-case
@@ -838,11 +908,15 @@ pub fn cleanup_currency_label(raw: &str) -> String {
     static SYMBOLS_RE: OnceLock<Regex> = OnceLock::new();
     static STACK_RE: OnceLock<Regex> = OnceLock::new();
     static CAMEL_RE: OnceLock<Regex> = OnceLock::new();
+    static POSS_RE: OnceLock<Regex> = OnceLock::new();
+    static GARBAGE_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
     let sym = SYMBOLS_RE
         .get_or_init(|| Regex::new(r"[★☆✦✧●•·◆◇■□▸►▶✕✖×|\[\](){}]").unwrap());
     let stk = STACK_RE.get_or_init(|| Regex::new(r"^\s*\d[\d,.\s]*\s+").unwrap());
     let camel = CAMEL_RE
         .get_or_init(|| Regex::new(r"([a-z])(Orb|Shard|Splinter|Catalyst|Core|Lock|Prism|Bauble|Scrap|Etcher)\b").unwrap());
+    let poss = POSS_RE.get_or_init(|| Regex::new(r"([a-z]'s)([A-Z])").unwrap());
+    let gpref = GARBAGE_PREFIX_RE.get_or_init(|| Regex::new(r"^[a-z]{2,6}\.\s+").unwrap());
 
     // Strip non-ASCII CJK/garbage before symbol & stack cleanup
     let ascii_only: String = raw
@@ -852,7 +926,10 @@ pub fn cleanup_currency_label(raw: &str) -> String {
     let no_sym = sym.replace_all(&ascii_only, " ");
     let no_stk = stk.replace(&no_sym, "");
     let spaced = camel.replace_all(&no_stk, "$1 $2");
-    let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let spaced = poss.replace_all(&spaced, "$1 $2");
+    let trimmed = spaced.trim_start();
+    let no_gpref = gpref.replace(trimmed, "");
+    let collapsed = no_gpref.split_whitespace().collect::<Vec<_>>().join(" ");
 
     collapsed
 }
@@ -1062,6 +1139,29 @@ pub fn parse_order_book(boxes: &[DetectedBox]) -> ParsedOrderBook {
         }
     }
 
+    // Issue I2 guard: reject tiers whose ratio magnitude deviates >8x from the order book median
+    // (catches dropped decimal points such as `1:108.50` misread as `1:10850`).
+    let total_tiers = available.len() + competing.len();
+    if total_tiers >= 3 {
+        let tier_mag = |t: &TierPayload| -> f64 { (t.right / t.left).max(t.left / t.right) };
+        let mut mags: Vec<f64> = available
+            .iter()
+            .chain(competing.iter())
+            .map(tier_mag)
+            .filter(|m| m.is_finite() && *m > 0.0)
+            .collect();
+        if mags.len() >= 3 {
+            mags.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let med_mag = mags[mags.len() / 2];
+            let keep = |t: &TierPayload| -> bool {
+                let m = tier_mag(t);
+                m.is_finite() && m <= med_mag * 8.0 && m >= med_mag / 8.0
+            };
+            available.retain(keep);
+            competing.retain(keep);
+        }
+    }
+
     ParsedOrderBook {
         available,
         competing,
@@ -1077,6 +1177,26 @@ mod tests {
         assert_eq!(clean_currency_label("福 DivineOrb"), "Divine Orb");
         assert_eq!(clean_currency_label("12 ExaItedOrb"), "Exalted Orb");
         assert_eq!(clean_currency_label("ChaosOrb"), "Chaos Orb");
+    }
+
+    #[test]
+    fn fuzzy_match_respects_digit_signatures_for_leveled_items() {
+        assert_eq!(
+            clean_currency_label("Uncut Skill Gem (LeveI 18)"),
+            "Uncut Skill Gem (Level 18)"
+        );
+        assert_eq!(
+            clean_currency_label("Uncut Skill Gem (Level 18)"),
+            "Uncut Skill Gem (Level 18)"
+        );
+        assert_ne!(
+            clean_currency_label("Uncut Skill Gem (Level 18)"),
+            "Uncut Skill Gem (Level 19)"
+        );
+        assert_ne!(
+            clean_currency_label("Uncut Skill Gem (Level 18)"),
+            "Uncut Skill Gem (Level 13)"
+        );
     }
 
     #[test]
@@ -1102,5 +1222,21 @@ mod tests {
         let parsed = parse_order_book(&boxes);
         assert_eq!(parsed.available.len(), 2);
         assert_eq!(parsed.competing.len(), 1);
+    }
+
+    #[test]
+    fn order_book_drops_hundredfold_lost_decimal_outlier() {
+        let boxes = vec![
+            DetectedBox { bbox: [10, 10, 120, 28], text: "AVAILABLE TRADES".into(), confidence: 0.99 },
+            DetectedBox { bbox: [10, 40, 120, 58], text: "1:108.80 20".into(), confidence: 0.95 },
+            DetectedBox { bbox: [10, 62, 120, 80], text: "1:109 98".into(), confidence: 0.94 },
+            DetectedBox { bbox: [10, 120, 120, 138], text: "COMPETING TRADES".into(), confidence: 0.99 },
+            DetectedBox { bbox: [10, 150, 120, 168], text: "1:10850 434".into(), confidence: 0.85 },
+            DetectedBox { bbox: [10, 172, 120, 190], text: "1:108 3888".into(), confidence: 0.94 },
+        ];
+        let parsed = parse_order_book(&boxes);
+        assert_eq!(parsed.available.len(), 2);
+        assert_eq!(parsed.competing.len(), 1);
+        assert!((parsed.competing[0].right - 108.0).abs() < 1e-6);
     }
 }

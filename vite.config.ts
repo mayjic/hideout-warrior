@@ -14,6 +14,9 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    watch: {
+      ignored: ['**/src-tauri/**', '**/tests/**'],
+    },
     proxy: {
       '/api': {
         target: `http://127.0.0.1:${process.env.HW_BACKEND_PORT || '8765'}`,

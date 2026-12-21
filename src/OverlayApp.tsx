@@ -61,6 +61,41 @@ export function OverlayApp() {
   const [drag, setDrag] = useState<DragBox | null>(null);
   const [selectedRect, setSelectedRect] = useState<ScreenRect | null>(null);
   const lingerTimerRef = useRef<number | null>(null);
+  const prevScrollPagesRef = useRef<number>(0);
+
+  // Subtle eyes-free audio tick each time Scroll-to-Scan captures a new settled page
+  useEffect(() => {
+    const scroll = overlay.walletScroll;
+    if (!scroll || !scroll.active) {
+      prevScrollPagesRef.current = 0;
+      return;
+    }
+    if (scroll.pagesCaptured > prevScrollPagesRef.current) {
+      prevScrollPagesRef.current = scroll.pagesCaptured;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const now = ctx.currentTime;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(987.77, now);
+          gain.gain.setValueAtTime(0.055, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.09);
+          window.setTimeout(() => void ctx.close().catch(() => {}), 150);
+        }
+      } catch {
+        // Ignore WebView audio autoplay restrictions
+      }
+    }
+  }, [overlay.walletScroll?.active, overlay.walletScroll?.pagesCaptured]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -399,6 +434,26 @@ export function OverlayApp() {
               <span className="h-2 w-2 rounded-full bg-[#10b981] shadow-[0_0_8px_rgba(16,185,129,0.7)]" />
               <span>Hideout Warrior Active</span>
             </>
+          )}
+        </div>
+      )}
+
+      {/* Live Scroll-to-Scan (F7) Page Counter Pill */}
+      {overlay.walletScroll?.active && (
+        <div className="flex items-center gap-2.5 rounded-full border border-[#d4af37]/65 bg-[#09090b]/95 px-3.5 py-1.5 text-[11.5px] font-medium text-[#fafafa] shadow-[0_8px_28px_rgba(0,0,0,0.75)] backdrop-blur-md">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-[#e5c354] shadow-[0_0_10px_rgba(229,195,84,0.85)]" />
+          {overlay.walletScroll.phase === 'merging' ? (
+            <span className="text-[#f6e08b]">
+              Scroll-to-Scan &middot; Finishing OCR ({overlay.walletScroll.pagesProcessed}/
+              {overlay.walletScroll.pagesCaptured} pages)&hellip;
+            </span>
+          ) : (
+            <span>
+              <strong className="text-[#e5c354]">Scroll-to-Scan</strong> &middot; Page{' '}
+              <strong className="mono text-[#34d399]">{overlay.walletScroll.pagesCaptured}</strong>{' '}
+              ({overlay.walletScroll.itemsFound} items) &mdash; scroll slowly,{' '}
+              <strong className="text-[#e5c354]">F7</strong> to finish
+            </span>
           )}
         </div>
       )}
