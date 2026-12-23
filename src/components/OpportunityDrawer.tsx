@@ -50,8 +50,10 @@ export function OpportunityDrawer({
 
   useEffect(() => {
     if (!pair) return;
-    setSimAmount(Math.max(1, Math.round(budgetAmount || 100)));
-    setSimCurrency(budgetCurrency || 'exalted');
+    const firstLeg = pair.legs?.[0];
+    const conversion = pair.executionPlan?.steps.find((step) => step.kind === 'convert');
+    setSimAmount(Math.max(1, conversion?.haveQty ?? pair.executionPlan?.startBudgetInt ?? budgetAmount));
+    setSimCurrency(conversion ? budgetCurrency : firstLeg?.haveAsset ?? budgetCurrency);
     setPlan(pair.executionPlan ?? null);
     setHistoryValues(pair.priceHistory ?? []);
     void api
@@ -202,6 +204,9 @@ export function OpportunityDrawer({
                 <option value="exalted">Exalted Orb</option>
                 <option value="chaos">Chaos Orb</option>
                 <option value="divine">Divine Orb</option>
+                {pair.legs?.[0] && !['exalted', 'chaos', 'divine'].includes(pair.legs[0].haveAsset) && (
+                  <option value={pair.legs[0].haveAsset}>{pair.legs[0].haveName}</option>
+                )}
               </Select>
             </div>
             <div>
@@ -273,7 +278,7 @@ export function OpportunityDrawer({
         {/* Whole-Integer Execution Steps */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between text-[12px] font-semibold text-[#fafafa]">
-            <span>Whole-Integer Execution Plan</span>
+            <span>Whole-Integer Execution Plan{plan ? ` · ${formatInt(plan.totalGold)} gold estimated` : ''}</span>
             {loading && <span className="text-[11px] text-[#71717a]">Simulating...</span>}
           </div>
           {(plan?.steps ?? []).map((s) => (

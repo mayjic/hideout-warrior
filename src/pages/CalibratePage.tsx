@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -51,6 +51,8 @@ export function CalibratePage({
   onSaveConfig,
   onNotify,
 }: CalibratePageProps) {
+  const [displays, setDisplays] = useState<Array<{ id: string; bounds: ScreenRect; primary: boolean }>>([]);
+  useEffect(() => { void api.getCaptureDisplays().then(setDisplays).catch(() => setDisplays([])); }, []);
   const [activeTab, setActiveTab] = useState<CalibrateTab>('exchange');
   const [previewHeight, setPreviewHeight] = useState<number>(runtime.windowHeight || 1440);
   const [testingAnchor, setTestingAnchor] = useState(false);
@@ -125,6 +127,14 @@ export function CalibratePage({
 
   return (
     <div className="flex flex-col gap-[18px]">
+      <div className="flex flex-wrap items-center gap-3">
+        <label htmlFor="capture-display">Capture target</label>
+        <Select id="capture-display" value={config.captureDisplayId ?? ''} onChange={(e) => void onSaveConfig({ ...config, captureDisplayId: e.target.value })}>
+          <option value="">Auto: PoE 2 window</option>
+          {displays.map((display, index) => <option key={display.id} value={display.id}>Display {index + 1}{display.primary ? ' (Primary)' : ''} — {display.bounds.w}×{display.bounds.h} ({display.bounds.x}, {display.bounds.y})</option>)}
+          {config.captureDisplayId && !displays.some((d) => d.id === config.captureDisplayId) && <option value={config.captureDisplayId}>Selected display unavailable</option>}
+        </Select>
+      </div>
       <Tabs<CalibrateTab>
         value={activeTab}
         onChange={setActiveTab}

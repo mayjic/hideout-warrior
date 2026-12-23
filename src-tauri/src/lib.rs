@@ -13,10 +13,10 @@ pub mod solver;
 pub mod storage;
 pub mod updater;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -36,10 +36,11 @@ use crate::ai_mcp::{
     AdvisorChatResponse, ChatMessage, McpSnapshot,
 };
 use crate::capture::{
-    capture_fullscreen_rgb, capture_region_rgb, find_poe2_client_bounds, focused_poe2_client_bounds,
-    get_primary_monitor_bounds, get_virtual_screen_bounds, is_alt_held, is_image_mostly_black,
-    save_debug_snapshot as save_debug_png, set_exclude_from_capture, set_window_bounds_topmost,
-    show_window_topmost_noactivate, ScreenRect,
+    capture_fullscreen_rgb, capture_region_rgb, find_poe2_client_bounds,
+    focused_poe2_client_bounds, get_virtual_screen_bounds, is_alt_held,
+    is_image_mostly_black, resolve_capture_target, save_debug_snapshot as save_debug_png,
+    set_exclude_from_capture, set_window_bounds_topmost, show_window_topmost_noactivate,
+    CaptureDisplay, ScreenRect,
 };
 use crate::discord_board::{
     build_board_embed, prefetch_board_icons, publish_board, render_market_board_png,
@@ -47,9 +48,9 @@ use crate::discord_board::{
 use crate::exchange_parser::{
     alt_tooltip_rect, anchor_from_image, find_exchange_panel, find_exchange_panel_in_header,
     has_alt_tooltip_overlap, has_exchange_panel_header, merge_wallet_scan_frames,
-    parse_anchored_exchange_frame, slot_cell_rect,
-    scan_i_have_picker as scan_picker_from_image, thumbnail_mean_abs_diff, top_have_rect,
-    top_want_rect, viewport_thumbnail_luma, ObservedSlot, WalletSeedCandidate,
+    parse_anchored_exchange_frame, scan_i_have_picker as scan_picker_from_image, slot_cell_rect,
+    thumbnail_mean_abs_diff, top_have_rect, top_want_rect, viewport_thumbnail_luma, ObservedSlot,
+    WalletSeedCandidate,
 };
 use crate::icon_hash::IconHashRegistry;
 use crate::ledger::{LedgerEngine, WalletSummary};
@@ -66,26 +67,23 @@ use crate::solver::{
     build_trade_plan, estimate_poe2_gold_fee, fill_bridge, simulate_route_execution,
     solve_live_book_pathways, FlipPathway, LiveOrderBook, RouteLegInput, TradePlan,
 };
-use crate::storage::{
-    init_logging, AppConfig, DataPaths, Database, RectOverride,
-};
-use crate::updater::{
-    check_github_release, cleanup_old_exe_on_boot, download_and_self_swap,
-};
+use crate::storage::{init_logging, AppConfig, DataPaths, Database, RectOverride};
+use crate::updater::{check_github_release, cleanup_old_exe_on_boot, download_and_self_swap};
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn verify_sqlite_backup(path: &std::path::Path) -> Result<String, String> {
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("Failed to open backup '{}': {}", path.display(), e))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("Failed to open backup '{}': {}", path.display(), e))?;
     let res: String = conn
         .query_row("PRAGMA quick_check;", [], |row| row.get(0))
         .map_err(|e| format!("Integrity check failed: {}", e))?;
     if res.eq_ignore_ascii_case("ok") {
-        Ok(format!("Backup {} verified OK", path.file_name().and_then(|n| n.to_str()).unwrap_or("db")))
+        Ok(format!(
+            "Backup {} verified OK",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("db")
+        ))
     } else {
         Err(format!("Backup check returned: {}", res))
     }
@@ -214,6 +212,7 @@ pub struct AppState {
     pub ledger: Mutex<LedgerEngine>,
     pub ocr: Mutex<Option<OcrEngine>>,
     pub market: MarketFetcher,
+    market_refresh_lock: tokio::sync::Mutex<()>,
     pub opportunities: Mutex<Vec<MarketPair>>,
     pub source_health: Mutex<Vec<SourceHealth>>,
     pub available_leagues: Mutex<Vec<LeagueInfo>>,
@@ -260,7 +259,10 @@ impl ExchangeAutoWake {
     }
 
     fn capture_board(&mut self, client: ScreenRect) -> Option<(RgbImage, ScreenRect)> {
-        if self.candidate.is_some_and(|(previous, _)| previous != client) {
+        if self
+            .candidate
+            .is_some_and(|(previous, _)| previous != client)
+        {
             *self = Self::default();
         }
         if !self.awake {
@@ -275,7 +277,9 @@ impl ExchangeAutoWake {
         }
         let (_, panel) = self.candidate?;
         let rect = ScreenRect::new(client.x + panel.x, client.y + panel.y, panel.w, panel.h);
-        let img = capture_region_rgb(rect).ok().filter(has_exchange_panel_header);
+        let img = capture_region_rgb(rect)
+            .ok()
+            .filter(has_exchange_panel_header);
         if img.is_none() {
             *self = Self::default();
         }
@@ -332,7 +336,8 @@ fn to_rect_override(r: ScreenRect) -> RectOverride {
 fn validate_bridge_ttl(cfg: &AppConfig) -> Result<(), String> {
     if !(1..=60).contains(&cfg.bridge_proof_ttl_minutes) {
         return Err(
-            "Bridge proof freshness must be a whole number of minutes between 1 and 60.".to_string(),
+            "Bridge proof freshness must be a whole number of minutes between 1 and 60."
+                .to_string(),
         );
     }
     Ok(())
@@ -402,7 +407,11 @@ fn better_bridge_candidate<'a>(
 
 /// One direct market conversion `from_asset -> to_asset`: a directed GGG leg first, then a Scout
 /// spread pair (reciprocal when the held asset is its quote). Multihop pairs are ignored.
-fn direct_bridge_rate(market: &[MarketPair], from_asset: &str, to_asset: &str) -> Option<(f64, String)> {
+fn direct_bridge_rate(
+    market: &[MarketPair],
+    from_asset: &str,
+    to_asset: &str,
+) -> Option<(f64, String)> {
     let mut ggg: Option<(f64, f64, &str)> = None;
     let mut scout: Option<(f64, f64, &str)> = None;
     for pair in market {
@@ -421,7 +430,8 @@ fn direct_bridge_rate(market: &[MarketPair], from_asset: &str, to_asset: &str) -
                 if !rate.is_finite() || rate <= 0.0 {
                     continue;
                 }
-                ggg = better_bridge_candidate(ggg, (rate, pair.hourly_volume_div, pair.id.as_str()));
+                ggg =
+                    better_bridge_candidate(ggg, (rate, pair.hourly_volume_div, pair.id.as_str()));
             }
         } else if source.contains("SCOUT") {
             let rate = if pair.base_asset.eq_ignore_ascii_case(from_asset)
@@ -442,7 +452,8 @@ fn direct_bridge_rate(market: &[MarketPair], from_asset: &str, to_asset: &str) -
             if !rate.is_finite() || rate <= 0.0 {
                 continue;
             }
-            scout = better_bridge_candidate(scout, (rate, pair.hourly_volume_div, pair.id.as_str()));
+            scout =
+                better_bridge_candidate(scout, (rate, pair.hourly_volume_div, pair.id.as_str()));
         }
     }
     ggg.map(|(rate, _, _)| (rate, "GGG_1H".to_string()))
@@ -489,7 +500,10 @@ fn build_discord_preview_json(
 }
 
 impl AppState {
-    pub fn init(data_dir_override: Option<&str>, dist_dir: Option<PathBuf>) -> Result<Arc<Self>, String> {
+    pub fn init(
+        data_dir_override: Option<&str>,
+        dist_dir: Option<PathBuf>,
+    ) -> Result<Arc<Self>, String> {
         let paths = DataPaths::resolve(data_dir_override)?;
         let _guard = init_logging(&paths.logs_dir);
         let db = Database::open(&paths.db_path, &paths.backups_dir)?;
@@ -512,40 +526,40 @@ impl AppState {
         // Hydrate multi-asset ledger from SQLite
         let mut ledger = LedgerEngine::new();
         if let (Ok(bals), Ok(jrn)) = (db.load_wallet_balances(), db.load_journal_entries(200)) {
-                let balances = bals
-                    .into_iter()
-                    .map(|b| crate::ledger::AssetBalance {
-                        asset_id: b.asset_id,
-                        display_name: b.display_name,
-                        free_qty: b.free_qty,
-                        locked_qty: b.locked_qty,
-                        avg_cost_ex: b.avg_cost_ex,
-                        total_cost_ex: b.total_cost_ex,
-                    })
-                    .collect();
-                let journal = jrn
-                    .into_iter()
-                    .map(|j| crate::ledger::JournalEntry {
-                        id: j.id,
-                        timestamp_ms: j.timestamp_ms,
-                        kind: j.kind,
-                        spent_asset: if j.spent_asset.is_empty() {
-                            None
-                        } else {
-                            Some(j.spent_asset)
-                        },
-                        spent_qty: j.spent_qty,
-                        received_asset: if j.received_asset.is_empty() {
-                            None
-                        } else {
-                            Some(j.received_asset)
-                        },
-                        received_qty: j.received_qty,
-                        realized_pnl_ex: 0.0,
-                        note: j.note,
-                    })
-                    .collect();
-                ledger.restore_state(balances, journal, 0.0);
+            let balances = bals
+                .into_iter()
+                .map(|b| crate::ledger::AssetBalance {
+                    asset_id: b.asset_id,
+                    display_name: b.display_name,
+                    free_qty: b.free_qty,
+                    locked_qty: b.locked_qty,
+                    avg_cost_ex: b.avg_cost_ex,
+                    total_cost_ex: b.total_cost_ex,
+                })
+                .collect();
+            let journal = jrn
+                .into_iter()
+                .map(|j| crate::ledger::JournalEntry {
+                    id: j.id,
+                    timestamp_ms: j.timestamp_ms,
+                    kind: j.kind,
+                    spent_asset: if j.spent_asset.is_empty() {
+                        None
+                    } else {
+                        Some(j.spent_asset)
+                    },
+                    spent_qty: j.spent_qty,
+                    received_asset: if j.received_asset.is_empty() {
+                        None
+                    } else {
+                        Some(j.received_asset)
+                    },
+                    received_qty: j.received_qty,
+                    realized_pnl_ex: 0.0,
+                    note: j.note,
+                })
+                .collect();
+            ledger.restore_state(balances, journal, 0.0);
         }
 
         let ocr = try_load_ocr_engine();
@@ -579,6 +593,7 @@ impl AppState {
             last_alt_scan_ms: Mutex::new(0),
             bridge_session: Mutex::new(WalletBridgeSession::default()),
             bridge_lock: Mutex::new(()),
+            market_refresh_lock: tokio::sync::Mutex::new(()),
             bridge_market: Mutex::new((String::new(), Vec::new())),
             wallet_scroll_active: Arc::new(AtomicBool::new(false)),
             wallet_scroll_status: Mutex::new(WalletScrollScanStatus::default()),
@@ -649,7 +664,11 @@ impl AppState {
         let scan_history = self.scan_history.lock().unwrap().clone();
         let active_slots = self.last_slots.lock().unwrap().clone();
         let alt_tooltip_active = *self.alt_tooltip_active.lock().unwrap();
-        let opps = self.opportunities.lock().unwrap().clone();
+        let mut opps = self.opportunities.lock().unwrap().clone();
+        crate::market::enrich_pairs_with_budget(
+            &mut opps, cfg.budget_amount, &cfg.budget_currency,
+            divine_to_exalt, chaos_to_exalt, cfg.gold_cap, &wallet.balances,
+        );
         let sources = self.source_health.lock().unwrap().clone();
         let leagues = self.available_leagues.lock().unwrap().clone();
         let catalog = self.currency_catalog.lock().unwrap().clone();
@@ -803,6 +822,7 @@ impl AppState {
             div_ex,
             chaos_ex,
             slope,
+            cfg.gold_cap,
         );
         *self.trade_plan.lock().unwrap() = plan.clone();
         plan
@@ -818,15 +838,22 @@ impl AppState {
         }
     }
 
-    pub async fn refresh_market_internal(&self) -> Result<(Vec<MarketPair>, Vec<SourceHealth>), String> {
-        let cfg = self.config.lock().unwrap().clone();
-        let league = cfg.league.clone();
+    pub async fn refresh_market_internal(
+        &self,
+    ) -> Result<(Vec<MarketPair>, Vec<SourceHealth>), String> {
+        let _refresh = self.market_refresh_lock.lock().await;
+        let league = self.config.lock().unwrap().league.clone();
         let bundle = self.market.fetch_raw_bundles(&league).await;
+        let balances = self.ledger.lock().unwrap().summary().balances;
         let mut res = {
             let mut db = self.db.lock().unwrap();
             self.market
-                .finalize_refresh_bundle(&league, bundle, Some(&mut db))
+                .finalize_refresh_for_wallet(&league, bundle, Some(&mut db), &balances)
         };
+        let cfg = self.config.lock().unwrap();
+        if cfg.league != league {
+            return Err("League changed during market refresh".to_string());
+        }
         if res.divine_to_exalt > 0.0 {
             *self.divine_to_exalt.lock().unwrap() = res.divine_to_exalt;
         }
@@ -839,6 +866,8 @@ impl AppState {
             &cfg.budget_currency,
             res.divine_to_exalt,
             res.chaos_to_exalt,
+            cfg.gold_cap,
+            &balances,
         );
         *self.opportunities.lock().unwrap() = res.pairs.clone();
         *self.source_health.lock().unwrap() = res.sources.clone();
@@ -915,14 +944,18 @@ impl AppState {
 
         // Use one frame for the book and both labels, including when a saved
         // calibration refers to a different client position or UI scale.
-        let full_client = find_poe2_client_bounds()
-            .map(capture_region_rgb)
-            .transpose()?;
+        let full_client = Some(capture_region_rgb(resolve_capture_target(
+            &cfg.capture_display_id,
+        )?)?);
         let panel = full_client.as_ref().and_then(|img| {
             let panel = find_exchange_panel(img)?;
             Some((img, panel))
         });
-        let alt_override = cfg.alt_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
+        let alt_override = cfg
+            .alt_box
+            .as_ref()
+            .map(to_screen_rect)
+            .filter(|r| r.is_valid());
         let auto = panel.filter(|(img, panel)| {
             (cfg.auto_anchor || alt_override.is_none()) && has_alt_tooltip_overlap(img, *panel)
         });
@@ -933,7 +966,9 @@ impl AppState {
         } else if let Some(rect) = alt_override {
             capture_region_rgb(rect)?
         } else {
-            return Err("Market Ratio tooltip not detected. Open Currency Exchange and hold Alt.".into());
+            return Err(
+                "Market Ratio tooltip not detected. Open Currency Exchange and hold Alt.".into(),
+            );
         };
 
         let mut ocr_guard = self.ocr.lock().unwrap();
@@ -941,7 +976,8 @@ impl AppState {
             *ocr_guard = try_load_ocr_engine();
         }
         let eng = ocr_guard.as_mut().ok_or_else(|| {
-            "ONNX OCR models not loaded (place models in models/ or build with embed-models).".to_string()
+            "ONNX OCR models not loaded (place models in models/ or build with embed-models)."
+                .to_string()
         })?;
         let boxes = eng.scan_rgb(&img, 1.0)?;
         let parsed = parse_order_book(&boxes);
@@ -954,16 +990,17 @@ impl AppState {
                 .and_then(|crop| eng.scan_label(&crop));
             (want, have)
         } else {
-            let mut read_label = |calibration: Option<RectOverride>, roi: fn(ScreenRect) -> ScreenRect| {
-                if calibration.is_some() {
-                    ocr_label_text(eng, calibration)
-                } else if let Some((img, panel)) = panel {
-                    let crop = roi(panel).crop_from(img)?;
-                    eng.scan_label(&crop)
-                } else {
-                    None
-                }
-            };
+            let mut read_label =
+                |calibration: Option<RectOverride>, roi: fn(ScreenRect) -> ScreenRect| {
+                    if calibration.is_some() {
+                        ocr_label_text(eng, calibration)
+                    } else if let Some((img, panel)) = panel {
+                        let crop = roi(panel).crop_from(img)?;
+                        eng.scan_label(&crop)
+                    } else {
+                        None
+                    }
+                };
             (
                 read_label(cfg.want_box, top_want_rect),
                 read_label(cfg.have_box, top_have_rect),
@@ -1021,10 +1058,10 @@ impl AppState {
                     }
                     return Ok(self.live_update_value(Some("Bridge quote verified.".to_string())));
                 }
-                return Ok(self.live_update_value(Some(
-                    "Bridge proof not accepted. Scan the requested I Have and I Want pair or cancel."
-                        .to_string(),
-                )));
+                return Ok(self.live_update_value(Some(format!(
+                    "Bridge proof not accepted. Read I Have: {:?}, I Want: {:?}; usable tiers: {}. Scan the requested pair or cancel.",
+                    have_raw, want_raw, usable
+                ))));
             }
         }
 
@@ -1032,14 +1069,16 @@ impl AppState {
             want_raw.as_deref().and_then(|raw| self.identify_asset(raw)),
             have_raw.as_deref().and_then(|raw| self.identify_asset(raw)),
         ) else {
-            return Ok(self.live_update_value(Some(
-                "Scan ignored: I Have and I Want could not both be identified.".to_string(),
-            )));
+            return Ok(self.live_update_value(Some(format!(
+                "Scan ignored: I Have and I Want could not both be identified (read {:?} and {:?}).",
+                have_raw, want_raw
+            ))));
         };
         if !usable {
-            return Ok(self.live_update_value(Some(
-                "Scan ignored: the Market Ratio has no usable trade tiers.".to_string(),
-            )));
+            return Ok(self.live_update_value(Some(format!(
+                "Scan ignored: the Market Ratio has no usable trade tiers ({} OCR boxes, {} available, {} competing).",
+                boxes.len(), parsed.available.len(), parsed.competing.len()
+            ))));
         }
 
         let (want_asset, want_name) = want;
@@ -1166,19 +1205,15 @@ impl AppState {
         if let Some(icon) = self.catalog_entry(asset_id).and_then(|c| c.icon_url) {
             return Some(icon);
         }
-        self.opportunities
-            .lock()
-            .unwrap()
-            .iter()
-            .find_map(|p| {
-                if p.base_asset.eq_ignore_ascii_case(asset_id) {
-                    p.base_icon_url.clone()
-                } else if p.quote_asset.eq_ignore_ascii_case(asset_id) {
-                    p.quote_icon_url.clone()
-                } else {
-                    None
-                }
-            })
+        self.opportunities.lock().unwrap().iter().find_map(|p| {
+            if p.base_asset.eq_ignore_ascii_case(asset_id) {
+                p.base_icon_url.clone()
+            } else if p.quote_asset.eq_ignore_ascii_case(asset_id) {
+                p.quote_icon_url.clone()
+            } else {
+                None
+            }
+        })
     }
 
     /// Catalog and market/ledger identities, one entry per case-insensitive asset id.
@@ -1215,7 +1250,10 @@ impl AppState {
             if probe.is_empty() {
                 continue;
             }
-            if let Some(hit) = entries.iter().find(|(id, _)| id.eq_ignore_ascii_case(probe)) {
+            if let Some(hit) = entries
+                .iter()
+                .find(|(id, _)| id.eq_ignore_ascii_case(probe))
+            {
                 return Some(hit.clone());
             }
         }
@@ -1337,6 +1375,7 @@ impl AppState {
             div_ex,
             chaos_ex,
             slope,
+            cfg.gold_cap,
         );
         let round_trip_usable = baseline_plan.is_some();
         let to_name = pin
@@ -1402,8 +1441,9 @@ impl AppState {
                     row.source = Some(market_source);
                     if let Some(stale) = stale_proof {
                         let age_min = ((now_ms - stale.timestamp_ms).max(0) / 60_000) as i64;
-                        row.message =
-                            Some(format!("Stale proof · {age_min}m ago; using market estimate."));
+                        row.message = Some(format!(
+                            "Stale proof · {age_min}m ago; using market estimate."
+                        ));
                     }
                 } else {
                     row.message = Some("No executable bridge estimate.".to_string());
@@ -1414,9 +1454,8 @@ impl AppState {
             row.budget_added = added;
 
             if !round_trip_usable {
-                row.message = Some(
-                    "Pin has no usable round-trip book; no profit comparison.".to_string(),
-                );
+                row.message =
+                    Some("Pin has no usable round-trip book; no profit comparison.".to_string());
             } else if row.source.is_some() {
                 let baseline = baseline_plan
                     .as_ref()
@@ -1430,8 +1469,12 @@ impl AppState {
                     div_ex,
                     chaos_ex,
                     slope,
+                    cfg.gold_cap,
                 );
-                let reversed = funded.as_ref().map(|p| p.reversed_orientation).unwrap_or(false)
+                let reversed = funded
+                    .as_ref()
+                    .map(|p| p.reversed_orientation)
+                    .unwrap_or(false)
                     || baseline_plan
                         .as_ref()
                         .map(|p| p.reversed_orientation)
@@ -1481,9 +1524,7 @@ impl AppState {
                     "Pin a live target before selecting bridge funding.".to_string()
                 })?;
                 if id.eq_ignore_ascii_case(&pin.have_asset) {
-                    return Err(
-                        "The pinned input currency cannot fund its own bridge.".to_string()
-                    );
+                    return Err("The pinned input currency cannot fund its own bridge.".to_string());
                 }
                 let free = self
                     .ledger
@@ -1518,9 +1559,10 @@ impl AppState {
                 }
             }
             "arm" => {
-                let pin = self.pinned_book.lock().unwrap().clone().ok_or_else(|| {
-                    "Pin a live target before arming a bridge proof.".to_string()
-                })?;
+                let pin =
+                    self.pinned_book.lock().unwrap().clone().ok_or_else(|| {
+                        "Pin a live target before arming a bridge proof.".to_string()
+                    })?;
                 let cfg = self.config.lock().unwrap().clone();
                 let have_ok = cfg
                     .have_box
@@ -1567,15 +1609,19 @@ impl AppState {
         Ok(self.live_update_value(None))
     }
 
-    pub fn scan_exchange_slots_internal(&self) -> Result<(Vec<ObservedSlot>, bool, WalletSummary), String> {
+    pub fn scan_exchange_slots_internal(
+        &self,
+    ) -> Result<(Vec<ObservedSlot>, bool, WalletSummary), String> {
         let _scan = self.exchange_scan.lock().unwrap();
         let cfg = self.config.lock().unwrap().clone();
-        let calibration = cfg.exchange_box.as_ref().map(to_screen_rect).filter(|r| r.is_valid());
+        let calibration = cfg
+            .exchange_box
+            .as_ref()
+            .map(to_screen_rect)
+            .filter(|r| r.is_valid());
         let auto = if cfg.auto_anchor || calibration.is_none() {
-            find_poe2_client_bounds()
-                .map(capture_region_rgb)
-                .transpose()?
-                .and_then(|img| find_exchange_panel(&img).map(|panel| (img, panel)))
+            let img = capture_region_rgb(resolve_capture_target(&cfg.capture_display_id)?)?;
+            find_exchange_panel(&img).map(|panel| (img, panel))
         } else {
             None
         };
@@ -1659,12 +1705,7 @@ impl AppState {
         let cfg = self.config.lock().unwrap().clone();
         let opps = self.opportunities.lock().unwrap().clone();
         let sources = self.source_health.lock().unwrap().clone();
-        let div_ex = self
-            .ledger
-            .lock()
-            .unwrap()
-            .price_ex_of("divine")
-            .max(1.0);
+        let div_ex = self.ledger.lock().unwrap().price_ex_of("divine").max(1.0);
 
         let ggg_pairs: Vec<MarketPair> = opps
             .iter()
@@ -1754,8 +1795,8 @@ impl ServiceBridge for AppState {
 
     fn push_live_book(&self, book_val: Value) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
-        let book: LiveOrderBook = serde_json::from_value(book_val.clone())
-            .map_err(|e| format!("Invalid LiveOrderBook payload: {e}"))?;
+            let book: LiveOrderBook = serde_json::from_value(book_val.clone())
+                .map_err(|e| format!("Invalid LiveOrderBook payload: {e}"))?;
             // Remote pushes are history-only once a target is pinned: they never satisfy a bridge
             // proof and never replace the pin.
             let _guard = self.bridge_lock.lock().unwrap();
@@ -1771,7 +1812,10 @@ impl ServiceBridge for AppState {
         })
     }
 
-    fn ai_chat(&self, req: AdvisorChatRequest) -> BoxFuture<'_, Result<AdvisorChatResponse, String>> {
+    fn ai_chat(
+        &self,
+        req: AdvisorChatRequest,
+    ) -> BoxFuture<'_, Result<AdvisorChatResponse, String>> {
         Box::pin(async move {
             let cfg = self.config.lock().unwrap().clone();
             let key = self
@@ -1853,7 +1897,7 @@ impl ServiceBridge for AppState {
                 }
                 "wallet_scan_picker" => tokio::task::block_in_place(|| -> Result<Value, String> {
                     let target_rect =
-                        find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+                        resolve_capture_target(&self.config.lock().unwrap().capture_display_id)?;
                     let img = capture_region_rgb(target_rect)?;
                     if is_image_mostly_black(&img) {
                         return Err(
@@ -1901,7 +1945,10 @@ impl ServiceBridge for AppState {
                 }
                 "wallet_balance" => {
                     let asset_id = body.get("assetId").and_then(|v| v.as_str()).unwrap_or("");
-                    let display_name = body.get("displayName").and_then(|v| v.as_str()).unwrap_or("");
+                    let display_name = body
+                        .get("displayName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     let free_qty = body.get("freeQty").and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let locked_qty = body.get("lockedQty").and_then(|v| v.as_f64());
                     let avg_cost_ex = body.get("avgCostEx").and_then(|v| v.as_f64());
@@ -1962,7 +2009,10 @@ impl ServiceBridge for AppState {
                     }))
                 }
                 "diag_snapshot" => {
-                    let label = body.get("label").and_then(|v| v.as_str()).unwrap_or("manual");
+                    let label = body
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("manual");
                     let img = capture_fullscreen_rgb()?;
                     let path = save_debug_png(&img, &self.paths.debug_snapshots_dir, label)?;
                     Ok(json!({ "path": path.to_string_lossy() }))
@@ -1979,19 +2029,26 @@ impl ServiceBridge for AppState {
                     }
                     let div_ex = *self.divine_to_exalt.lock().unwrap();
                     let chaos_ex = *self.chaos_to_exalt.lock().unwrap();
+                    let balances = self.ledger.lock().unwrap().summary().balances;
                     crate::market::enrich_pairs_with_budget(
                         &mut self.opportunities.lock().unwrap(),
                         next.budget_amount,
                         &next.budget_currency,
                         div_ex,
                         chaos_ex,
+                        next.gold_cap,
+                        &balances,
                     );
                     self.recompute_pinned_trade_plan();
                     Ok(serde_json::to_value(next).unwrap_or(Value::Null))
                 }
                 "save_secret" => {
                     let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
-                    let value = body.get("value").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let value = body
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     let mut upd = SecretUpdate::default();
                     match key {
                         "discord_token" => upd.discord_token = Some(value),
@@ -2004,7 +2061,10 @@ impl ServiceBridge for AppState {
                     Ok(serde_json::to_value(st).unwrap_or(Value::Null))
                 }
                 "updates_check" => {
-                    let pre = body.get("includePrerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let pre = body
+                        .get("includePrerelease")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let info = check_github_release(CURRENT_VERSION, pre).await?;
                     Ok(json!({
                         "currentVersion": info.current_version,
@@ -2025,14 +2085,24 @@ impl ServiceBridge for AppState {
                 }
                 "ai_models" => {
                     let cfg = self.config.lock().unwrap().clone();
-                    let key = self.secrets.lock().unwrap().ai_api_key().map(|s| s.to_string());
+                    let key = self
+                        .secrets
+                        .lock()
+                        .unwrap()
+                        .ai_api_key()
+                        .map(|s| s.to_string());
                     let models = fetch_provider_models(&cfg, key.as_deref()).await?;
                     let ids: Vec<String> = models.into_iter().map(|m| m.id).collect();
                     Ok(serde_json::to_value(ids).unwrap_or(json!([])))
                 }
                 "ai_test" => {
                     let cfg = self.config.lock().unwrap().clone();
-                    let key = self.secrets.lock().unwrap().ai_api_key().map(|s| s.to_string());
+                    let key = self
+                        .secrets
+                        .lock()
+                        .unwrap()
+                        .ai_api_key()
+                        .map(|s| s.to_string());
                     let res = test_provider_connection(&cfg, key.as_deref()).await;
                     Ok(json!({
                         "ok": res.ok,
@@ -2051,22 +2121,38 @@ impl ServiceBridge for AppState {
                     Ok(serde_json::to_value(leagues).unwrap_or(json!([])))
                 }
                 "market_simulate" => {
-                    let legs: Vec<RouteLegInput> = serde_json::from_value(
-                        body.get("legs").cloned().unwrap_or(json!([])),
-                    )
-                    .map_err(|e| format!("Invalid legs: {e}"))?;
-                    let budget_amount = body.get("budgetAmount").and_then(|v| v.as_f64()).unwrap_or(100.0);
-                    let budget_currency = body.get("budgetCurrency").and_then(|v| v.as_str()).unwrap_or("exalted");
+                    let legs: Vec<RouteLegInput> =
+                        serde_json::from_value(body.get("legs").cloned().unwrap_or(json!([])))
+                            .map_err(|e| format!("Invalid legs: {e}"))?;
+                    let budget_amount = body
+                        .get("budgetAmount")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(100.0);
+                    let budget_currency = body
+                        .get("budgetCurrency")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("exalted");
                     let div_ex = *self.divine_to_exalt.lock().unwrap();
                     let chaos_ex = *self.chaos_to_exalt.lock().unwrap();
-                    let plan = simulate_route_execution(&legs, budget_amount, budget_currency, div_ex, chaos_ex);
+                    let plan = simulate_route_execution(
+                        &legs,
+                        budget_amount,
+                        budget_currency,
+                        div_ex,
+                        chaos_ex,
+                        self.config.lock().unwrap().gold_cap,
+                    );
                     Ok(serde_json::to_value(plan).unwrap_or(Value::Null))
                 }
                 "market_history" => {
                     let pair_id = body.get("pairId").and_then(|v| v.as_str()).unwrap_or("");
                     let league = self.config.lock().unwrap().league.clone();
                     let since_ms = Utc::now().timestamp_millis() - 48 * 3600 * 1000;
-                    let pts = self.db.lock().unwrap().load_pair_history(&league, pair_id, since_ms)?;
+                    let pts = self
+                        .db
+                        .lock()
+                        .unwrap()
+                        .load_pair_history(&league, pair_id, since_ms)?;
                     Ok(serde_json::to_value(pts).unwrap_or(json!([])))
                 }
                 "live_recompute" => {
@@ -2080,13 +2166,31 @@ impl ServiceBridge for AppState {
                     Ok(json!({ "tradePlan": plan, "pathways": pathways }))
                 }
                 "wallet_log_trade" => {
-                    let spent_asset = body.get("spentAsset").and_then(|v| v.as_str()).unwrap_or("");
-                    let spent_name = body.get("spentName").and_then(|v| v.as_str()).unwrap_or(spent_asset);
+                    let spent_asset = body
+                        .get("spentAsset")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let spent_name = body
+                        .get("spentName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(spent_asset);
                     let spent_qty = body.get("spentQty").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let received_asset = body.get("receivedAsset").and_then(|v| v.as_str()).unwrap_or("");
-                    let received_name = body.get("receivedName").and_then(|v| v.as_str()).unwrap_or(received_asset);
-                    let received_qty = body.get("receivedQty").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let note = body.get("note").and_then(|v| v.as_str()).unwrap_or("Manual Live Pathway trade");
+                    let received_asset = body
+                        .get("receivedAsset")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let received_name = body
+                        .get("receivedName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(received_asset);
+                    let received_qty = body
+                        .get("receivedQty")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let note = body
+                        .get("note")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Manual Live Pathway trade");
                     let summary = {
                         let mut ledger = self.ledger.lock().unwrap();
                         ledger.record_manual_trade(
@@ -2128,7 +2232,11 @@ fn rescan_live_ratio(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<
 }
 
 #[tauri::command]
-fn pin_live_book(app: AppHandle, state: State<'_, Arc<AppState>>, book_id: String) -> Result<Value, String> {
+fn pin_live_book(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    book_id: String,
+) -> Result<Value, String> {
     let found = state
         .scan_history
         .lock()
@@ -2149,7 +2257,11 @@ fn pin_live_book(app: AppHandle, state: State<'_, Arc<AppState>>, book_id: Strin
 }
 
 #[tauri::command]
-fn pin_market_pair(app: AppHandle, state: State<'_, Arc<AppState>>, pair_id: String) -> Result<Value, String> {
+fn pin_market_pair(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    pair_id: String,
+) -> Result<Value, String> {
     let pair = state
         .opportunities
         .lock()
@@ -2199,7 +2311,7 @@ async fn scan_i_have_picker(
     }
     tokio::time::sleep(Duration::from_millis(80)).await;
 
-    let target_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+    let target_rect = resolve_capture_target(&state.config.lock().unwrap().capture_display_id)?;
     let capture_res = tokio::task::spawn_blocking(move || capture_region_rgb(target_rect))
         .await
         .map_err(|e| format!("Capture task failed: {e}"))
@@ -2348,8 +2460,10 @@ fn start_wallet_scroll_scan_internal(
         let mut pages: usize = 0;
 
         while state_cap.wallet_scroll_active.load(Ordering::Relaxed) && pages < MAX_PAGES {
-            let rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
-            if let Ok(img) = capture_region_rgb(rect) {
+            if let Ok(img) =
+                resolve_capture_target(&state_cap.config.lock().unwrap().capture_display_id)
+                    .and_then(capture_region_rgb)
+            {
                 if !is_image_mostly_black(&img) {
                     if let Some(thumb) = viewport_thumbnail_luma(&img) {
                         let settled = prev_thumb
@@ -2406,7 +2520,9 @@ fn start_wallet_scroll_scan_internal(
             }
         }
 
-        state_cap.wallet_scroll_active.store(false, Ordering::SeqCst);
+        state_cap
+            .wallet_scroll_active
+            .store(false, Ordering::SeqCst);
         let merging_st = {
             let mut guard = state_cap.wallet_scroll_status.lock().unwrap();
             guard.phase = "merging".to_string();
@@ -2468,7 +2584,10 @@ fn seed_wallet_balances(
     state.persist_ledger_to_db(&summary);
     let slots = state.last_slots.lock().unwrap().clone();
     let alt = *state.alt_tooltip_active.lock().unwrap();
-    let _ = app.emit("ledger-update", json!({ "slots": slots, "altTooltipActive": alt, "wallet": summary }));
+    let _ = app.emit(
+        "ledger-update",
+        json!({ "slots": slots, "altTooltipActive": alt, "wallet": summary }),
+    );
     Ok(summary)
 }
 
@@ -2497,7 +2616,10 @@ fn update_wallet_balance(
     state.persist_ledger_to_db(&summary);
     let slots = state.last_slots.lock().unwrap().clone();
     let alt = *state.alt_tooltip_active.lock().unwrap();
-    let _ = app.emit("ledger-update", json!({ "slots": slots, "altTooltipActive": alt, "wallet": summary }));
+    let _ = app.emit(
+        "ledger-update",
+        json!({ "slots": slots, "altTooltipActive": alt, "wallet": summary }),
+    );
     Ok(summary)
 }
 
@@ -2515,7 +2637,10 @@ fn delete_wallet_balance(
     state.db.lock().unwrap().delete_wallet_balance(&asset_id)?;
     let slots = state.last_slots.lock().unwrap().clone();
     let alt = *state.alt_tooltip_active.lock().unwrap();
-    let _ = app.emit("ledger-update", json!({ "slots": slots, "altTooltipActive": alt, "wallet": summary }));
+    let _ = app.emit(
+        "ledger-update",
+        json!({ "slots": slots, "altTooltipActive": alt, "wallet": summary }),
+    );
     Ok(summary)
 }
 
@@ -2541,10 +2666,7 @@ fn reset_ledger_all(
 }
 
 #[tauri::command]
-fn toggle_trading_session(
-    state: State<'_, Arc<AppState>>,
-    active: bool,
-) -> Value {
+fn toggle_trading_session(state: State<'_, Arc<AppState>>, active: bool) -> Value {
     *state.session_active.lock().unwrap() = active;
     json!({ "sessionActive": active })
 }
@@ -2600,13 +2722,17 @@ fn sync_overlay_window(app: &AppHandle, state: &AppState, payload: &OverlayPaylo
         .as_ref()
         .map(|s| s.active)
         .unwrap_or(false);
-    let should_show =
-        scroll_active || (!dismissed && (payload.visible || payload.session_awake || payload.alt_paused));
+    let should_show = scroll_active
+        || (!dismissed && (payload.visible || payload.session_awake || payload.alt_paused));
     let Some(ov) = app.get_webview_window("overlay") else {
         return;
     };
     if should_show {
-        let hud_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+        let Ok(hud_rect) = resolve_capture_target(&state.config.lock().unwrap().capture_display_id)
+        else {
+            let _ = ov.hide();
+            return;
+        };
         let _ = ov.set_ignore_cursor_events(true);
         #[cfg(windows)]
         if let Ok(hwnd) = ov.hwnd() {
@@ -2632,8 +2758,11 @@ fn restore_after_calibration(app: &AppHandle, state: &Arc<AppState>) {
         if !overlay_visible {
             let _ = win.hide();
         } else {
-            let hud_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
-            position_overlay_rect(&win, hud_rect);
+            if let Ok(hud_rect) =
+                resolve_capture_target(&state.config.lock().unwrap().capture_display_id)
+            {
+                position_overlay_rect(&win, hud_rect);
+            }
         }
     }
     if let Some(main_win) = app.get_webview_window("main") {
@@ -2645,6 +2774,10 @@ fn restore_after_calibration(app: &AppHandle, state: &Arc<AppState>) {
 }
 
 #[tauri::command]
+fn get_capture_displays() -> Result<Vec<CaptureDisplay>, String> {
+    capture::list_capture_displays()
+}
+#[tauri::command]
 async fn start_calibration(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -2652,7 +2785,7 @@ async fn start_calibration(
     delay_secs: Option<u64>,
 ) -> Result<CalibrationStatePayload, String> {
     let delay = delay_secs.unwrap_or_else(|| state.config.lock().unwrap().calibration_delay_secs);
-    let capture_rect = find_poe2_client_bounds().unwrap_or_else(get_primary_monitor_bounds);
+    let capture_rect = resolve_capture_target(&state.config.lock().unwrap().capture_display_id)?;
     if delay > 0 {
         if let Some(main_win) = app.get_webview_window("main") {
             let _ = main_win.minimize();
@@ -2686,6 +2819,14 @@ async fn start_calibration(
     }
     tokio::time::sleep(Duration::from_millis(60)).await;
 
+    let display_id = state.config.lock().unwrap().capture_display_id.clone();
+    let capture_rect = match resolve_capture_target(&display_id) {
+        Ok(rect) => rect,
+        Err(err) => {
+            restore_after_calibration(&app, state.inner());
+            return Err(err);
+        }
+    };
     let capture_res = tokio::task::spawn_blocking(move || -> Result<(String, bool), String> {
         let img = capture_region_rgb(capture_rect)?;
         let is_black = is_image_mostly_black(&img);
@@ -2816,7 +2957,10 @@ async fn log_manual_trade(
         .await?;
     let slots = state.last_slots.lock().unwrap().clone();
     let alt = *state.alt_tooltip_active.lock().unwrap();
-    let _ = app.emit("ledger-update", json!({ "slots": slots, "altTooltipActive": alt, "wallet": wallet }));
+    let _ = app.emit(
+        "ledger-update",
+        json!({ "slots": slots, "altTooltipActive": alt, "wallet": wallet }),
+    );
     Ok(wallet)
 }
 
@@ -2850,12 +2994,20 @@ fn test_exchange_anchor(state: State<'_, Arc<AppState>>) -> Result<Value, String
 }
 
 #[tauri::command]
-async fn save_debug_snapshot(state: State<'_, Arc<AppState>>, label: String) -> Result<Value, String> {
-    state.api_action("diag_snapshot", json!({ "label": label })).await
+async fn save_debug_snapshot(
+    state: State<'_, Arc<AppState>>,
+    label: String,
+) -> Result<Value, String> {
+    state
+        .api_action("diag_snapshot", json!({ "label": label }))
+        .await
 }
 
 #[tauri::command]
-async fn save_config(state: State<'_, Arc<AppState>>, config: AppConfig) -> Result<AppConfig, String> {
+async fn save_config(
+    state: State<'_, Arc<AppState>>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
     validate_bridge_ttl(&config)?;
     let league_changed = config.league != state.config.lock().unwrap().league;
     state.db.lock().unwrap().save_config(&config)?;
@@ -2865,12 +3017,15 @@ async fn save_config(state: State<'_, Arc<AppState>>, config: AppConfig) -> Resu
     }
     let div_ex = *state.divine_to_exalt.lock().unwrap();
     let chaos_ex = *state.chaos_to_exalt.lock().unwrap();
+    let balances = state.ledger.lock().unwrap().summary().balances;
     crate::market::enrich_pairs_with_budget(
         &mut state.opportunities.lock().unwrap(),
         config.budget_amount,
         &config.budget_currency,
         div_ex,
         chaos_ex,
+        config.gold_cap,
+        &balances,
     );
     state.recompute_pinned_trade_plan();
     Ok(config)
@@ -2972,7 +3127,12 @@ async fn send_advisor_chat(
 #[tauri::command]
 async fn fetch_ai_models(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
     let cfg = state.config.lock().unwrap().clone();
-    let key = state.secrets.lock().unwrap().ai_api_key().map(|s| s.to_string());
+    let key = state
+        .secrets
+        .lock()
+        .unwrap()
+        .ai_api_key()
+        .map(|s| s.to_string());
     let models = fetch_provider_models(&cfg, key.as_deref()).await?;
     Ok(models.into_iter().map(|m| m.id).collect())
 }
@@ -3042,11 +3202,15 @@ pub fn run() {
         .filter(|d| d.is_dir())
         .or_else(|| {
             let p = PathBuf::from("dist");
-            if p.is_dir() { Some(p) } else { None }
+            if p.is_dir() {
+                Some(p)
+            } else {
+                None
+            }
         });
 
-    let app_state = AppState::init(None, dist_dir)
-        .expect("Failed to initialize Hideout Warrior v1.0.0 state");
+    let app_state =
+        AppState::init(None, dist_dir).expect("Failed to initialize Hideout Warrior v1.0.0 state");
 
     let state_for_server = Arc::clone(&app_state);
     let state_for_poll = Arc::clone(&app_state);
@@ -3209,6 +3373,8 @@ pub fn run() {
             let app_handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut was_alt = false;
+                let mut alt_attempts = 0u8;
+                let mut alt_retry = false;
                 let mut tick: u32 = 0;
                 let mut last_should_show: Option<bool> = None;
                 let mut last_hud_rect: Option<ScreenRect> = None;
@@ -3218,10 +3384,25 @@ pub fn run() {
                     tick = tick.wrapping_add(1);
                     let alt = is_alt_held();
                     if alt && !was_alt {
-                        let payload = match state_for_poll.rescan_live_ratio_internal(true) {
-                            Ok(payload) => payload,
-                            Err(err) => state_for_poll.live_update_value(Some(err)),
+                        alt_attempts = 0;
+                        alt_retry = true;
+                    }
+                    if !alt {
+                        alt_retry = false;
+                    }
+                    if alt && alt_retry && alt_attempts < 3 {
+                        alt_attempts += 1;
+                        let (payload, retry) = match state_for_poll.rescan_live_ratio_internal(true) {
+                            Ok(payload) => {
+                                let retry = payload.get("scanMessage").and_then(Value::as_str)
+                                    .map(|message| message.starts_with("Scan ignored:")
+                                        || message.starts_with("Bridge proof not accepted."))
+                                    .unwrap_or(false);
+                                (payload, retry)
+                            }
+                            Err(err) => (state_for_poll.live_update_value(Some(err)), true),
                         };
+                        alt_retry = retry;
                         let _ = app_handle.emit("live-scan-update", &payload);
                     }
                     let manual_session = *state_for_poll.session_active.lock().unwrap();
@@ -3257,7 +3438,9 @@ pub fn run() {
                     let should_show = scroll_active
                         || (!dismissed
                             && (ov_payload.visible || ov_payload.session_awake || ov_payload.alt_paused));
-                    let hud_rect = find_poe2_client_bounds();
+                    let hud_rect = resolve_capture_target(
+                        &state_for_poll.config.lock().unwrap().capture_display_id,
+                    ).ok();
                     if last_should_show != Some(should_show)
                         || (should_show && last_hud_rect != hud_rect)
                     {
@@ -3291,6 +3474,7 @@ pub fn run() {
             get_poe2_leagues,
             post_discord_board,
             get_discord_board_previews,
+            get_capture_displays,
             start_calibration,
             complete_calibration,
             cancel_calibration,
@@ -3366,24 +3550,45 @@ mod tests {
         let snap = state.build_snapshot_value();
         let obj = snap.as_object().expect("snapshot must be a JSON object");
 
-        assert!(obj.get("slots").and_then(|v| v.as_array()).is_some(), "slots must be an array");
-        assert!(!obj.contains_key("activeSlots"), "activeSlots must not be present");
+        assert!(
+            obj.get("slots").and_then(|v| v.as_array()).is_some(),
+            "slots must be an array"
+        );
+        assert!(
+            !obj.contains_key("activeSlots"),
+            "activeSlots must not be present"
+        );
         assert!(obj.get("config").and_then(|v| v.as_object()).is_some());
         assert!(obj.get("secrets").and_then(|v| v.as_object()).is_some());
         assert!(obj.get("storage").and_then(|v| v.as_object()).is_some());
         assert!(obj.get("runtime").and_then(|v| v.as_object()).is_some());
         assert!(obj.contains_key("pinnedBook"));
-        assert!(obj.get("altTooltipActive").and_then(|v| v.as_bool()).is_some());
+        assert!(obj
+            .get("altTooltipActive")
+            .and_then(|v| v.as_bool())
+            .is_some());
         assert!(obj.get("pathways").and_then(|v| v.as_array()).is_some());
         assert!(obj.get("scanHistory").and_then(|v| v.as_array()).is_some());
-        assert!(obj.get("opportunities").and_then(|v| v.as_array()).is_some());
+        assert!(obj
+            .get("opportunities")
+            .and_then(|v| v.as_array())
+            .is_some());
         assert!(obj.get("sourceHealth").and_then(|v| v.as_array()).is_some());
-        assert!(obj.get("availableLeagues").and_then(|v| v.as_array()).is_some());
-        assert!(obj.get("currencyCatalog").and_then(|v| v.as_array()).is_some());
+        assert!(obj
+            .get("availableLeagues")
+            .and_then(|v| v.as_array())
+            .is_some());
+        assert!(obj
+            .get("currencyCatalog")
+            .and_then(|v| v.as_array())
+            .is_some());
         assert!(obj.get("sessionActive").and_then(|v| v.as_bool()).is_some());
         assert!(obj.get("iconHashes").and_then(|v| v.as_array()).is_some());
 
-        let wallet = obj.get("wallet").and_then(|v| v.as_object()).expect("wallet must be an object");
+        let wallet = obj
+            .get("wallet")
+            .and_then(|v| v.as_object())
+            .expect("wallet must be an object");
         assert!(wallet.get("balances").and_then(|v| v.as_array()).is_some());
         assert!(wallet.get("journal").and_then(|v| v.as_array()).is_some());
 

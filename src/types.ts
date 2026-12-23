@@ -145,6 +145,7 @@ export interface ExecutionStep {
 }
 
 export interface ExecutionPlan {
+  totalGold: number;
   steps: ExecutionStep[];
   executable: boolean;
   warning?: string | null;
@@ -170,6 +171,7 @@ export interface RouteLegInput {
 }
 
 export interface TradePlan {
+  totalGold: number;
   strategy: FlipStrategy | string;
   strategyLabel: string;
   itemName: string;
@@ -261,9 +263,11 @@ export interface AppConfig {
   hudLingerSecs: number;
   hudSticky?: boolean;
   calibrationDelaySecs?: number;
+  captureDisplayId?: string;
   flipStrategy?: FlipStrategy | string;
   budgetAmount?: number;
   budgetCurrency?: string;
+  goldCap?: number | null;
   maxHops?: number;
   bridgeProofTtlMinutes?: number;
   autoAnchor: boolean;

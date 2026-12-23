@@ -692,16 +692,20 @@ impl MarketFetcher {
     /// Fetches both GGG Official Currency Exchange API and Poe2Scout concurrently,
     /// persisting fresh snapshots to SQLite and gracefully falling back to the last
     /// cached SQLite snapshot if either source is offline.
-    pub async fn fetch_ggg_digest_raw(&self, hour_ts: Option<i64>) -> Result<Arc<Value>, String> {
+    pub async fn fetch_ggg_digest_raw(
+        &self,
+        hour_ts: Option<i64>,
+    ) -> Result<(i64, Arc<Value>), String> {
         if let Some(ts) = hour_ts {
             if let Some(cached) = self.ggg_digest_cache.lock().unwrap().get(&ts).cloned() {
-                return Ok(cached);
+                return Ok((ts, cached));
             }
         }
 
         let is_cdn = self.ggg_url.starts_with("https://web.poecdn.com/");
         let url = if is_cdn {
-            let target_ts = hour_ts.unwrap_or_else(|| (Utc::now().timestamp() / 3600) * 3600 - 3600);
+            let target_ts =
+                hour_ts.unwrap_or_else(|| (Utc::now().timestamp() / 3600) * 3600 - 3600);
             if self
                 .ggg_url
                 .trim_end_matches('/')
@@ -718,6 +722,8 @@ impl MarketFetcher {
             self.ggg_url.clone()
         };
 
+        let mut actual_ts =
+            hour_ts.unwrap_or_else(|| (Utc::now().timestamp() / 3600) * 3600 - 3600);
         let mut resp = self
             .client
             .get(&url)
@@ -727,8 +733,10 @@ impl MarketFetcher {
             .map_err(|e| format!("GGG API request failed: {}", e))?;
 
         if resp.status().as_u16() == 404 && is_cdn {
-            let target_ts = hour_ts.unwrap_or_else(|| (Utc::now().timestamp() / 3600) * 3600 - 3600);
-            let fallback_url = format!("{}/{}", self.ggg_url.trim_end_matches('/'), target_ts - 3600);
+            let target_ts =
+                hour_ts.unwrap_or_else(|| (Utc::now().timestamp() / 3600) * 3600 - 3600);
+            actual_ts = target_ts - 3600;
+            let fallback_url = format!("{}/{}", self.ggg_url.trim_end_matches('/'), actual_ts);
             resp = self
                 .client
                 .get(&fallback_url)
@@ -748,17 +756,17 @@ impl MarketFetcher {
             .map_err(|e| format!("GGG API invalid JSON: {}", e))?;
         let arc = Arc::new(body);
 
-        if let Some(ts) = hour_ts {
+        if hour_ts.is_some() {
             let mut cache = self.ggg_digest_cache.lock().unwrap();
             if cache.len() >= 12 {
                 if let Some(&oldest_key) = cache.keys().min() {
                     cache.remove(&oldest_key);
                 }
             }
-            cache.insert(ts, Arc::clone(&arc));
+            cache.insert(actual_ts, Arc::clone(&arc));
         }
 
-        Ok(arc)
+        Ok((actual_ts, arc))
     }
 
     pub async fn fetch_scout_raw(&self, league: &str) -> Result<Value, String> {
@@ -831,7 +839,13 @@ impl MarketFetcher {
             );
             RawMarketFetchBundle {
                 scout_raw,
-                ggg_digests: vec![(h0, r0), (h1, r1), (h2, r2), (h3, r3)],
+                ggg_digests: vec![(h0, r0), (h1, r1), (h2, r2), (h3, r3)]
+                    .into_iter()
+                    .map(|(requested, result)| match result {
+                        Ok((actual, value)) => (actual, Ok(value)),
+                        Err(err) => (requested, Err(err)),
+                    })
+                    .collect(),
                 trade_static,
             }
         } else {
@@ -842,7 +856,10 @@ impl MarketFetcher {
             );
             RawMarketFetchBundle {
                 scout_raw,
-                ggg_digests: vec![(latest_ts, r0)],
+                ggg_digests: vec![match r0 {
+                    Ok((actual, value)) => (actual, Ok(value)),
+                    Err(err) => (latest_ts, Err(err)),
+                }],
                 trade_static,
             }
         }
@@ -852,7 +869,17 @@ impl MarketFetcher {
         &self,
         league: &str,
         bundle: RawMarketFetchBundle,
+        db: Option<&mut Database>,
+    ) -> MarketRefreshResult {
+        self.finalize_refresh_for_wallet(league, bundle, db, &[])
+    }
+
+    pub fn finalize_refresh_for_wallet(
+        &self,
+        league: &str,
+        bundle: RawMarketFetchBundle,
         mut db: Option<&mut Database>,
+        balances: &[crate::ledger::AssetBalance],
     ) -> MarketRefreshResult {
         let now_ms = Utc::now().timestamp_millis();
         let mut sources = Vec::new();
@@ -908,6 +935,8 @@ impl MarketFetcher {
             }
         };
 
+        let scout_divine = scout_ok && catalog.as_ref().is_some_and(|c| c.prices_exalt.contains_key("divine"));
+        let scout_chaos = scout_ok && catalog.as_ref().is_some_and(|c| c.prices_exalt.contains_key("chaos"));
         if !static_entries.is_empty() {
             match catalog.as_mut() {
                 Some(cat) => cat.apply_trade_static(&static_entries),
@@ -929,12 +958,33 @@ impl MarketFetcher {
             }
         }
 
+        snapshots.sort_by_key(|snapshot| snapshot.timestamp);
+        snapshots.dedup_by_key(|snapshot| snapshot.timestamp);
+        if let Some(latest) = snapshots.last() {
+            let cat = catalog.get_or_insert_with(|| ScoutCatalog::from_trade_static(&[]));
+            for (asset, rate) in [
+                ("divine", latest.divine_to_exalt),
+                ("chaos", latest.chaos_to_exalt),
+            ] {
+                if !(if asset == "divine" { scout_divine } else { scout_chaos })
+                    && latest.item_prices_exalt.contains_key(asset)
+                {
+                    if asset == "divine" {
+                        cat.divine_to_exalt = rate;
+                    } else {
+                        cat.chaos_to_exalt = rate;
+                    }
+                    cat.prices_exalt.insert(asset.to_string(), rate);
+                }
+            }
+        }
+
         let ggg_pairs = if !snapshots.is_empty() {
-            let analyzed = analyze_ggg_snapshots(&snapshots, catalog.as_ref());
+            let analyzed = analyze_ggg_snapshots_for_wallet(&snapshots, catalog.as_ref(), balances);
             sources.push(SourceHealth {
                 name: "GGG Official API".to_string(),
                 status: "LIVE".to_string(),
-                last_updated_ms: now_ms,
+                last_updated_ms: snapshots.last().map(|s| s.timestamp * 1000).unwrap_or(now_ms),
                 pair_count: analyzed.len(),
                 error: None,
             });
@@ -959,25 +1009,37 @@ impl MarketFetcher {
             cached_pairs
         };
 
+        if snapshots.is_empty() {
+            let cat = catalog.get_or_insert_with(|| ScoutCatalog::from_trade_static(&[]));
+            for (asset, scout_present) in [("divine", scout_divine), ("chaos", scout_chaos)] {
+                if !scout_present {
+                    if let Some(pair) = ggg_pairs.iter().find(|pair| pair.base_asset == asset && pair.quote_asset == "exalted" && pair.vwap_rate > 0.0) {
+                        if asset == "divine" { cat.divine_to_exalt = pair.vwap_rate; } else { cat.chaos_to_exalt = pair.vwap_rate; }
+                        cat.prices_exalt.insert(asset.to_string(), pair.vwap_rate);
+                    }
+                }
+            }
+        }
+
         if let Some(ref mut database) = db {
             if scout_ok && !scout_pairs.is_empty() {
                 let inputs = to_snapshot_inputs(&scout_pairs, now_ms);
                 let _ = database.insert_market_snapshots(league, "SCOUT", &inputs);
             }
             if !snapshots.is_empty() && !ggg_pairs.is_empty() {
-                let inputs = to_snapshot_inputs(&ggg_pairs, now_ms);
+                let inputs = to_snapshot_inputs(&ggg_pairs, snapshots.last().map(|s| s.timestamp * 1000).unwrap_or(now_ms));
                 let _ = database.insert_market_snapshots(league, "GGG_1H", &inputs);
             }
         }
 
-    let bridge_market_pairs: Vec<MarketPair> = ggg_pairs
-        .iter()
-        .chain(scout_pairs.iter())
-        .filter(|p| p.kind == "spread")
-        .cloned()
-        .collect();
+        let bridge_market_pairs: Vec<MarketPair> = ggg_pairs
+            .iter()
+            .chain(scout_pairs.iter())
+            .filter(|p| p.kind == "spread")
+            .cloned()
+            .collect();
 
-    let mut combined_map: HashMap<String, MarketPair> = HashMap::new();
+        let mut combined_map: HashMap<String, MarketPair> = HashMap::new();
         for p in ggg_pairs {
             combined_map.insert(p.id.clone(), p);
         }
@@ -994,12 +1056,8 @@ impl MarketFetcher {
         for mut p in liquid_scout.into_iter().take(60) {
             // Scout keeps its own names/icons; static metadata only fills a missing icon.
             if p.base_icon_url.is_none() {
-                p.base_icon_url = resolve_icon_url(
-                    &p.base_asset,
-                    &p.base_asset,
-                    &p.base_name,
-                    catalog.as_ref(),
-                );
+                p.base_icon_url =
+                    resolve_icon_url(&p.base_asset, &p.base_asset, &p.base_name, catalog.as_ref());
             }
             if p.quote_icon_url.is_none() {
                 p.quote_icon_url = resolve_icon_url(
@@ -1909,6 +1967,8 @@ pub fn enrich_pairs_with_budget(
     budget_currency: &str,
     div_ex: f64,
     chaos_ex: f64,
+    gold_cap: Option<u64>,
+    balances: &[crate::ledger::AssetBalance],
 ) {
     let safe_budget = if budget_amount > 0.0 && budget_amount.is_finite() {
         budget_amount
@@ -1949,12 +2009,32 @@ pub fn enrich_pairs_with_budget(
             ];
         }
         if !pair.legs.is_empty() {
+            let first = &pair.legs[0];
+            let held = balances.iter().find(|balance| {
+                crate::solver::same_asset(&balance.asset_id, &first.have_asset)
+            });
+            let (amount, currency) = if let Some(balance) = held.filter(|b| b.free_qty >= 1.0) {
+                let amount = if crate::solver::same_asset(budget_currency, &first.have_asset) {
+                    balance.free_qty.min(safe_budget)
+                } else {
+                    balance.free_qty
+                };
+                (amount, first.have_asset.as_str())
+            } else if balances.is_empty() {
+                (safe_budget, budget_currency)
+            } else {
+                let free = balances.iter().find(|balance| {
+                    crate::solver::same_asset(&balance.asset_id, budget_currency)
+                }).map_or(0.0, |balance| balance.free_qty);
+                (safe_budget.min(free), budget_currency)
+            };
             pair.execution_plan = Some(crate::solver::simulate_route_execution(
                 &pair.legs,
-                safe_budget,
-                budget_currency,
+                amount,
+                currency,
                 div_ex,
                 chaos_ex,
+                gold_cap,
             ));
         }
     }
@@ -1978,6 +2058,14 @@ fn digest_asset_label(
 pub fn analyze_ggg_snapshots(
     snapshots: &[ParsedGggSnapshot],
     catalog: Option<&ScoutCatalog>,
+) -> Vec<MarketPair> {
+    analyze_ggg_snapshots_for_wallet(snapshots, catalog, &[])
+}
+
+fn analyze_ggg_snapshots_for_wallet(
+    snapshots: &[ParsedGggSnapshot],
+    catalog: Option<&ScoutCatalog>,
+    balances: &[crate::ledger::AssetBalance],
 ) -> Vec<MarketPair> {
     let Some(latest) = snapshots.last() else {
         return Vec::new();
@@ -2208,8 +2296,19 @@ pub fn analyze_ggg_snapshots(
     }
 
     let mut seen_cycles: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (anchor, budget_qty) in [("exalted", 500.0), ("chaos", 25.0), ("divine", 5.0)] {
-        let cycles = crate::solver::find_multi_hop_opportunities(&edges, anchor, budget_qty, 5);
+    let mut budgets = std::collections::BTreeMap::from([
+        ("exalted".to_string(), 500.0),
+        ("chaos".to_string(), 25.0),
+        ("divine".to_string(), 5.0),
+    ]);
+    for balance in balances.iter().filter(|b| b.free_qty.is_finite() && b.free_qty >= 1.0) {
+        let id = canonical_ggg_asset_id(&balance.asset_id).replace('_', "-");
+        if edges.iter().any(|edge| edge.from_asset == id) {
+            budgets.insert(id, balance.free_qty.floor());
+        }
+    }
+    for (anchor, budget_qty) in &budgets {
+        let cycles = crate::solver::find_multi_hop_opportunities(&edges, anchor, *budget_qty, 5);
         let mut counts_by_len: std::collections::HashMap<usize, usize> =
             std::collections::HashMap::new();
         for cyc in cycles
@@ -2227,7 +2326,7 @@ pub fn analyze_ggg_snapshots(
                 .map(|l| format!("{}>{}", l.from_asset, l.to_asset))
                 .collect::<Vec<_>>()
                 .join("|");
-            if !seen_cycles.insert(sig_key) {
+            if !seen_cycles.insert(sig_key.clone()) {
                 continue;
             }
             *entry += 1;
@@ -2255,7 +2354,7 @@ pub fn analyze_ggg_snapshots(
             let (first_name, first_icon) = digest_asset_label(&asset_index, catalog, first_asset);
             let (mid_name, mid_icon) = digest_asset_label(&asset_index, catalog, mid_asset);
             let mut mp = MarketPair {
-                id: format!("hop:{}:{}", anchor, seen_cycles.len()),
+                id: format!("hop:{sig_key}"),
                 base_asset: mid_asset.to_string(),
                 quote_asset: first_asset.to_string(),
                 base_name: mid_name.clone(),
@@ -3355,6 +3454,21 @@ mod tests {
         assert!(p.safe_cap_div > 0.0);
         assert!(p.profit_per_10k_gold > 0.0);
         assert!(p.signals.contains(&"PERSIST".to_string()));
+    }
+
+    #[test]
+    fn missing_scout_anchor_uses_requested_league_ggg_rate() {
+        let payload = json!({"markets": [
+            {"league": "Standard", "market_id": "divine|exalted", "volume_traded": {"divine": 2, "exalted": 400}},
+            {"league": "Other", "market_id": "divine|exalted", "volume_traded": {"divine": 2, "exalted": 800}}
+        ]});
+        let result = MarketFetcher::new().finalize_refresh_bundle("Standard", RawMarketFetchBundle {
+            scout_raw: Err("offline".into()),
+            ggg_digests: vec![(1000, Ok(Arc::new(payload)))],
+            trade_static: Err("offline".into()),
+        }, None);
+        assert_eq!(result.divine_to_exalt, 200.0);
+        assert_eq!(result.chaos_to_exalt, 4.0);
     }
 
     #[test]

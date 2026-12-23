@@ -282,6 +282,10 @@ export const api = {
   },
 
   // ---- Calibration & Diagnostics ----
+  async getCaptureDisplays(): Promise<Array<{ id: string; bounds: ScreenRect; primary: boolean }>> {
+    if (!isTauri()) return [];
+    return invoke('get_capture_displays');
+  },
   async startCalibration(target: CalibrationTarget, delaySecs?: number): Promise<CalibrationState> {
     if (!isTauri()) {
       throw new Error('Screen calibration snip overlay requires the desktop app.');

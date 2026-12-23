@@ -102,7 +102,7 @@ pub fn estimate_poe2_gold_fee(to_asset: &str, received_qty: u64) -> u64 {
         "divine_orb" | "divine" => 800,
         "perfect_jeweller_s_orb" | "perfect_jewellers_orb" => 600,
         "orb_of_annulment" | "fracturing_orb" => 250,
-        "exalted_orb" | "exalt" => 150,
+        "exalted_orb" | "exalted" | "exalt" | "ex" => 150,
         "chaos_orb" | "chaos" => 120,
         "vaal_orb" | "regal_orb" | "orb_of_alchemy" | "orb_of_chance" => 80,
         _ if cid.contains("omen") => 300,
@@ -178,7 +178,11 @@ fn detect_bait_wall(tiers: &[TierPayload]) -> Option<(i64, f64)> {
 
 /// Computes exact whole-number `(want_qty, have_qty)` sized cleanly to `max_have` at target
 /// `have_per_want` price (how much `have_asset` you pay per 1 `want_asset`).
-fn size_whole_order_for_budget(have_per_want: f64, max_have: u64, cap_want: Option<u64>) -> (u64, u64) {
+fn size_whole_order_for_budget(
+    have_per_want: f64,
+    max_have: u64,
+    cap_want: Option<u64>,
+) -> (u64, u64) {
     if have_per_want <= 0.0 || !have_per_want.is_finite() || max_have == 0 {
         return (0, 0);
     }
@@ -242,6 +246,7 @@ pub struct ExecutionPlan {
     pub whole_units: u64,
     pub budget_utilization_pct: f64,
     pub leftover_quote_int: u64,
+    pub total_gold: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -288,9 +293,15 @@ pub struct TradePlan {
     pub verdict: String,
     pub verdict_reason: String,
     pub skipped_thin_sell: bool,
+    pub total_gold: u64,
     pub min_buy_quote: u64,
     pub min_units: u64,
     pub min_sell_quote: u64,
+}
+
+pub(crate) fn same_asset(left: &str, right: &str) -> bool {
+    norm_asset(left) == norm_asset(right)
+        || canonical_anchor(left).is_some_and(|anchor| canonical_anchor(right) == Some(anchor))
 }
 
 fn canonical_anchor(name: &str) -> Option<&'static str> {
@@ -319,8 +330,20 @@ fn anchor_display(anchor: &str) -> &'static str {
 
 fn anchor_exalt_value(anchor: &str, div_rate: f64, chaos_rate: f64) -> f64 {
     match anchor {
-        "divine" => if div_rate > 0.0 { div_rate } else { 150.0 },
-        "chaos" => if chaos_rate > 0.0 { chaos_rate } else { 4.0 },
+        "divine" => {
+            if div_rate > 0.0 {
+                div_rate
+            } else {
+                150.0
+            }
+        }
+        "chaos" => {
+            if chaos_rate > 0.0 {
+                chaos_rate
+            } else {
+                4.0
+            }
+        }
         _ => 1.0,
     }
 }
@@ -399,7 +422,7 @@ pub fn solve_integer_spread(
 }
 
 /// Compute strictly whole-integer execution steps (plus Step 0 auto-convert if needed).
-pub fn simulate_route_execution(
+fn simulate_route_execution_inner(
     legs: &[RouteLegInput],
     budget_amount: f64,
     budget_currency: &str,
@@ -410,13 +433,30 @@ pub fn simulate_route_execution(
         .map(anchor_display)
         .unwrap_or(budget_currency)
         .to_string();
-    let start_budget_int = (budget_amount.max(0.0).floor() as u64).max(1);
+    let start_budget_int = budget_amount.floor() as u64;
+    let budget_anchor = canonical_anchor(budget_currency);
+    let first_have_anchor = legs.first().and_then(|leg| {
+        canonical_anchor(&leg.have_asset).or_else(|| canonical_anchor(&leg.have_name))
+    });
+    let warning = match legs.first() {
+        None => Some("No route legs provided."),
+        Some(_) if !budget_amount.is_finite() || start_budget_int == 0 => {
+            Some("The route requires a positive whole-unit funding balance.")
+        }
+        Some(leg) if !(budget_anchor.is_some() && first_have_anchor.is_some())
+            && norm_asset(budget_currency) != norm_asset(&leg.have_asset)
+            && norm_asset(budget_currency) != norm_asset(&leg.have_name) =>
+        {
+            Some("No quoted conversion is available from the funding asset to the first trade.")
+        }
+        _ => None,
+    };
 
-    if legs.is_empty() {
+    if let Some(warning) = warning {
         return ExecutionPlan {
             steps: Vec::new(),
             executable: false,
-            warning: Some("No route legs provided.".to_string()),
+            warning: Some(warning.to_string()),
             start_currency: budget_disp,
             start_budget_int,
             deployed_quote_int: 0,
@@ -426,15 +466,20 @@ pub fn simulate_route_execution(
             whole_units: 0,
             budget_utilization_pct: 0.0,
             leftover_quote_int: start_budget_int,
+            total_gold: 0,
         };
     }
 
-    let div_rate = if divine_to_exalt > 0.0 { divine_to_exalt } else { 150.0 };
-    let chaos_rate = if chaos_to_exalt > 0.0 { chaos_to_exalt } else { 4.0 };
-    let budget_anchor = canonical_anchor(budget_currency);
-    let first_have_anchor = canonical_anchor(&legs[0].have_asset)
-        .or_else(|| canonical_anchor(&legs[0].have_name));
-
+    let div_rate = if divine_to_exalt > 0.0 {
+        divine_to_exalt
+    } else {
+        150.0
+    };
+    let chaos_rate = if chaos_to_exalt > 0.0 {
+        chaos_to_exalt
+    } else {
+        4.0
+    };
     let mut steps = Vec::new();
     let mut first_have = legs[0].have_name.clone();
     let mut start_quote_int = start_budget_int;
@@ -471,7 +516,11 @@ pub fn simulate_route_execution(
         let buy_price = if r0 > 0.0 { 1.0 / r0 } else { 0.0 };
         let sell_price = r1;
         let solved = solve_integer_spread(buy_price, sell_price, start_quote_int);
-        let units_disp = if solved.executable { solved.units } else { solved.min_units };
+        let units_disp = if solved.executable {
+            solved.units
+        } else {
+            solved.min_units
+        };
 
         steps.push(ExecutionStep {
             step: 1,
@@ -517,6 +566,7 @@ pub fn simulate_route_execution(
                 whole_units: units_disp,
                 budget_utilization_pct: (util * 10.0).round() / 10.0,
                 leftover_quote_int: start_quote_int.saturating_sub(solved.buy_quote),
+                total_gold: 0,
             };
         }
 
@@ -543,6 +593,7 @@ pub fn simulate_route_execution(
             whole_units: 0,
             budget_utilization_pct: 0.0,
             leftover_quote_int: start_quote_int,
+            total_gold: 0,
         };
     }
 
@@ -605,7 +656,45 @@ pub fn simulate_route_execution(
         whole_units: if executable { running } else { 0 },
         budget_utilization_pct: if executable { 100.0 } else { 0.0 },
         leftover_quote_int: if executable { 0 } else { start_quote_int },
+        total_gold: 0,
     }
+}
+
+pub fn simulate_route_execution(
+    legs: &[RouteLegInput],
+    budget_amount: f64,
+    budget_currency: &str,
+    divine_to_exalt: f64,
+    chaos_to_exalt: f64,
+    gold_cap: Option<u64>,
+) -> ExecutionPlan {
+    let mut plan = simulate_route_execution_inner(
+        legs,
+        budget_amount,
+        budget_currency,
+        divine_to_exalt,
+        chaos_to_exalt,
+    );
+    plan.total_gold = plan
+        .steps
+        .iter()
+        .map(|step| estimate_poe2_gold_fee(&step.want_name, step.want_qty))
+        .fold(0u64, u64::saturating_add);
+    if plan.executable && gold_cap.is_some_and(|cap| plan.total_gold > cap) {
+        plan.executable = false;
+        plan.warning = Some(format!(
+            "Estimated gold fee {} exceeds the gold cap of {}.",
+            plan.total_gold,
+            gold_cap.unwrap()
+        ));
+        plan.deployed_quote_int = 0;
+        plan.gross_return_quote_int = 0;
+        plan.net_profit_quote_int = 0;
+        plan.net_roi_pct = 0.0;
+        plan.budget_utilization_pct = 0.0;
+        plan.leftover_quote_int = plan.start_budget_int;
+    }
+    plan
 }
 
 fn strategy_label(strat: &str) -> &'static str {
@@ -652,6 +741,7 @@ pub fn build_trade_plan(
     divine_to_exalt: f64,
     chaos_to_exalt: f64,
     slope_24h_pct: Option<f64>,
+    gold_cap: Option<u64>,
 ) -> Option<TradePlan> {
     let avail_tiers: Vec<&TierPayload> = book.available.iter().filter(|t| !t.is_tail).collect();
     let comp_tiers: Vec<&TierPayload> = book.competing.iter().filter(|t| !t.is_tail).collect();
@@ -668,7 +758,8 @@ pub fn build_trade_plan(
     let best_avail = *avail_tiers.first()?;
     let best_comp = *comp_tiers.first()?;
 
-    let reversed_orientation = best_avail.left > best_avail.right && best_comp.left > best_comp.right;
+    let reversed_orientation =
+        best_avail.left > best_avail.right && best_comp.left > best_comp.right;
     let want_disp = book
         .want_name
         .clone()
@@ -680,9 +771,23 @@ pub fn build_trade_plan(
 
     let (item_name, quote_name, buy_section, sell_section, buy_tiers, sell_tiers) =
         if reversed_orientation {
-            (have_disp, want_disp, "available", "competing", avail_tiers, comp_tiers)
+            (
+                have_disp,
+                want_disp,
+                "available",
+                "competing",
+                avail_tiers,
+                comp_tiers,
+            )
         } else {
-            (want_disp, have_disp, "competing", "available", comp_tiers, avail_tiers)
+            (
+                want_disp,
+                have_disp,
+                "competing",
+                "available",
+                comp_tiers,
+                avail_tiers,
+            )
         };
 
     let mut buy_tier = buy_tiers[0];
@@ -715,13 +820,20 @@ pub fn build_trade_plan(
     }
 
     let raw_spread = raw_sell - raw_buy;
-    let (rec_buy, rec_sell) = if (strategy == "fast_undercut" || strategy == "patient_wall") && raw_spread > 0.0 {
-        let bt = pick_tick(raw_buy, raw_spread);
-        let st = pick_tick(raw_sell, raw_spread);
-        (((raw_buy + bt) * 10000.0).round() / 10000.0, ((raw_sell - st) * 10000.0).round() / 10000.0)
-    } else {
-        ((raw_buy * 10000.0).round() / 10000.0, (raw_sell * 10000.0).round() / 10000.0)
-    };
+    let (rec_buy, rec_sell) =
+        if (strategy == "fast_undercut" || strategy == "patient_wall") && raw_spread > 0.0 {
+            let bt = pick_tick(raw_buy, raw_spread);
+            let st = pick_tick(raw_sell, raw_spread);
+            (
+                ((raw_buy + bt) * 10000.0).round() / 10000.0,
+                ((raw_sell - st) * 10000.0).round() / 10000.0,
+            )
+        } else {
+            (
+                (raw_buy * 10000.0).round() / 10000.0,
+                (raw_sell * 10000.0).round() / 10000.0,
+            )
+        };
 
     let spread_quote = rec_sell - rec_buy;
     let roi_pct = if rec_buy > 0.0 {
@@ -730,8 +842,16 @@ pub fn build_trade_plan(
         0.0
     };
 
-    let div_rate = if divine_to_exalt > 0.0 { divine_to_exalt } else { 150.0 };
-    let chaos_rate = if chaos_to_exalt > 0.0 { chaos_to_exalt } else { 4.0 };
+    let div_rate = if divine_to_exalt > 0.0 {
+        divine_to_exalt
+    } else {
+        150.0
+    };
+    let chaos_rate = if chaos_to_exalt > 0.0 {
+        chaos_to_exalt
+    } else {
+        4.0
+    };
     let quote_anchor = canonical_anchor(&quote_name);
     let quote_exalt = quote_anchor
         .map(|a| anchor_exalt_value(a, div_rate, chaos_rate))
@@ -766,53 +886,95 @@ pub fn build_trade_plan(
     let budget_int_cap = (budget_in_quote + 1e-9).floor().max(0.0) as u64;
     let solved = solve_integer_spread(rec_buy, rec_sell, budget_int_cap);
     let whole_units = if solved.executable { solved.units } else { 0 };
-    let (deployed_quote, reserve_quote, gross_return_quote, budget_profit_quote, dep_u, gross_u, units_disp) =
-        if solved.executable {
-            let dep = solved.buy_quote as f64;
-            let gross = solved.sell_quote as f64;
-            (
-                dep,
-                (budget_in_quote - dep).max(0.0),
-                gross,
-                (solved.sell_quote - solved.buy_quote) as f64,
-                solved.buy_quote,
-                solved.sell_quote,
-                solved.units,
-            )
-        } else {
-            (
-                0.0,
-                budget_in_quote.max(0.0),
-                0.0,
-                0.0,
-                solved.min_buy_quote,
-                solved.min_sell_quote,
-                solved.min_units,
-            )
-        };
+    let (
+        deployed_quote,
+        reserve_quote,
+        gross_return_quote,
+        budget_profit_quote,
+        dep_u,
+        gross_u,
+        units_disp,
+    ) = if solved.executable {
+        let dep = solved.buy_quote as f64;
+        let gross = solved.sell_quote as f64;
+        (
+            dep,
+            (budget_in_quote - dep).max(0.0),
+            gross,
+            (solved.sell_quote - solved.buy_quote) as f64,
+            solved.buy_quote,
+            solved.sell_quote,
+            solved.units,
+        )
+    } else {
+        (
+            0.0,
+            budget_in_quote.max(0.0),
+            0.0,
+            0.0,
+            solved.min_buy_quote,
+            solved.min_sell_quote,
+            solved.min_units,
+        )
+    };
 
     let budget_profit_exalt = budget_profit_quote * quote_exalt;
     let budget_profit_divine = budget_profit_exalt / div_rate;
 
     let (step1_text, step2_text) = if reversed_orientation {
         (
-            format!("Swap pair (Want: {} {}, Have: {} {}) @ {:.2}", units_disp, item_name, dep_u, quote_name, rec_buy),
-            format!("On THIS screen (Want: {} {}, Have: {} {}) @ {:.2}", gross_u, quote_name, units_disp, item_name, rec_sell),
+            format!(
+                "Swap pair (Want: {} {}, Have: {} {}) @ {:.2}",
+                units_disp, item_name, dep_u, quote_name, rec_buy
+            ),
+            format!(
+                "On THIS screen (Want: {} {}, Have: {} {}) @ {:.2}",
+                gross_u, quote_name, units_disp, item_name, rec_sell
+            ),
         )
     } else {
         (
-            format!("On THIS screen (Want: {} {}, Have: {} {}) @ {:.2}", units_disp, item_name, dep_u, quote_name, rec_buy),
-            format!("Swap pair (Want: {} {}, Have: {} {}) @ {:.2}", gross_u, quote_name, units_disp, item_name, rec_sell),
+            format!(
+                "On THIS screen (Want: {} {}, Have: {} {}) @ {:.2}",
+                units_disp, item_name, dep_u, quote_name, rec_buy
+            ),
+            format!(
+                "Swap pair (Want: {} {}, Have: {} {}) @ {:.2}",
+                gross_u, quote_name, units_disp, item_name, rec_sell
+            ),
         )
     };
 
     let s_label = strategy_label(strategy);
-    let (verdict, verdict_reason) = if slope_24h_pct.map(|s| s <= -8.0).unwrap_or(false) {
-        ("AVOID", format!("Falling knife ({:+.1}% 24h)", slope_24h_pct.unwrap_or(0.0)))
+    let step0_gold = if step0_text.is_some() {
+        estimate_poe2_gold_fee(&quote_name, budget_int_cap)
+    } else {
+        0
+    };
+    let total_gold = step0_gold
+        .saturating_add(estimate_poe2_gold_fee(&item_name, units_disp))
+        .saturating_add(estimate_poe2_gold_fee(&quote_name, gross_u));
+    let (verdict, verdict_reason) = if gold_cap.is_some_and(|cap| total_gold > cap) {
+        (
+            "NO_GOLD",
+            format!(
+                "Estimated gold fee {} exceeds cap of {}",
+                total_gold,
+                gold_cap.unwrap()
+            ),
+        )
+    } else if slope_24h_pct.map(|s| s <= -8.0).unwrap_or(false) {
+        (
+            "AVOID",
+            format!("Falling knife ({:+.1}% 24h)", slope_24h_pct.unwrap_or(0.0)),
+        )
     } else if spread_quote <= 0.0 {
         ("AVOID", "Negative / zero spread".to_string())
     } else if whole_units < 1 {
-        ("NO_BUDGET", format!("Need >= {} {} for 1 whole unit", dep_u, quote_name))
+        (
+            "NO_BUDGET",
+            format!("Need >= {} {} for 1 whole unit", dep_u, quote_name),
+        )
     } else if roi_pct < 1.5 {
         ("TIGHT", format!("Tight margin (+{:.2}%)", roi_pct))
     } else {
@@ -835,15 +997,16 @@ pub fn build_trade_plan(
         deployed_quote,
         reserve_quote,
         gross_return_quote,
-        budget_profit_quote,
-        budget_profit_exalt,
-        budget_profit_divine,
+        budget_profit_quote: if verdict == "NO_GOLD" { 0.0 } else { budget_profit_quote },
+        budget_profit_exalt: if verdict == "NO_GOLD" { 0.0 } else { budget_profit_exalt },
+        budget_profit_divine: if verdict == "NO_GOLD" { 0.0 } else { budget_profit_divine },
         step0_text,
         step1_text,
         step2_text,
         verdict: verdict.to_string(),
         verdict_reason,
         skipped_thin_sell,
+        total_gold,
         min_buy_quote: solved.min_buy_quote,
         min_units: solved.min_units,
         min_sell_quote: solved.min_sell_quote,
@@ -1227,7 +1390,9 @@ pub fn find_multi_hop_opportunities(
     let mut adj: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, edge) in edges.iter().enumerate() {
         if edge.rate > 0.0 && edge.rate.is_finite() && edge.liquidity_from > 0.0 {
-            adj.entry(norm_asset(&edge.from_asset)).or_default().push(idx);
+            adj.entry(norm_asset(&edge.from_asset))
+                .or_default()
+                .push(idx);
         }
     }
     for list in adj.values_mut() {
@@ -1435,6 +1600,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gold_cap_counts_conversion_and_each_route_leg() {
+        let legs = vec![
+            RouteLegInput { have_asset: "exalted".into(), want_asset: "chaos".into(), have_name: "Exalted Orb".into(), want_name: "Chaos Orb".into(), effective_ratio: 1.0, source: "test".into(), fillable_pct: 100.0 },
+            RouteLegInput { have_asset: "chaos".into(), want_asset: "exalted".into(), have_name: "Chaos Orb".into(), want_name: "Exalted Orb".into(), effective_ratio: 2.0, source: "test".into(), fillable_pct: 100.0 },
+        ];
+        let unlimited = simulate_route_execution(&legs, 1.0, "divine", 2.0, 4.0, None);
+        assert!(unlimited.executable);
+        assert_eq!(unlimited.total_gold, 300 + 240 + 600);
+        assert!(!simulate_route_execution(&legs, 1.0, "divine", 2.0, 4.0, Some(1139)).executable);
+        assert!(simulate_route_execution(&legs, 1.0, "divine", 2.0, 4.0, Some(1140)).executable);
+        assert_eq!(estimate_poe2_gold_fee("exalted", 1), estimate_poe2_gold_fee("Exalted Orb", 1));
+    }
+
+    #[test]
     fn live_book_detects_bait_wall_deep_queue_and_drift() {
         let book = LiveOrderBook {
             id: "div-ex-1".into(),
@@ -1481,7 +1660,10 @@ mod tests {
         assert!(taker.legs[0].bait_wall_warning);
         assert!(taker.drift_warning.is_some());
         assert!(maker.legs[0].queue_depth >= 500);
-        assert!(maker.warnings.iter().any(|w| w.contains("Deep competing queue")));
+        assert!(maker
+            .warnings
+            .iter()
+            .any(|w| w.contains("Deep competing queue")));
         assert!(maker.profit_qty > 0.0);
         assert!(maker.legs[0].have_qty <= 500);
         assert!(taker.legs[0].have_qty <= 500);
@@ -1574,7 +1756,7 @@ mod tests {
             },
         ];
         // Start with 2 Divine Orbs @ 150 ex/div = 300 ex
-        let plan = simulate_route_execution(&legs, 2.0, "divine", 150.0, 4.0);
+        let plan = simulate_route_execution(&legs, 2.0, "divine", 150.0, 4.0, None);
         assert!(plan.executable);
         assert_eq!(plan.steps[0].kind, "convert");
         assert_eq!(plan.steps[0].have_qty, 2);
@@ -1597,20 +1779,48 @@ mod tests {
             want_icon_url: None,
             have_icon_url: None,
             market_ratio: 150.0,
-            available: vec![
-                TierPayload { left: 1.0, right: 155.0, stock: 50, is_tail: false, bbox: None },
-            ],
-            competing: vec![
-                TierPayload { left: 1.0, right: 145.0, stock: 40, is_tail: false, bbox: None },
-            ],
+            available: vec![TierPayload {
+                left: 1.0,
+                right: 155.0,
+                stock: 50,
+                is_tail: false,
+                bbox: None,
+            }],
+            competing: vec![TierPayload {
+                left: 1.0,
+                right: 145.0,
+                stock: 40,
+                is_tail: false,
+                bbox: None,
+            }],
             is_live: true,
         };
-        let plan = build_trade_plan(&book, "fast_undercut", 200.0, "exalted", 150.0, 4.0, None).unwrap();
+        let plan = build_trade_plan(
+            &book,
+            "fast_undercut",
+            200.0,
+            "exalted",
+            150.0,
+            4.0,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(plan.verdict, "FLIP");
         assert_eq!(plan.whole_units, 1);
         assert!(plan.budget_profit_quote > 0.0);
 
-        let no_budget = build_trade_plan(&book, "fast_undercut", 50.0, "exalted", 150.0, 4.0, None).unwrap();
+        let no_budget = build_trade_plan(
+            &book,
+            "fast_undercut",
+            50.0,
+            "exalted",
+            150.0,
+            4.0,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(no_budget.verdict, "NO_BUDGET");
         assert_eq!(no_budget.whole_units, 0);
     }

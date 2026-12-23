@@ -129,11 +129,15 @@ export function LivePathwayPage({
   );
 
   const recommendedMode = useMemo(() => {
+    const eligible = (path: FlipPathway | null) => path && (config.goldCap == null || path.totalGold <= config.goldCap);
+    if (!eligible(makerPath) && !eligible(takerPath)) return null;
+    if (!eligible(makerPath)) return 'TAKER';
+    if (!eligible(takerPath)) return 'MAKER';
     if (makerPath && takerPath) {
       return makerPath.profitPer10kGold >= takerPath.profitPer10kGold ? 'MAKER' : 'TAKER';
     }
     return makerPath ? 'MAKER' : 'TAKER';
-  }, [makerPath, takerPath]);
+  }, [makerPath, takerPath, config.goldCap]);
 
   const matchingOpp = useMemo(() => {
     if (!pinnedBook) return null;
@@ -412,7 +416,7 @@ export function LivePathwayPage({
                         ? 'emerald'
                         : tradePlan.verdict === 'TIGHT'
                           ? 'gold'
-                          : tradePlan.verdict === 'NO_BUDGET'
+                          : (tradePlan.verdict === 'NO_BUDGET' || tradePlan.verdict === 'NO_GOLD')
                             ? 'amber'
                             : 'rose'
                     }
@@ -420,16 +424,16 @@ export function LivePathwayPage({
                     {tradePlan.verdict}
                   </Badge>
                   <span className="text-[13px] font-semibold text-[#fafafa]">
-                    {tradePlan.verdictReason}
+                    {tradePlan.verdictReason} · {formatInt(tradePlan.totalGold)} gold estimated
                   </span>
                   {tradePlan.skippedThinSell && (
                     <Badge variant="amber">Thin Wall Skipped</Badge>
                   )}
                   <span className="mono text-[11.5px] text-[#a1a1aa]">
-                    &middot; Net {formatSigned(tradePlan.budgetProfitQuote, ` ${tradePlan.quoteName}`, 1)} ({formatPct(tradePlan.roiPct)})
+                    {tradePlan.verdict === 'NO_GOLD' ? '· Not executable' : `· Net ${formatSigned(tradePlan.budgetProfitQuote, ` ${tradePlan.quoteName}`, 1)} (${formatPct(tradePlan.roiPct)})`}
                   </span>
                 </div>
-                {pinnedBook && (makerPath || takerPath) && (
+                {pinnedBook && recommendedMode && tradePlan.verdict !== 'NO_GOLD' && (makerPath || takerPath) && (
                   <Button
                     size="sm"
                     variant="gold"
@@ -513,6 +517,7 @@ export function LivePathwayPage({
               { title: 'Limit Maker Path', subtitle: '1-tick undercut ahead of competing queue', path: makerPath, kind: 'MAKER' as const },
             ].map(({ title, subtitle, path, kind }) => {
               const isRec = recommendedMode === kind;
+              const exceedsGoldCap = path != null && config.goldCap != null && path.totalGold > config.goldCap;
               const leg = path?.legs[0];
               const wantQty = leg?.wantQty ?? Math.round(path?.outputQty ?? 0);
               const haveQty = leg?.haveQty ?? Math.round(path?.inputQty ?? 0);
@@ -533,6 +538,7 @@ export function LivePathwayPage({
                         <span>{title}</span>
                         {isRec && <Badge variant="gold">OPTIMAL</Badge>}
                         {leg?.baitWallWarning && <Badge variant="rose">BAIT SKIP</Badge>}
+                        {exceedsGoldCap && <Badge variant="amber">OVER GOLD CAP</Badge>}
                       </CardTitle>
                       <CardDescription>{subtitle}</CardDescription>
                     </div>

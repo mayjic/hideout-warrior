@@ -1,4 +1,4 @@
-name: OCR v4 and v6 experiment
+name: OCR v6 experiment
 
 on:
   push:
@@ -18,25 +18,6 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up Python for the production v4 model bundle
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Stage production PP-OCRv4 models in runner temporary storage
-        shell: pwsh
-        run: |
-          $models = Join-Path $env:RUNNER_TEMP 'production-v4'
-          New-Item -ItemType Directory -Force $models | Out-Null
-          python -m pip install --disable-pip-version-check --no-deps rapidocr-onnxruntime
-          $source = python -c "import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path('purelib')) / 'rapidocr_onnxruntime' / 'models')"
-          foreach ($name in @('ch_PP-OCRv4_det_infer.onnx', 'ch_PP-OCRv4_rec_infer.onnx')) {
-            $sourcePath = Join-Path $source $name
-            if (-not (Test-Path -PathType Leaf $sourcePath)) { throw "Missing production v4 model $sourcePath" }
-            Copy-Item -LiteralPath $sourcePath -Destination (Join-Path $models $name)
-          }
-          "V4_MODELS_PATH=$models" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Fetch PP-OCRv6-small ONNX bundle
         shell: pwsh
@@ -74,50 +55,36 @@ jobs:
           }
           "V6_BUNDLE_PATH=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Run v4 and v6 fixture benchmarks
+      - name: Run v6 fixture benchmark
         shell: pwsh
         run: |
-          $v4LogPath = Join-Path $env:RUNNER_TEMP 'ocr-v4.log'
-          $v6LogPath = Join-Path $env:RUNNER_TEMP 'ocr-v6.log'
-          $jsonPath = Join-Path $env:RUNNER_TEMP 'ocr-compare.json'
-          $env:HW_OCR_V4_MODELS = $env:V4_MODELS_PATH
-          cargo test --manifest-path src-tauri/Cargo.toml --test fixtures_scenario benchmark_ocr_production -- --ignored --exact --nocapture *> $v4LogPath
-          if ($LASTEXITCODE -ne 0) { Get-Content $v4LogPath | Select-Object -Last 50; throw "v4 benchmark failed with exit code $LASTEXITCODE" }
+          $logPath = Join-Path $env:RUNNER_TEMP 'ocr-v6.log'
+          $jsonPath = Join-Path $env:RUNNER_TEMP 'ocr-v6.json'
           $env:HW_OCR_BUNDLE = $env:V6_BUNDLE_PATH
-          cargo test --manifest-path src-tauri/Cargo.toml --test fixtures_scenario benchmark_wallet_ocr_v6 -- --ignored --exact --nocapture *> $v6LogPath
-          if ($LASTEXITCODE -ne 0) { Get-Content $v6LogPath | Select-Object -Last 50; throw "v6 benchmark failed with exit code $LASTEXITCODE" }
-          $v4Record = Get-Content $v4LogPath | Where-Object { $_ -match '^HW_OCR_RESULT ' } | Select-Object -Last 1
-          $v6Record = Get-Content $v6LogPath | Where-Object { $_ -match '^HW_OCR_RESULT ' } | Select-Object -Last 1
-          if (-not $v4Record) { throw 'v4 benchmark did not emit HW_OCR_RESULT JSON' }
-          if (-not $v6Record) { throw 'v6 benchmark did not emit HW_OCR_RESULT JSON' }
-          $v4 = $v4Record.Substring('HW_OCR_RESULT '.Length) | ConvertFrom-Json
-          $v6 = $v6Record.Substring('HW_OCR_RESULT '.Length) | ConvertFrom-Json
-          $comparison = [ordered]@{ v4 = $v4; v6 = $v6 }
-          Set-Content -Path $jsonPath -Value ($comparison | ConvertTo-Json -Depth 30) -Encoding utf8
+          cargo test --manifest-path src-tauri/Cargo.toml --test fixtures_scenario benchmark_wallet_ocr_v6 -- --ignored --exact --nocapture *> $logPath
+          if ($LASTEXITCODE -ne 0) { Get-Content $logPath | Select-Object -Last 50; throw "v6 benchmark failed with exit code $LASTEXITCODE" }
+          $record = Get-Content $logPath | Where-Object { $_ -match '^HW_OCR_RESULT ' } | Select-Object -Last 1
+          if (-not $record) { throw 'v6 benchmark did not emit HW_OCR_RESULT JSON' }
+          $result = $record.Substring('HW_OCR_RESULT '.Length) | ConvertFrom-Json
+          Set-Content -Path $jsonPath -Value ($result | ConvertTo-Json -Depth 30) -Encoding utf8
           $summary = [System.Collections.Generic.List[string]]::new()
-          $summary.Add('# OCR model comparison')
-          $summary.Add('')
-          foreach ($model in @(@{ Name = 'v4'; Data = $v4 }, @{ Name = 'v6-small'; Data = $v6 })) {
-            $summary.Add("## $($model.Name)")
-            $summary.Add("CE2 gate: $($model.Data.ce2Pass) · ratio gate: $($model.Data.ratioPass) · peak working set: $($model.Data.peakWorkingSetBytes) bytes")
-            foreach ($image in $model.Data.walletImages) {
-              $summary.Add("$($image.label): hybrid exact $($image.hybridCorrect)/$($image.expected), wrong $($image.hybridIncorrectNonempty), count misses $($image.hybridMissed), name misses $($image.missed)")
-            }
-            $summary.Add("ihave3.png client capture: $($model.Data.clientCapture.exactHits)/$($model.Data.clientCapture.expectedCards) exact")
-            foreach ($scan in $model.Data.rawWalletScans) {
-              $summary.Add("$($scan.image): $($scan.detectedCards) cards detected, labels unreviewed")
-            }
-            $summary.Add('')
+          $summary.Add('# OCR v6 benchmark')
+          $summary.Add("CE2 gate: $($result.ce2Pass) · ratio gate: $($result.ratioPass) · peak working set: $($result.peakWorkingSetBytes) bytes")
+          foreach ($image in $result.walletImages) {
+            $summary.Add("$($image.label): hybrid exact $($image.hybridCorrect)/$($image.expected), wrong $($image.hybridIncorrectNonempty), count misses $($image.hybridMissed), name misses $($image.missed)")
+          }
+          $summary.Add("ihave3.png client capture: $($result.clientCapture.exactHits)/$($result.clientCapture.expectedCards) exact")
+          foreach ($scan in $result.rawWalletScans) {
+            $summary.Add("$($scan.image): $($scan.detectedCards) cards detected, labels unreviewed")
           }
           $summary.Add('Correctness gates are reported as benchmark results. Download, model load, or fixture execution failures fail the job.')
           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-      - name: Upload comparison results
+      - name: Upload benchmark results
         uses: actions/upload-artifact@v4
         with:
-          name: ocr-v4-v6-comparison
+          name: ocr-v6-benchmark
           path: |
-            ${{ runner.temp }}/ocr-compare.json
-            ${{ runner.temp }}/ocr-v4.log
+            ${{ runner.temp }}/ocr-v6.json
             ${{ runner.temp }}/ocr-v6.log
           retention-days: 30

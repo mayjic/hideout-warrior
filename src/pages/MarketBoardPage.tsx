@@ -144,9 +144,6 @@ export function MarketBoardPage({
         case 'fit': {
           const aExecutable = a.executionPlan?.executable === true;
           const bExecutable = b.executionPlan?.executable === true;
-          const aFunded = !walletTracked || (aExecutable && budgetFunded);
-          const bFunded = !walletTracked || (bExecutable && budgetFunded);
-          if (aFunded !== bFunded) return aFunded ? -1 : 1;
           if (aExecutable !== bExecutable) return aExecutable ? -1 : 1;
           if (a.isHighRisk !== b.isHighRisk) return a.isHighRisk ? 1 : -1;
           return (b.executionPlan?.netRoiPct ?? 0) - (a.executionPlan?.netRoiPct ?? 0);
@@ -162,7 +159,7 @@ export function MarketBoardPage({
           return b.spreadPct - a.spreadPct;
       }
     });
-  }, [opportunities, search, sourceFilter, kindFilter, maxHops, hideBait, sortBy, walletTracked, budgetFunded]);
+  }, [opportunities, search, sourceFilter, kindFilter, maxHops, hideBait, sortBy]);
 
   const volumeSurges = useMemo(
     () =>
@@ -287,6 +284,11 @@ export function MarketBoardPage({
                 }
                 className="w-24"
               />
+              <label className="text-[11.5px] text-[#a1a1aa]" htmlFor="gold-cap">Gold cap</label>
+              <Input id="gold-cap" mono type="number" min={0} step={1} placeholder="Unlimited"
+                value={config.goldCap ?? ''}
+                onChange={(e) => void onSaveConfig({ ...config, goldCap: e.target.value === '' ? null : Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+                className="w-28" />
               {[50, 100, 250].map((preset) => (
                 <Button
                   key={preset}
@@ -590,17 +592,15 @@ export function MarketBoardPage({
                       {pair.executionPlan ? (
                         <div className="flex flex-col gap-0.5">
                           <span className={
-                            pair.executionPlan.executable && walletTracked && budgetFunded
+                            pair.executionPlan.executable && walletTracked
                               ? 'text-[#34d399]'
                               : pair.executionPlan.executable && !walletTracked
                                 ? 'text-[#a1a1aa]'
                                 : 'text-[#fbbf24]'
                           }>
-                            {walletTracked && !budgetFunded
-                              ? `Need ${formatInt(budgetAmount)} ${budgetCurrency}`
-                              : pair.executionPlan.executable
-                                ? `${formatInt(pair.executionPlan.wholeUnits)} units${walletTracked ? '' : ' · wallet untracked'}`
-                                : `Min ${formatInt(pair.executionPlan.steps[0]?.haveQty ?? 1)}`}
+                            {pair.executionPlan.executable
+                              ? `${formatInt(pair.executionPlan.wholeUnits)} units${walletTracked ? '' : ' · wallet untracked'}`
+                              : pair.executionPlan.warning ?? 'Unavailable'}
                           </span>
                           {pair.executionPlan.executable && (
                             <span className="text-[10.5px] text-[#a1a1aa]">
@@ -877,7 +877,7 @@ export function MarketBoardPage({
       )}
 
       <OpportunityDrawer
-        pair={selectedPair}
+        pair={selectedPair ? opportunities.find((pair) => pair.id === selectedPair.id) ?? null : null}
         wallet={wallet}
         budgetAmount={config.budgetAmount ?? 100}
         budgetCurrency={config.budgetCurrency ?? 'exalted'}

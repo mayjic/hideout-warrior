@@ -421,7 +421,8 @@ export function App() {
         setSnapshot((prev) => ({ ...prev, config: saved }));
         if (
           next.budgetAmount !== snapshot.config.budgetAmount ||
-          next.budgetCurrency !== snapshot.config.budgetCurrency
+          next.budgetCurrency !== snapshot.config.budgetCurrency ||
+          next.goldCap !== snapshot.config.goldCap
         ) {
           void loadSnapshot(true);
         }
@@ -433,7 +434,7 @@ export function App() {
         return false;
       }
     },
-    [loadSnapshot, notify, snapshot.config.budgetAmount, snapshot.config.budgetCurrency]
+    [loadSnapshot, notify, snapshot.config.budgetAmount, snapshot.config.budgetCurrency, snapshot.config.goldCap]
   );
 
   const handleChangeStrategy = useCallback(

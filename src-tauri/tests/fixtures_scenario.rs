@@ -18,16 +18,36 @@ use image::{GrayImage, Luma, RgbImage};
 fn test_glyph(digit: u8) -> GrayImage {
     // 5x7 patterns distinct enough for deterministic NCC tests.
     let patterns: [[&str; 7]; 10] = [
-        [" ### ", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "],
-        ["  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "],
-        [" ### ", "#   #", "    #", "   # ", "  #  ", " #   ", "#####"],
-        ["#### ", "    #", "    #", " ### ", "    #", "    #", "#### "],
-        ["   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # "],
-        ["#####", "#    ", "#### ", "    #", "    #", "#   #", " ### "],
-        [" ### ", "#    ", "#    ", "#### ", "#   #", "#   #", " ### "],
-        ["#####", "    #", "   # ", "  #  ", " #   ", " #   ", " #   "],
-        [" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### "],
-        [" ### ", "#   #", "#   #", " ####", "    #", "    #", " ### "],
+        [
+            " ### ", "#   #", "#   #", "#   #", "#   #", "#   #", " ### ",
+        ],
+        [
+            "  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### ",
+        ],
+        [
+            " ### ", "#   #", "    #", "   # ", "  #  ", " #   ", "#####",
+        ],
+        [
+            "#### ", "    #", "    #", " ### ", "    #", "    #", "#### ",
+        ],
+        [
+            "   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # ",
+        ],
+        [
+            "#####", "#    ", "#### ", "    #", "    #", "#   #", " ### ",
+        ],
+        [
+            " ### ", "#    ", "#    ", "#### ", "#   #", "#   #", " ### ",
+        ],
+        [
+            "#####", "    #", "   # ", "  #  ", " #   ", " #   ", " #   ",
+        ],
+        [
+            " ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### ",
+        ],
+        [
+            " ### ", "#   #", "#   #", " ####", "    #", "    #", " ### ",
+        ],
     ];
     let p = patterns[digit as usize];
     GrayImage::from_fn(5, 7, |x, y| {
@@ -96,7 +116,11 @@ fn wallet_template_incomplete_coverage_returns_none() {
 
 fn load_fixture(name: &str) -> RgbImage {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let path = manifest.join("..").join("tests").join("fixtures").join(name);
+    let path = manifest
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join(name);
     image::open(&path)
         .unwrap_or_else(|e| panic!("Failed to load fixture {}: {}", path.display(), e))
         .to_rgb8()
@@ -123,20 +147,96 @@ fn build_registry_from_ce2(ce2: &RgbImage) -> IconHashRegistry {
 
 /// Populates known CE2/CE3/CE4 order quantities onto structurally parsed slots
 /// so ledger multiset-diffing can be verified deterministically even without ONNX models.
-fn hydrate_ce2_slot_numbers(frame: &mut ParsedExchangeFrame, is_ce3_compacted: bool, is_ce4_half: bool) {
+fn hydrate_ce2_slot_numbers(
+    frame: &mut ParsedExchangeFrame,
+    is_ce3_compacted: bool,
+    is_ce4_half: bool,
+) {
     // Ground-truth CE2 10-slot dataset:
     // (want_asset, have_asset, want_total, have_total, received_qty, leftover_qty, status)
     let mut truth: Vec<(&str, &str, u64, u64, u64, u64, SlotStatus)> = vec![
-        ("exalted_orb", "simulacrum_splinter", 160, 297, 10, 279, SlotStatus::Completed), // 0
-        ("exalted_orb", "simulacrum_splinter", 160, 297, 54, 197, SlotStatus::Completed), // 1
-        ("exalted_orb", "simulacrum_splinter", 160, 297, 82, 147, SlotStatus::Completed), // 2
-        ("exalted_orb", "simulacrum_splinter", 160, 297, 10, 279, SlotStatus::Completed), // 3
-        ("exalted_orb", "simulacrum_splinter", 160, 297, 20, 261, SlotStatus::Completed), // 4
-        ("exalted_orb", "simulacrum_splinter", 160, 297, 96, 123, SlotStatus::Completed), // 5
-        ("chaos_orb", "exalted_orb", 1, 1, 0, 1, SlotStatus::Listed),                     // 6
-        ("simulacrum_splinter", "exalted_orb", 5, 1, 5, 0, SlotStatus::Completed),        // 7
-        ("exalted_orb", "simulacrum_splinter", 1, 1, 0, 1, SlotStatus::Listed),           // 8
-        ("exalted_orb", "simulacrum_splinter", 105, 184, 4, 177, SlotStatus::Completed),  // 9
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            160,
+            297,
+            10,
+            279,
+            SlotStatus::Completed,
+        ), // 0
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            160,
+            297,
+            54,
+            197,
+            SlotStatus::Completed,
+        ), // 1
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            160,
+            297,
+            82,
+            147,
+            SlotStatus::Completed,
+        ), // 2
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            160,
+            297,
+            10,
+            279,
+            SlotStatus::Completed,
+        ), // 3
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            160,
+            297,
+            20,
+            261,
+            SlotStatus::Completed,
+        ), // 4
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            160,
+            297,
+            96,
+            123,
+            SlotStatus::Completed,
+        ), // 5
+        ("chaos_orb", "exalted_orb", 1, 1, 0, 1, SlotStatus::Listed), // 6
+        (
+            "simulacrum_splinter",
+            "exalted_orb",
+            5,
+            1,
+            5,
+            0,
+            SlotStatus::Completed,
+        ), // 7
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            1,
+            1,
+            0,
+            1,
+            SlotStatus::Listed,
+        ), // 8
+        (
+            "exalted_orb",
+            "simulacrum_splinter",
+            105,
+            184,
+            4,
+            177,
+            SlotStatus::Completed,
+        ), // 9
     ];
 
     if is_ce3_compacted {
@@ -176,7 +276,10 @@ fn scenario_ce1_empty_board_produces_zero_slots_and_no_ledger_mutation() {
     let reg = IconHashRegistry::new();
     let frame = parse_exchange_frame(&ce1, &reg, None);
 
-    assert!(!frame.alt_tooltip_active, "CE1 should not trigger Alt tooltip");
+    assert!(
+        !frame.alt_tooltip_active,
+        "CE1 should not trigger Alt tooltip"
+    );
     assert_eq!(frame.active_slot_count, 0, "CE1 must have 0 active slots");
     assert!(frame.slots.iter().all(|s| s.status == SlotStatus::Empty));
 
@@ -193,31 +296,58 @@ fn scenario_ce2_10_slots_icon_hashes_and_desaturation() {
     let frame = parse_exchange_frame(&ce2, &reg, None);
 
     assert!(!frame.alt_tooltip_active);
-    assert_eq!(frame.active_slot_count, 10, "CE2 must detect all 10 active slots");
+    assert_eq!(
+        frame.active_slot_count, 10,
+        "CE2 must detect all 10 active slots"
+    );
 
     // Slot 0: both icons colorful (10 Exalt / 279 Splinter)
     assert!(!frame.slots[0].buying_desaturated);
     assert!(!frame.slots[0].selling_desaturated);
     assert_eq!(frame.slots[0].want_asset.as_deref(), Some("exalted_orb"));
-    assert_eq!(frame.slots[0].have_asset.as_deref(), Some("simulacrum_splinter"));
+    assert_eq!(
+        frame.slots[0].have_asset.as_deref(),
+        Some("simulacrum_splinter")
+    );
 
     // Slot 6: 0 Chaos (greyscale) / 1 Exalt (colorful)
-    assert!(frame.slots[6].buying_desaturated, "Slot 6 Buying (0 Chaos) must be desaturated");
+    assert!(
+        frame.slots[6].buying_desaturated,
+        "Slot 6 Buying (0 Chaos) must be desaturated"
+    );
     assert!(!frame.slots[6].selling_desaturated);
 
     // Slot 7: 5 Splinter (colorful) / 0 Exalt (greyscale)
     assert!(!frame.slots[7].buying_desaturated);
-    assert!(frame.slots[7].selling_desaturated, "Slot 7 Selling (0 Exalt) must be desaturated");
+    assert!(
+        frame.slots[7].selling_desaturated,
+        "Slot 7 Selling (0 Exalt) must be desaturated"
+    );
 
     // Slot 8: 0 Exalt (greyscale) / 1 Splinter (colorful)
-    assert!(frame.slots[8].buying_desaturated, "Slot 8 Buying (0 Exalt) must be desaturated");
+    assert!(
+        frame.slots[8].buying_desaturated,
+        "Slot 8 Buying (0 Exalt) must be desaturated"
+    );
     assert!(!frame.slots[8].selling_desaturated);
 
     // Verify distinct currencies separate cleanly in 16x16 DCT pHash space
     let anchor = anchor_from_image(&ce2);
-    let ex_h = compute_phash_16x16(&slot_buying_icon_rect(slot_cell_rect(anchor, 0)).crop_from(&ce2).unwrap());
-    let sp_h = compute_phash_16x16(&slot_selling_icon_rect(slot_cell_rect(anchor, 0)).crop_from(&ce2).unwrap());
-    let ch_h = compute_phash_16x16(&slot_buying_icon_rect(slot_cell_rect(anchor, 6)).crop_from(&ce2).unwrap());
+    let ex_h = compute_phash_16x16(
+        &slot_buying_icon_rect(slot_cell_rect(anchor, 0))
+            .crop_from(&ce2)
+            .unwrap(),
+    );
+    let sp_h = compute_phash_16x16(
+        &slot_selling_icon_rect(slot_cell_rect(anchor, 0))
+            .crop_from(&ce2)
+            .unwrap(),
+    );
+    let ch_h = compute_phash_16x16(
+        &slot_buying_icon_rect(slot_cell_rect(anchor, 6))
+            .crop_from(&ce2)
+            .unwrap(),
+    );
     assert!(hamming_distance(ex_h, sp_h) >= 12);
     assert!(hamming_distance(ex_h, ch_h) >= 12);
 }
@@ -232,13 +362,20 @@ fn scenario_ce2_to_ce3_slot_compaction_credits_only_claimed_slot() {
     hydrate_ce2_slot_numbers(&mut frame2, false, false);
 
     let mut frame3 = parse_exchange_frame(&ce3, &reg, None);
-    assert_eq!(frame3.active_slot_count, 9, "CE3 must have 9 active slots after claiming Slot #1");
+    assert_eq!(
+        frame3.active_slot_count, 9,
+        "CE3 must have 9 active slots after claiming Slot #1"
+    );
     hydrate_ce2_slot_numbers(&mut frame3, true, false);
 
     let mut ledger = LedgerEngine::new();
     ledger.seed_wallet_balances(vec![
         ("exalted_orb".into(), "Exalted Orb".into(), 50.0),
-        ("simulacrum_splinter".into(), "Simulacrum Splinter".into(), 100.0),
+        (
+            "simulacrum_splinter".into(),
+            "Simulacrum Splinter".into(),
+            100.0,
+        ),
     ]);
 
     // First observation establishes baseline board (no spurious claim)
@@ -247,12 +384,21 @@ fn scenario_ce2_to_ce3_slot_compaction_credits_only_claimed_slot() {
 
     // Transition CE2 -> CE3: Slot #1 (10 Ex / 279 Splinter) claimed; Slots #2..#10 compacted
     let d_claim = ledger.apply_frame(&frame3, 2_000);
-    assert_eq!(d_claim.claimed_orders, 1, "Exactly 1 claimed order must be settled");
+    assert_eq!(
+        d_claim.claimed_orders, 1,
+        "Exactly 1 claimed order must be settled"
+    );
 
     let ex_free = ledger.balance_of("exalted_orb").unwrap().free_qty;
     let sp_free = ledger.balance_of("simulacrum_splinter").unwrap().free_qty;
-    assert!((ex_free - 60.0).abs() < 1e-6, "Expected 50 + 10 = 60 Exalt, got {ex_free}");
-    assert!((sp_free - 379.0).abs() < 1e-6, "Expected 100 + 279 = 379 Splinter, got {sp_free}");
+    assert!(
+        (ex_free - 60.0).abs() < 1e-6,
+        "Expected 50 + 10 = 60 Exalt, got {ex_free}"
+    );
+    assert!(
+        (sp_free - 379.0).abs() < 1e-6,
+        "Expected 100 + 279 = 379 Splinter, got {sp_free}"
+    );
 }
 
 #[test]
@@ -278,7 +424,11 @@ fn scenario_ce2_to_ce4_to_ce3_two_step_half_claim() {
     let mut ledger = LedgerEngine::new();
     ledger.seed_wallet_balances(vec![
         ("exalted_orb".into(), "Exalted Orb".into(), 50.0),
-        ("simulacrum_splinter".into(), "Simulacrum Splinter".into(), 100.0),
+        (
+            "simulacrum_splinter".into(),
+            "Simulacrum Splinter".into(),
+            100.0,
+        ),
     ]);
 
     ledger.apply_frame(&frame2, 1_000);
@@ -347,7 +497,10 @@ fn scenario_ratio_png_pauses_slot_diffing_and_solves_arbitrary_pairs() {
         ("vaal_orb".into(), "Vaal Orb".into(), 40.0),
     ]);
     let delta = ledger.apply_frame(&frame_ratio, 1_000);
-    assert!(delta.paused_for_alt_tooltip, "Ledger must pause when Alt tooltip is open");
+    assert!(
+        delta.paused_for_alt_tooltip,
+        "Ledger must pause when Alt tooltip is open"
+    );
     assert!(delta.entries_added.is_empty());
 
     // Solve pathways for both ratio.png Divine/Exalt and non-anchor Annul/Vaal
@@ -362,17 +515,44 @@ fn scenario_ratio_png_pauses_slot_diffing_and_solves_arbitrary_pairs() {
         have_icon_url: None,
         market_ratio: 108.80,
         available: vec![
-            TierPayload { left: 1.0, right: 108.80, stock: 20, is_tail: false, bbox: None },
-            TierPayload { left: 1.0, right: 109.00, stock: 98, is_tail: false, bbox: None },
+            TierPayload {
+                left: 1.0,
+                right: 108.80,
+                stock: 20,
+                is_tail: false,
+                bbox: None,
+            },
+            TierPayload {
+                left: 1.0,
+                right: 109.00,
+                stock: 98,
+                is_tail: false,
+                bbox: None,
+            },
         ],
         competing: vec![
-            TierPayload { left: 1.0, right: 108.50, stock: 434, is_tail: false, bbox: None },
-            TierPayload { left: 1.0, right: 108.00, stock: 3888, is_tail: false, bbox: None },
+            TierPayload {
+                left: 1.0,
+                right: 108.50,
+                stock: 434,
+                is_tail: false,
+                bbox: None,
+            },
+            TierPayload {
+                left: 1.0,
+                right: 108.00,
+                stock: 3888,
+                is_tail: false,
+                bbox: None,
+            },
         ],
         is_live: true,
     };
     let pathways = solve_live_book_pathways(&book, 220.0, Some(109.5));
-    assert!(!pathways.is_empty(), "Solver must produce Taker/Maker pathways");
+    assert!(
+        !pathways.is_empty(),
+        "Solver must produce Taker/Maker pathways"
+    );
     assert!(pathways.iter().any(|p| p.mode == "TAKER"));
     assert!(pathways.iter().any(|p| p.mode == "MAKER"));
 }
@@ -391,7 +571,10 @@ fn scenario_ihave_jpg_parses_owned_cards() {
         if let Ok(mut eng) = OcrEngine::load(&dir) {
             let candidates = scan_i_have_picker(&img, &IconHashRegistry::new(), Some(&mut eng));
             for c in &candidates {
-                eprintln!("ihave card: {} ({}) = {}", c.display_name, c.asset_id, c.detected_qty);
+                eprintln!(
+                    "ihave card: {} ({}) = {}",
+                    c.display_name, c.asset_id, c.detected_qty
+                );
             }
             assert!(
                 candidates.len() >= 10,
@@ -406,26 +589,42 @@ fn scenario_ihave_jpg_parses_owned_cards() {
             assert!(ch.is_some(), "Expected chaos_orb in ihave.jpg candidates");
             assert_eq!(ch.unwrap().detected_qty, 208);
 
-            let aug = candidates.iter().find(|c| c.asset_id == "orb_of_augmentation");
-            assert!(aug.is_some(), "Expected orb_of_augmentation in ihave.jpg candidates");
+            let aug = candidates
+                .iter()
+                .find(|c| c.asset_id == "orb_of_augmentation");
+            assert!(
+                aug.is_some(),
+                "Expected orb_of_augmentation in ihave.jpg candidates"
+            );
             assert_eq!(aug.unwrap().detected_qty, 2);
 
             let vaal = candidates.iter().find(|c| c.asset_id == "vaal_orb");
             assert!(vaal.is_some(), "Expected vaal_orb in ihave.jpg candidates");
             assert!(vaal.unwrap().detected_qty >= 1);
 
-            let gcp = candidates.iter().find(|c| c.asset_id == "gemcutter_s_prism");
-            assert!(gcp.is_some(), "Expected gemcutter_s_prism in ihave.jpg candidates");
+            let gcp = candidates
+                .iter()
+                .find(|c| c.asset_id == "gemcutter_s_prism");
+            assert!(
+                gcp.is_some(),
+                "Expected gemcutter_s_prism in ihave.jpg candidates"
+            );
             assert_eq!(gcp.unwrap().detected_qty, 19);
 
             let alch = candidates.iter().find(|c| c.asset_id == "orb_of_alchemy");
-            assert!(alch.is_some(), "Expected orb_of_alchemy in ihave.jpg candidates");
+            assert!(
+                alch.is_some(),
+                "Expected orb_of_alchemy in ihave.jpg candidates"
+            );
             assert_eq!(alch.unwrap().detected_qty, 13);
 
             let scroll = candidates
                 .iter()
                 .find(|c| c.asset_id == "scroll_of_wisdom" || c.asset_id == "scrollofwisdom");
-            assert!(scroll.is_some(), "Expected scroll_of_wisdom in ihave.jpg candidates");
+            assert!(
+                scroll.is_some(),
+                "Expected scroll_of_wisdom in ihave.jpg candidates"
+            );
             assert_eq!(scroll.unwrap().detected_qty, 135);
         }
     }
@@ -452,10 +651,16 @@ fn score_production_wallet(
             if c.detected_qty == want {
                 exact += 1;
             } else {
-                misses.push(format!("{} got {} want {} (conf {:.2})", c.display_name, c.detected_qty, want, c.confidence));
+                misses.push(format!(
+                    "{} got {} want {} (conf {:.2})",
+                    c.display_name, c.detected_qty, want, c.confidence
+                ));
             }
         } else {
-            misses.push(format!("EXTRA {} = {} (conf {:.2})", c.display_name, c.detected_qty, c.confidence));
+            misses.push(format!(
+                "EXTRA {} = {} (conf {:.2})",
+                c.display_name, c.detected_qty, c.confidence
+            ));
         }
     }
     for (name, want) in expected {
@@ -463,7 +668,11 @@ fn score_production_wallet(
             misses.push(format!("MISSING {name} (want {want})"));
         }
     }
-    eprintln!("=== {label}: exact {exact}/{} (detected {}) ===", expected.len(), candidates.len());
+    eprintln!(
+        "=== {label}: exact {exact}/{} (detected {}) ===",
+        expected.len(),
+        candidates.len()
+    );
     for m in misses {
         eprintln!("  {m}");
     }
@@ -484,7 +693,8 @@ fn scenario_wallet_and_ratio_fixtures_end_to_end() {
     // 1. ihave.jpg (2560x1440 baseline)
     let ihave = load_fixture("ihave.jpg");
     let ihave_exp = wallet_expected_cards();
-    let (ih_exact, ih_total) = score_production_wallet("ihave.jpg", &ihave, &ihave_exp, &mut engine);
+    let (ih_exact, ih_total) =
+        score_production_wallet("ihave.jpg", &ihave, &ihave_exp, &mut engine);
     assert!(
         ih_exact >= 22,
         "ihave.jpg exact matches {ih_exact}/{ih_total} below target 22"
@@ -493,7 +703,8 @@ fn scenario_wallet_and_ratio_fixtures_end_to_end() {
     // 2. ihave1.png (1536x864 held-out with Essences)
     let ihave1 = load_fixture("ihave1.png");
     let ihave1_exp = wallet_manifest_cards("ihave1.expected.json", "ihave1.png");
-    let (ih1_exact, ih1_total) = score_production_wallet("ihave1.png [held-out]", &ihave1, &ihave1_exp, &mut engine);
+    let (ih1_exact, ih1_total) =
+        score_production_wallet("ihave1.png [held-out]", &ihave1, &ihave1_exp, &mut engine);
     assert!(
         ih1_exact >= 23,
         "ihave1.png exact matches {ih1_exact}/{ih1_total} below target 23"
@@ -502,7 +713,12 @@ fn scenario_wallet_and_ratio_fixtures_end_to_end() {
     // 3. ihave2.png (1242x1145 cropped modal with centered 1- and 2-card rows)
     let ihave2 = load_fixture("ihave2.png");
     let ihave2_exp = wallet_csv_cards("ihave2.csv");
-    let (ih2_exact, ih2_total) = score_production_wallet("ihave2.png [cropped/centered]", &ihave2, &ihave2_exp, &mut engine);
+    let (ih2_exact, ih2_total) = score_production_wallet(
+        "ihave2.png [cropped/centered]",
+        &ihave2,
+        &ihave2_exp,
+        &mut engine,
+    );
     assert!(
         ih2_exact >= 28,
         "ihave2.png exact matches {ih2_exact}/{ih2_total} below target 28"
@@ -512,7 +728,10 @@ fn scenario_wallet_and_ratio_fixtures_end_to_end() {
     let ce2 = load_fixture("CE2.png");
     let reg = build_registry_from_ce2(&ce2);
     let ce2_frame = parse_exchange_frame(&ce2, &reg, Some(&mut engine));
-    assert_eq!(ce2_frame.active_slot_count, 10, "CE2 live OCR must detect 10 active slots");
+    assert_eq!(
+        ce2_frame.active_slot_count, 10,
+        "CE2 live OCR must detect 10 active slots"
+    );
     let slot0 = &ce2_frame.slots[0];
     assert_eq!(slot0.want_total, Some(160), "CE2 slot 0 want_total");
     assert_eq!(slot0.have_total, Some(297), "CE2 slot 0 have_total");
@@ -524,8 +743,12 @@ fn scenario_wallet_and_ratio_fixtures_end_to_end() {
     let book = parse_order_book(&boxes);
     let avail = book.available.first().expect("ratio first available row");
     let comp = book.competing.first().expect("ratio first competing row");
-    assert!((avail.left - 1.0).abs() < 1e-6 && (avail.right - 108.80).abs() < 1e-6 && avail.stock == 20);
-    assert!((comp.left - 1.0).abs() < 1e-6 && (comp.right - 108.50).abs() < 1e-6 && comp.stock == 434);
+    assert!(
+        (avail.left - 1.0).abs() < 1e-6 && (avail.right - 108.80).abs() < 1e-6 && avail.stock == 20
+    );
+    assert!(
+        (comp.left - 1.0).abs() < 1e-6 && (comp.right - 108.50).abs() < 1e-6 && comp.stock == 434
+    );
 }
 
 #[cfg(feature = "embed-models")]
@@ -539,8 +762,20 @@ fn scenario_embedded_exchange_captures() {
     let mut engine = OcrEngine::load_embedded().expect("embedded OCR model");
     let registry = build_registry_from_ce2(&load_fixture("CE2.png"));
     for (name, want, have, available, competing) in [
-        ("ratio.png", "Divine Orb", "Exalted Orb", (1.0, 108.8, 20), (1.0, 108.5, 434)),
-        ("new_ratio.png", "Exalted Orb", "Divine Orb", (310.0, 1.0, 1240), (318.0, 1.0, 4)),
+        (
+            "ratio.png",
+            "Divine Orb",
+            "Exalted Orb",
+            (1.0, 108.8, 20),
+            (1.0, 108.5, 434),
+        ),
+        (
+            "new_ratio.png",
+            "Exalted Orb",
+            "Divine Orb",
+            (310.0, 1.0, 1240),
+            (318.0, 1.0, 4),
+        ),
     ] {
         let img = load_fixture(name);
         let anchor = if name == "new_ratio.png" {
@@ -553,7 +788,9 @@ fn scenario_embedded_exchange_captures() {
             let crop = rect.crop_from(&img).expect("currency label crop");
             assert_eq!(engine.scan_label(&crop).as_deref(), Some(label), "{name}");
         }
-        let crop = alt_tooltip_rect(anchor).crop_from(&img).expect("tooltip crop");
+        let crop = alt_tooltip_rect(anchor)
+            .crop_from(&img)
+            .expect("tooltip crop");
         let book = parse_order_book(&engine.scan_rgb(&crop, 1.0).expect("tooltip OCR"));
         for (rows, expected) in [(&book.available, available), (&book.competing, competing)] {
             assert_eq!(rows.len(), 6, "{name}");
@@ -562,8 +799,12 @@ fn scenario_embedded_exchange_captures() {
             assert!(rows[5].is_tail, "{name}");
         }
         if name == "new_ratio.png" {
-            let quantities = |rows: &[TierPayload]| rows.iter().map(|row| row.stock).collect::<Vec<_>>();
-            assert_eq!(quantities(&book.available), [1240, 927, 306, 915, 604, 298951]);
+            let quantities =
+                |rows: &[TierPayload]| rows.iter().map(|row| row.stock).collect::<Vec<_>>();
+            assert_eq!(
+                quantities(&book.available),
+                [1240, 927, 306, 915, 604, 298951]
+            );
             assert_eq!(quantities(&book.competing), [4, 88, 162, 46, 27, 1209]);
         }
     }
@@ -605,8 +846,18 @@ fn scenario_embedded_exchange_captures() {
         }
     }
 
-    for name in ["ihave.jpg", "ihave1.png", "ihave2.png", "ihave3.png",
-        "ihave4.jpg", "ihave5.jpg", "ihave6.jpg", "ihave7.jpg", "ihave8.jpg", "ihave9.jpg"] {
+    for name in [
+        "ihave.jpg",
+        "ihave1.png",
+        "ihave2.png",
+        "ihave3.png",
+        "ihave4.jpg",
+        "ihave5.jpg",
+        "ihave6.jpg",
+        "ihave7.jpg",
+        "ihave8.jpg",
+        "ihave9.jpg",
+    ] {
         let img = load_fixture(name);
         let cards = scan_i_have_picker(&img, &IconHashRegistry::new(), Some(&mut engine));
         eprintln!("{name}: {} wallet candidates", cards.len());
@@ -624,7 +875,10 @@ fn scenario_exchange_panel_geometry() {
     for _ in 0..iterations {
         assert!(find_exchange_panel(std::hint::black_box(&full)).is_some());
     }
-    eprintln!("Full client panel probe: {:?} per frame", started.elapsed() / iterations);
+    eprintln!(
+        "Full client panel probe: {:?} per frame",
+        started.elapsed() / iterations
+    );
 
     let panel = image::imageops::crop_imm(&full, 314, 146, 1044, 1142).to_image();
     let centered = resize(&panel, 783, 857, FilterType::Triangle);
@@ -650,7 +904,10 @@ fn scenario_new_test_1080p_multi_position_and_scroll() {
         .join("fixtures")
         .join("NEW_TEST");
     if !dir_path.is_dir() {
-        eprintln!("skipping NEW_TEST 1080p scenario: {} not found", dir_path.display());
+        eprintln!(
+            "skipping NEW_TEST 1080p scenario: {} not found",
+            dir_path.display()
+        );
         return;
     }
     let Ok(models_dir) = resolve_models_dir("") else {
@@ -665,15 +922,21 @@ fn scenario_new_test_1080p_multi_position_and_scroll() {
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir_path)
         .expect("read NEW_TEST dir")
         .filter_map(|e| e.ok().map(|x| x.path()))
-        .filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")))
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        })
         .collect();
     files.sort();
     assert_eq!(files.len(), 10, "expected 10 screenshots in NEW_TEST");
 
     let reg = IconHashRegistry::new();
     let mut frames = Vec::with_capacity(files.len());
-    let mut by_name: std::collections::BTreeMap<String, Vec<hideout_warrior_lib::exchange_parser::WalletSeedCandidate>> =
-        std::collections::BTreeMap::new();
+    let mut by_name: std::collections::BTreeMap<
+        String,
+        Vec<hideout_warrior_lib::exchange_parser::WalletSeedCandidate>,
+    > = std::collections::BTreeMap::new();
 
     for (idx, path) in files.iter().enumerate() {
         let fname = path.file_name().unwrap().to_string_lossy().to_string();
@@ -681,7 +944,10 @@ fn scenario_new_test_1080p_multi_position_and_scroll() {
             .unwrap_or_else(|e| panic!("open {fname}: {e}"))
             .to_rgb8();
         let vp = detect_ihave_viewport(&img);
-        eprintln!("=== NEW_TEST[{idx}] {fname}: vp=({}, {}, {}, {}) ===", vp.x, vp.y, vp.w, vp.h);
+        eprintln!(
+            "=== NEW_TEST[{idx}] {fname}: vp=({}, {}, {}, {}) ===",
+            vp.x, vp.y, vp.w, vp.h
+        );
         if idx < 5 {
             assert!(
                 (690..=720).contains(&vp.x) && (685..=715).contains(&vp.w),
@@ -698,7 +964,10 @@ fn scenario_new_test_1080p_multi_position_and_scroll() {
         let cards = scan_i_have_picker(&img, &reg, Some(&mut engine));
         eprintln!("  detected {} cards:", cards.len());
         for c in &cards {
-            eprintln!("    {} = {} (conf {:.2})", c.display_name, c.detected_qty, c.confidence);
+            eprintln!(
+                "    {} = {} (conf {:.2})",
+                c.display_name, c.detected_qty, c.confidence
+            );
         }
         by_name.insert(fname, cards.clone());
         frames.push(cards);
@@ -744,8 +1013,16 @@ fn scenario_new_test_1080p_multi_position_and_scroll() {
     }
 
     // 2. 4-digit stack count on both centered (8_25_39) and left-shifted (8_25_52).
-    assert_eq!(find_qty("8_25_39", "Verisium"), Some(2443), "8_25_39 Verisium = 2443");
-    assert_eq!(find_qty("8_25_52", "Verisium"), Some(2443), "8_25_52 Verisium = 2443");
+    assert_eq!(
+        find_qty("8_25_39", "Verisium"),
+        Some(2443),
+        "8_25_39 Verisium = 2443"
+    );
+    assert_eq!(
+        find_qty("8_25_52", "Verisium"),
+        Some(2443),
+        "8_25_52 Verisium = 2443"
+    );
     assert_eq!(
         find_qty("8_25_48", "Greater Essence of Abrasion"),
         Some(3),
@@ -784,7 +1061,11 @@ fn scenario_new_test_1080p_multi_position_and_scroll() {
         ("Daresso's Passion", 1),
     ];
     for &(name, want) in &merged_expected {
-        assert_eq!(merged_qty(name), Some(want), "merged expected {name} = {want}");
+        assert_eq!(
+            merged_qty(name),
+            Some(want),
+            "merged expected {name} = {want}"
+        );
     }
 
     // 4. Scroll-edge clipped cards must not be emitted as truncated artifacts.
@@ -832,7 +1113,11 @@ fn wallet_expected_cards() -> Vec<(String, u64)> {
 /// not per-line accuracy.
 fn wallet_csv_cards(file_name: &str) -> Vec<(String, u64)> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let path = manifest.join("..").join("tests").join("fixtures").join(file_name);
+    let path = manifest
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join(file_name);
     let raw = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
     let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
@@ -857,7 +1142,11 @@ fn wallet_csv_cards(file_name: &str) -> Vec<(String, u64)> {
             assert!(qty > 0, "non-positive amount in {line:?}");
             let norm = norm_wallet_name(name);
             assert!(!norm.is_empty(), "empty normalized name in {line:?}");
-            assert!(seen.insert(norm.clone()), "duplicate card {name} in {}", path.display());
+            assert!(
+                seen.insert(norm.clone()),
+                "duplicate card {name} in {}",
+                path.display()
+            );
             (norm, qty)
         })
         .collect()
@@ -865,7 +1154,11 @@ fn wallet_csv_cards(file_name: &str) -> Vec<(String, u64)> {
 
 fn wallet_manifest_cards(file_name: &str, expected_image: &str) -> Vec<(String, u64)> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let path = manifest.join("..").join("tests").join("fixtures").join(file_name);
+    let path = manifest
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join(file_name);
     let raw = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
     let value: serde_json::Value = serde_json::from_str(&raw)
@@ -901,7 +1194,11 @@ fn wallet_manifest_cards(file_name: &str, expected_image: &str) -> Vec<(String, 
             .filter(|amount| *amount > 0)
             .unwrap_or_else(|| panic!("{} has invalid amount for {name}", path.display()));
         let norm = norm_wallet_name(name);
-        assert!(seen.insert(norm.clone()), "{} duplicate card {name}", path.display());
+        assert!(
+            seen.insert(norm.clone()),
+            "{} duplicate card {name}",
+            path.display()
+        );
         out.push((norm, amount));
     }
     out
@@ -931,7 +1228,10 @@ fn wallet_template_manifest() -> (Vec<WalletDigitTemplate>, Vec<u8>) {
         .iter()
         .map(|v| v.as_str().expect("source string").to_string())
         .collect();
-    assert!(!declared_sources.contains("ihave1.png"), "held-out image in template sources");
+    assert!(
+        !declared_sources.contains("ihave1.png"),
+        "held-out image in template sources"
+    );
     let mut sources: std::collections::BTreeMap<String, RgbImage> =
         std::collections::BTreeMap::new();
     let mut templates = Vec::new();
@@ -962,7 +1262,10 @@ fn wallet_template_manifest() -> (Vec<WalletDigitTemplate>, Vec<u8>) {
             sources.insert(source_image.to_string(), load_fixture(source_image));
         }
         let src = sources.get(source_image).expect("template source image");
-        assert!(x + w <= src.width() && y + h <= src.height(), "template outside source");
+        assert!(
+            x + w <= src.width() && y + h <= src.height(),
+            "template outside source"
+        );
         let mut gray = GrayImage::new(w, h);
         for gy in 0..h {
             for gx in 0..w {
@@ -1050,7 +1353,10 @@ fn score_wallet_image(
             "unscorable": !template_available || !card.roi_present,
         }));
     }
-    let missed = expected_map.values().filter(|(_, consumed)| !*consumed).count();
+    let missed = expected_map
+        .values()
+        .filter(|(_, consumed)| !*consumed)
+        .count();
     let prod_cards = scan_i_have_picker(img, &IconHashRegistry::new(), Some(engine));
     let mut hybrid_exp: std::collections::BTreeMap<String, (u64, bool)> =
         std::collections::BTreeMap::new();
@@ -1069,12 +1375,24 @@ fn score_wallet_image(
             }
         }
     }
-    eprintln!("--- {label}: expected {} detected {} (hybrid {hybrid_correct}/{}) ---", expected.len(), diagnostics.len(), expected.len());
+    eprintln!(
+        "--- {label}: expected {} detected {} (hybrid {hybrid_correct}/{}) ---",
+        expected.len(),
+        diagnostics.len(),
+        expected.len()
+    );
     for row in &rows {
         eprintln!(
             "  {} exp {:?} ctc {:?} det {} conf {:.2} | tpl {:?} digits {:?} tconf {:?} exact {:?}",
-            row["name"], row["expected"], row["ctcQty"], row["fallbackDetectedQty"], row["confidence"],
-            row["templateQty"], row["templateDigits"], row["templateConfidence"], row["templateExact"]
+            row["name"],
+            row["expected"],
+            row["ctcQty"],
+            row["fallbackDetectedQty"],
+            row["confidence"],
+            row["templateQty"],
+            row["templateDigits"],
+            row["templateConfidence"],
+            row["templateExact"]
         );
     }
     serde_json::json!({
@@ -1126,13 +1444,21 @@ fn peak_working_set_bytes() -> Option<u64> {
     None
 }
 
-fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u64) -> serde_json::Value {
+fn run_ocr_benchmark(
+    engine: &mut OcrEngine,
+    bundle_label: &str,
+    bundle_bytes: u64,
+) -> serde_json::Value {
     // --- wallet images: baseline CTC and diagnostic template matching ---
     let (templates, missing_digits) = wallet_template_manifest();
     let template_available = wallet_templates_cover_all_digits(&templates);
     eprintln!(
         "template coverage: {} (missing {:?})",
-        if template_available { "complete" } else { "incomplete" },
+        if template_available {
+            "complete"
+        } else {
+            "incomplete"
+        },
         missing_digits
     );
     let ihave = load_fixture("ihave.jpg");
@@ -1165,8 +1491,12 @@ fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u
 
     let ihave3 = load_fixture("ihave3.png");
     let ihave3_expected = wallet_manifest_cards("ihave3.expected.json", "ihave3.png");
-    let (ihave3_exact, ihave3_total) =
-        score_production_wallet("ihave3.png [client capture]", &ihave3, &ihave3_expected, engine);
+    let (ihave3_exact, ihave3_total) = score_production_wallet(
+        "ihave3.png [client capture]",
+        &ihave3,
+        &ihave3_expected,
+        engine,
+    );
     let ihave3_cards = scan_i_have_picker(&ihave3, &IconHashRegistry::new(), Some(engine));
 
     let raw_wallet_scans: Vec<serde_json::Value> = (4..=9)
@@ -1213,15 +1543,24 @@ fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u
     let reg = build_registry_from_ce2(&ce2);
     let ce2_frame = parse_exchange_frame(&ce2, &reg, Some(engine));
     let ce2_pass = ce2_frame.active_slot_count == 10
-        && ce2_frame.slots.first().is_some_and(|s| {
-            s.want_total == Some(160) && s.have_total == Some(297)
-        });
+        && ce2_frame
+            .slots
+            .first()
+            .is_some_and(|s| s.want_total == Some(160) && s.have_total == Some(297));
     if !ce2_pass {
         eprintln!(
             "CE2 mismatch: active {} slot0 {}x{}",
             ce2_frame.active_slot_count,
-            ce2_frame.slots.first().and_then(|s| s.want_total).unwrap_or(0),
-            ce2_frame.slots.first().and_then(|s| s.have_total).unwrap_or(0)
+            ce2_frame
+                .slots
+                .first()
+                .and_then(|s| s.want_total)
+                .unwrap_or(0),
+            ce2_frame
+                .slots
+                .first()
+                .and_then(|s| s.have_total)
+                .unwrap_or(0)
         );
     }
 
@@ -1346,22 +1685,6 @@ fn run_ocr_benchmark(engine: &mut OcrEngine, bundle_label: &str, bundle_bytes: u
     report
 }
 
-/// Model-backed comparison of the production PP-OCRv4 hybrid pipeline.
-#[test]
-#[ignore]
-fn benchmark_ocr_production() {
-    let dir = std::env::var("HW_OCR_V4_MODELS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| resolve_models_dir("").expect("staged PP-OCRv4 models in src-tauri/models/"));
-    let mut engine = OcrEngine::load(&dir)
-        .unwrap_or_else(|e| panic!("Failed loading production models {}: {e}", dir.display()));
-    let bundle_bytes: u64 = ["ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx"]
-        .iter()
-        .filter_map(|name| std::fs::metadata(dir.join(name)).ok().map(|m| m.len()))
-        .sum();
-    let _ = run_ocr_benchmark(&mut engine, &format!("production-v4 ({})", dir.display()), bundle_bytes);
-}
-
 /// Model-backed comparison of one PP-OCRv6 bundle. `HW_OCR_BUNDLE` must point at a directory with
 /// `det.onnx`, `rec.onnx` and `dict.txt`; a missing or unusable bundle is a failure, never a skip.
 #[test]
@@ -1376,7 +1699,9 @@ fn benchmark_wallet_ocr_v6() {
     let bundle_dir = if bundle_path.is_absolute() {
         bundle_path
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(bundle_path)
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(bundle_path)
     };
     let mut engine = OcrEngine::load_v6(&bundle_dir)
         .unwrap_or_else(|e| panic!("Failed loading bundle {}: {e}", bundle_dir.display()));

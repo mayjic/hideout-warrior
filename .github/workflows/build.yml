@@ -93,6 +93,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
+      - name: Test staged embedded OCR models against exchange fixtures
+        working-directory: src-tauri
+        run: cargo test --features embed-models --test fixtures_scenario scenario_embedded_exchange_captures -- --exact
+
       - name: Build single-binary hideout-warrior.exe
         working-directory: src-tauri
         run: cargo build --release --features custom-protocol,embed-models

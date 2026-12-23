@@ -145,9 +145,11 @@ pub struct AppConfig {
     pub hud_linger_secs: u64,
     pub hud_sticky: bool,
     pub calibration_delay_secs: u64,
+    pub capture_display_id: String,
     pub flip_strategy: String,
     pub budget_amount: f64,
     pub budget_currency: String,
+    pub gold_cap: Option<u64>,
     #[serde(default = "default_max_hops")]
     pub max_hops: u32,
     /// Minutes a bridge quote stays fresh (`0 <= age < ttl * 60_000`).
@@ -186,9 +188,11 @@ impl Default for AppConfig {
             hud_linger_secs: 12,
             hud_sticky: true,
             calibration_delay_secs: 3,
+            capture_display_id: String::new(),
             flip_strategy: "fast_undercut".to_string(),
             budget_amount: 100.0,
             budget_currency: "exalted".to_string(),
+            gold_cap: None,
             max_hops: 3,
             bridge_proof_ttl_minutes: 5,
             auto_anchor: true,
@@ -711,9 +715,7 @@ impl Database {
     pub fn list_live_order_books(&self, limit: usize) -> Result<Vec<serde_json::Value>, String> {
         let mut stmt = self
             .conn
-            .prepare(
-                "SELECT payload_json FROM live_order_books ORDER BY captured_at DESC LIMIT ?1",
-            )
+            .prepare("SELECT payload_json FROM live_order_books ORDER BY captured_at DESC LIMIT ?1")
             .map_err(|e| format!("Failed to prepare live_order_books query: {}", e))?;
         let rows = stmt
             .query_map(params![limit as i64], |row| row.get::<_, String>(0))
@@ -767,7 +769,10 @@ impl Database {
 
     pub fn delete_wallet_balance(&self, asset_id: &str) -> Result<(), String> {
         self.conn
-            .execute("DELETE FROM wallet_balances WHERE asset_id = ?1", params![asset_id])
+            .execute(
+                "DELETE FROM wallet_balances WHERE asset_id = ?1",
+                params![asset_id],
+            )
             .map_err(|e| format!("Failed to delete wallet balance '{}': {}", asset_id, e))?;
         Ok(())
     }
@@ -1062,8 +1067,8 @@ mod tests {
         let root = temp_dir("downgrade");
         let paths = DataPaths::for_root(root.clone(), true).unwrap();
         {
-            let db = Database::open_with_target_version(&paths.db_path, &paths.backups_dir, 2)
-                .unwrap();
+            let db =
+                Database::open_with_target_version(&paths.db_path, &paths.backups_dir, 2).unwrap();
             assert_eq!(db.schema_version().unwrap(), 2);
         }
 

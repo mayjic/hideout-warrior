@@ -50,24 +50,93 @@ impl ScreenRect {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureDisplay {
+    pub id: String,
+    pub bounds: ScreenRect,
+    pub primary: bool,
+}
+pub fn resolve_capture_target(id: &str) -> Result<ScreenRect, String> {
+    if id.is_empty() {
+        return find_poe2_client_bounds().ok_or_else(|| {
+            "PoE 2 window not found. Open the game or select a display in Calibration.".to_string()
+        });
+    }
+    list_capture_displays()?
+        .into_iter()
+        .find(|d| d.id == id)
+        .map(|d| d.bounds)
+        .ok_or_else(|| {
+            "Selected capture display is unavailable. Select another display in Calibration."
+                .to_string()
+        })
+}
+pub fn list_capture_displays() -> Result<Vec<CaptureDisplay>, String> {
+    win32::list_capture_displays()
+}
 #[cfg(target_os = "windows")]
 mod win32 {
-    use super::ScreenRect;
+    use super::{CaptureDisplay, ScreenRect};
     use image::RgbImage;
     use std::ffi::c_void;
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-        GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+        EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject,
+        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR,
+        MONITORINFO, MONITORINFOEXW, SRCCOPY,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindowTextLengthW,
-        GetWindowTextW, IsIconic, IsWindowVisible, SetWindowDisplayAffinity, SetWindowPos,
-        HWND_TOPMOST, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE,
+        EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetSystemMetrics,
+        GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible, SetWindowDisplayAffinity,
+        SetWindowPos, HWND_TOPMOST, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        WDA_EXCLUDEFROMCAPTURE,
     };
+
+    pub fn list_capture_displays() -> Result<Vec<CaptureDisplay>, String> {
+        unsafe extern "system" fn collect(
+            monitor: HMONITOR,
+            _: HDC,
+            _: *mut RECT,
+            data: LPARAM,
+        ) -> BOOL {
+            let displays = &mut *(data.0 as *mut Vec<CaptureDisplay>);
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(monitor, &mut info as *mut _ as *mut MONITORINFO).as_bool() {
+                let r = info.monitorInfo.rcMonitor;
+                let len = info
+                    .szDevice
+                    .iter()
+                    .position(|c| *c == 0)
+                    .unwrap_or(info.szDevice.len());
+                displays.push(CaptureDisplay {
+                    id: String::from_utf16_lossy(&info.szDevice[..len]),
+                    bounds: ScreenRect::new(r.left, r.top, r.right - r.left, r.bottom - r.top),
+                    primary: info.monitorInfo.dwFlags & 1 != 0,
+                });
+            }
+            BOOL(1)
+        }
+        let mut displays = Vec::new();
+        if unsafe {
+            EnumDisplayMonitors(
+                None,
+                None,
+                Some(collect),
+                LPARAM(&mut displays as *mut _ as isize),
+            )
+        }
+        .as_bool()
+        {
+            Ok(displays)
+        } else {
+            Err("Could not enumerate displays".to_string())
+        }
+    }
 
     pub fn get_virtual_screen_bounds() -> ScreenRect {
         unsafe {
@@ -305,7 +374,8 @@ mod win32 {
         unsafe {
             let hwnd = GetForegroundWindow();
             if !hwnd.is_invalid() {
-                let _ = enum_poe2_window(hwnd, LPARAM((&mut state as *mut EnumSearchState) as isize));
+                let _ =
+                    enum_poe2_window(hwnd, LPARAM((&mut state as *mut EnumSearchState) as isize));
             }
         }
         state.found
@@ -314,6 +384,9 @@ mod win32 {
 
 #[cfg(not(target_os = "windows"))]
 mod win32 {
+    pub fn list_capture_displays() -> Result<Vec<super::CaptureDisplay>, String> {
+        Err("Display enumeration is only supported on Windows".to_string())
+    }
     use super::ScreenRect;
     use image::RgbImage;
 
@@ -874,8 +947,7 @@ pub fn mask_outlined_stack_digits(img: &RgbImage) -> RgbImage {
         }
     }
 
-    trim_foreground_padded(&raw_out, pad)
-        .unwrap_or_else(|| mask_white_stack_digits(img))
+    trim_foreground_padded(&raw_out, pad).unwrap_or_else(|| mask_white_stack_digits(img))
 }
 
 /// Parses a PoE 2 `Client.txt` tail and returns whether the most recent non-transitional
